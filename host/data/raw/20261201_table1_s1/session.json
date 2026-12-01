@@ -2,6 +2,7 @@
   "session": "20261201_table1_s1",
   "created": "2026-12-01T18:10:12",
   "surface": "",
-  "layout": "A (30,10), B (140,20), C (50,70); points 16x8, pitch 10 cm, first point (5,5); legs unknown",
-  "ports": "A=/dev/serial/by-id/usb-touchwood_touchwood_acquisition_969305309bfdddb5-if00,B=/dev/serial/by-id/usb-touchwood_touchwood_acquisition_13623e9c24daa05e-if00,C=/dev/serial/by-id/usb-touchwood_touchwood_acquisition_2c793daf48495e48-if00"
+  "layout": "A (30,70), B (140,60), C (50,10); points 16x8, pitch 10 cm, first point (5,5); legs unknown",
+  "ports": "A=/dev/serial/by-id/usb-touchwood_touchwood_acquisition_969305309bfdddb5-if00,B=/dev/serial/by-id/usb-touchwood_touchwood_acquisition_13623e9c24daa05e-if00,C=/dev/serial/by-id/usb-touchwood_touchwood_acquisition_2c793daf48495e48-if00",
+  "layout_note": "Corrected on 2026-12-01 after the recording: A and B are on the operator side (y = 80) and C on the far side. The first record said A (30,10), B (140,20), C (50,70). The operator confirmed it, and the time differences between the boards agree."
 }
