@@ -1,0 +1,31 @@
+"""The CNN learner of the sweep (loads TensorFlow, so it has its own file)."""
+
+import numpy as np
+import pytest
+from sweep_data import make_dataset
+
+from touchwood import sweep as S
+
+PLAN = S.Plan(outer_folds=3, inner_folds=2, seeds=(0,), cnn_epochs=2, quick=True)
+
+
+@pytest.mark.parametrize(
+    ("boards", "sensors", "time"),
+    [(("A",), "microphone", False), (("A", "B"), "both", True), (("B",), "imu", False)],
+)
+def test_the_cnn_trains_and_predicts(boards, sensors, time):
+    dataset = make_dataset(boards=("A", "B"))
+    data = dataset.for_configuration(S.Configuration(boards, sensors, time, (4, 2), "cnn"))
+    train, test = S.make_folds(data.y, data.groups, 3, 0)[0]
+    prediction = S.cnn_fit_predict(data, {"width": 0.5, "learning_rate": 0.003}, train, test, 0, PLAN)
+    assert prediction.shape == (len(test),)
+    assert prediction.min() >= 0 and prediction.max() < 8
+
+
+def test_a_cnn_unit_writes_a_result(tmp_path):
+    dataset = make_dataset(boards=("A", "B"))
+    configuration = S.Configuration(("A", "B"), "both", True, (4, 2), "cnn")
+    report = S.run(dataset, [S.Unit(configuration, 0, 0)], PLAN, tmp_path, log=lambda _: None)
+    assert report.done == 1 and not report.failed
+    result = next(tmp_path.glob("*/*.json")).read_text()
+    assert np.array(__import__("json").loads(result)["confusion_matrix"]).sum() > 0

@@ -1,0 +1,743 @@
+"""Sweep of tap-localisation models with nested cross-validation.
+
+A *configuration* is a board subset, a sensor choice, the use of time differences, a zone grid
+and a model. A *unit of work* is a configuration, a seed and an outer fold. Each unit writes one
+JSON file, so a stopped job restarts and continues (see `run`).
+
+Nested cross-validation: the outer folds measure the accuracy. The inner folds, built from the
+training part of one outer fold only, choose the hyperparameters. All folds are grouped by tap
+point (the taps of one square never sit on both sides of a split) and stratified by zone where
+possible. When every zone holds a single point (the 16 x 8 grid), grouping by point would hide
+every test zone from the training set. The folds then group by tap (see `ConfigurationData.grouping`).
+
+The data access is in `load_raw`. It is the only function to change when the loader changes.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import multiprocessing
+import os
+import platform
+import time
+import warnings
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, balanced_accuracy_score, confusion_matrix
+from sklearn.model_selection import StratifiedGroupKFold
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import LinearSVC
+
+from . import dataset as D
+from . import model as M
+from .features import audio_features, imu_features, time_differences
+
+POINT_GRID = (16, 8)  # columns and rows of the tap points (host/DATASET.md)
+SENSORS = ("microphone", "imu", "both")
+MODELS = ("knn", "rf", "logreg", "linsvm", "cnn")
+RESULT_SCHEMA = 1
+# The training sets are small (about 200 taps): a batch of 32 gives too few steps per epoch for the
+# CNN to leave chance level before early stopping ends the training.
+CNN_BATCH_SIZE = 16
+CNN_PATIENCE = 15
+CNN_EPOCHS = 100
+
+# Hyperparameters of each model. The inner loop tries every combination.
+GRIDS: dict[str, dict[str, list]] = {
+    "knn": {"n_neighbors": [1, 3, 5, 9], "weights": ["uniform", "distance"]},
+    "rf": {"max_features": ["sqrt", 0.3], "min_samples_leaf": [1, 3]},
+    "logreg": {"C": [0.01, 0.1, 1.0, 10.0, 100.0]},
+    "linsvm": {"C": [0.001, 0.01, 0.1, 1.0, 10.0]},
+    "cnn": {"width": [0.5, 1.0], "learning_rate": [0.001, 0.003]},
+}
+# Grids of `--quick`: a laptop check, not a result.
+QUICK_GRIDS: dict[str, dict[str, list]] = {
+    "knn": {"n_neighbors": [1, 5], "weights": ["uniform", "distance"]},
+    "rf": {"max_features": ["sqrt"], "min_samples_leaf": [1, 3]},
+    "logreg": {"C": [0.1, 10.0]},
+    "linsvm": {"C": [0.01, 1.0]},
+    "cnn": {"width": [0.5], "learning_rate": [0.001, 0.003]},
+}
+
+# Seconds of one fit on one thread: (fixed part, part for each unit of `fit_scale`). Measured on a
+# laptop with the synthetic dataset and the default plan, see host/cluster/README.md. The CNN
+# values are for `CNN_EPOCHS` epochs. The fixed part of the CNN is the build and trace of the graph.
+SECONDS_PER_FIT = {
+    "knn": (0.002, 0.0005),
+    "rf": (0.14, 0.03),
+    "logreg": (0.01, 0.001),
+    "linsvm": (0.003, 0.005),
+    "cnn": (2.5, 2.6),
+}
+# Cost of a unit relative to the 4 x 2 grid: more zones make the linear models and the forest
+# slower. The 16 x 8 grid has no inner selection (see `inner_folds`), so it is cheap.
+ZONE_COST = {(4, 2): 1.0, (8, 4): 2.0, (16, 8): 0.1}
+
+
+# --------------------------------------------------------------------------- plan and units
+
+
+@dataclass(frozen=True)
+class Plan:
+    """The options that define the work list. Every shard must use the same plan."""
+
+    outer_folds: int = 5
+    inner_folds: int = 3
+    seeds: tuple[int, ...] = (0, 1, 2)
+    cnn_epochs: int = CNN_EPOCHS
+    quick: bool = False
+
+    @staticmethod
+    def quick_plan() -> Plan:
+        return Plan(outer_folds=3, inner_folds=2, seeds=(0,), cnn_epochs=30, quick=True)
+
+
+@dataclass(frozen=True)
+class Configuration:
+    boards: tuple[str, ...]
+    sensors: str
+    time_differences: bool
+    zones: tuple[int, int]
+    model: str
+
+    @property
+    def key(self) -> str:
+        time_part = "time" if self.time_differences else "notime"
+        return f"{''.join(self.boards)}-{self.sensors}-{time_part}-{self.zones[0]}x{self.zones[1]}-{self.model}"
+
+    @property
+    def uses_microphone(self) -> bool:
+        return self.sensors in ("microphone", "both")
+
+    @property
+    def uses_imu(self) -> bool:
+        return self.sensors in ("imu", "both")
+
+
+@dataclass(frozen=True)
+class Unit:
+    """One configuration, one seed and one outer fold: the work that one result file records."""
+
+    configuration: Configuration
+    seed: int
+    fold: int
+
+    @property
+    def key(self) -> str:
+        return f"{self.configuration.key}/seed{self.seed}-fold{self.fold}"
+
+    def path(self, output: Path) -> Path:
+        return Path(output) / f"{self.key}.json"
+
+
+def parse_zones(text: str) -> tuple[int, int]:
+    columns, rows = (int(n) for n in text.lower().split("x"))
+    return columns, rows
+
+
+def expand_grid(grid: dict[str, list]) -> list[dict]:
+    """Every combination of a hyperparameter grid, in a fixed order."""
+    names = list(grid)
+    return [dict(zip(names, values)) for values in itertools.product(*(grid[n] for n in names))]
+
+
+def parameter_combinations(model: str, plan: Plan) -> list[dict]:
+    return expand_grid((QUICK_GRIDS if plan.quick else GRIDS)[model])
+
+
+def build_configurations(
+    dataset: Dataset, zones: list[tuple[int, int]], models: list[str], quick: bool = False
+) -> list[Configuration]:
+    """Every configuration that the data allows.
+
+    Board subsets: every non-empty subset of the boards (in `--quick`, the first board, the
+    first two and all). Sensors that the data lacks are left out. Time differences need two
+    boards or more and the onset times of every board of the subset.
+    """
+    subsets = [c for n in range(1, len(dataset.boards) + 1) for c in itertools.combinations(dataset.boards, n)]
+    if quick:
+        subsets = [s for s in subsets if s in {dataset.boards[:1], dataset.boards[:2], dataset.boards}]
+    out = []
+    for grid, subset, sensors in itertools.product(zones, subsets, SENSORS):
+        if quick and sensors == "imu":
+            continue
+        if not dataset.has_sensors(subset, sensors):
+            continue
+        for with_time in (False, True):
+            if with_time and (len(subset) < 2 or not dataset.has_times(subset)):
+                continue
+            out.extend(Configuration(subset, sensors, with_time, grid, model) for model in models)
+    return out
+
+
+def outer_fold_count(dataset: Dataset, zones: tuple[int, int], plan: Plan) -> int:
+    """Number of outer folds for a zone grid: `plan.outer_folds`, or fewer when the data cannot fill them.
+
+    A fold needs a tap of each zone and a group. With 2 taps per point, the 16 x 8 grid
+    allows 2 outer folds.
+    """
+    zone_of_point = dataset.zone_of_point(zones)
+    taps_per_zone = np.bincount(zone_of_point[dataset.point]).max()
+    by_tap = np.bincount(zone_of_point).max() <= 1
+    groups = dataset.taps if by_tap else len(np.unique(dataset.point))
+    folds = min(plan.outer_folds, int(taps_per_zone), groups)
+    if folds < 2:
+        raise ValueError(f"the zone grid {zones[0]}x{zones[1]} has too few taps for cross-validation")
+    return folds
+
+
+def build_units(configurations: list[Configuration], plan: Plan, dataset: Dataset) -> list[Unit]:
+    """Every configuration, seed and outer fold. `dataset` gives the number of outer folds of each zone grid."""
+    folds = {c.zones: outer_fold_count(dataset, c.zones, plan) for c in configurations}
+    return [Unit(c, seed, fold) for c in configurations for seed in plan.seeds for fold in range(folds[c.zones])]
+
+
+def fit_scale(configuration: Configuration) -> float:
+    """Relative cost of one fit: the inputs grow with the boards, and the IMU adds to the microphone."""
+    sensors = (1.0 if configuration.uses_microphone else 0.0) + (0.5 if configuration.uses_imu else 0.0)
+    return len(configuration.boards) * sensors
+
+
+def estimate_seconds(unit: Unit, plan: Plan) -> float:
+    """Estimated seconds of one unit on one thread: the fits of the inner loop and the final fit."""
+    configuration = unit.configuration
+    fixed, per_scale = SECONDS_PER_FIT[configuration.model]
+    if configuration.model == "cnn":
+        per_scale *= plan.cnn_epochs / CNN_EPOCHS
+    fits = len(parameter_combinations(configuration.model, plan)) * plan.inner_folds + 1
+    zone_cost = ZONE_COST.get(configuration.zones, 1.0)
+    if configuration.model == "cnn" and zone_cost > 1.0:
+        zone_cost = 1.0  # the CNN cost does not grow with the number of zones
+    return (fixed + per_scale * fit_scale(configuration)) * fits * zone_cost
+
+
+def order_units(units: list[Unit], plan: Plan) -> list[Unit]:
+    """Longest units first, ties by key: a fixed order for any input order."""
+    return sorted(units, key=lambda u: (-round(estimate_seconds(u, plan), 3), u.key))
+
+
+def shard_units(units: list[Unit], plan: Plan, shard: int, shards: int) -> list[Unit]:
+    """The units of one shard. The shards partition the list: each unit is in exactly one shard.
+
+    The units are sorted by cost, then dealt one by one, so that each shard gets the same mix
+    of cheap and expensive units.
+    """
+    if not 0 <= shard < shards:
+        raise ValueError(f"shard {shard} is not in 0..{shards - 1}")
+    return order_units(units, plan)[shard::shards]
+
+
+# --------------------------------------------------------------------------- data
+
+
+def load_raw(source: str) -> tuple[dict, list[str]]:
+    """Raw dataset and tap-point labels for `source`: "synthetic" or the root of the recordings.
+
+    This is the only function that reads data. It returns the keys that the sweep uses:
+    `audio_<board>` (taps, samples), `imu_<board>` (taps, samples, 6) when the IMU is loaded,
+    `t_<board>` (taps,) onset times in milliseconds on the shared clock when they exist, and
+    `y`, the index of the tap point of each tap in the label list (`p<column>_<row>`).
+    """
+    if source == "synthetic":
+        return synthetic_raw()
+    return D.load_recordings(Path(source))
+
+
+def synthetic_raw(seed: int = 0, taps_per_point: int = 2) -> tuple[dict, list[str]]:
+    """A stand-in with the shape of the first session: 16 x 8 points, 3 boards, microphone, IMU, onset times.
+
+    The values are not a result. The onset times follow the distance from the tap to each board
+    at 400 m/s, with a jitter of 0.4 ms, rounded to the 2 ms blocks of the onset detector.
+    """
+    table = (1.6, 0.8)
+    boards = {"A": (0.05, 0.4), "B": (1.55, 0.4), "C": (0.8, 0.05)}
+    raw, _ = D.synthetic(n_per_zone=taps_per_point, grid=POINT_GRID, table=table, boards=boards, sessions=1, seed=seed)
+    columns, rows = POINT_GRID
+    names = [f"p{k % columns:02d}_{k // columns:02d}" for k in range(columns * rows)]
+    labels = sorted(names)
+    zone = raw["y"]
+    raw["y"] = np.array([labels.index(names[k]) for k in zone])
+    rng = np.random.default_rng(seed + 1)
+    x = (zone % columns + 0.5) * table[0] / columns
+    y = (zone // columns + 0.5) * table[1] / rows
+    start = rng.uniform(0.0, 1000.0, len(zone))
+    for name, (bx, by) in boards.items():
+        delay = np.hypot(x - bx, y - by) / 400.0 * 1000.0 + rng.normal(0.0, 0.4, len(zone))
+        raw[f"t_{name}"] = np.round((start + delay) / 2.0) * 2.0
+    del raw["group"]
+    return raw, labels
+
+
+def fit_length(windows: np.ndarray, length: int) -> np.ndarray:
+    """Crop or zero-pad windows (taps, samples, ...) to `length` samples."""
+    if windows.shape[1] >= length:
+        return windows[:, :length]
+    pad = [(0, 0), (0, length - windows.shape[1])] + [(0, 0)] * (windows.ndim - 2)
+    return np.pad(windows, pad)
+
+
+class Dataset:
+    """The recordings of all taps, with the handcrafted features computed once.
+
+    `raw` and `labels` come from `load_raw`. The features use no label, so computing them
+    before the cross-validation leaks nothing.
+    """
+
+    def __init__(self, raw: dict, labels: list[str], source: str = "unknown"):
+        self.raw = raw
+        self.labels = labels
+        self.source = source
+        self.taps = len(raw["y"])
+        self.point = np.asarray(raw["y"])
+        self.boards = tuple(sorted(k[len("audio_") :] for k in raw if k.startswith("audio_")))
+        if not self.boards:
+            raise ValueError("the dataset has no microphone window (key audio_<board>)")
+        self.audio = {b: audio_features(raw[f"audio_{b}"]) for b in self.boards}
+        self.imu = {b: imu_features(raw[f"imu_{b}"]) for b in self.boards if f"imu_{b}" in raw}
+        self.times = {b: np.asarray(raw[f"t_{b}"], dtype=float) for b in self.boards if f"t_{b}" in raw}
+        self.times = {b: t for b, t in self.times.items() if np.isfinite(t).any()}
+        self._zone_cache: dict[tuple[int, int], np.ndarray] = {}
+
+    def has_sensors(self, boards: tuple[str, ...], sensors: str) -> bool:
+        needs_imu = sensors in ("imu", "both")
+        return all(b in self.boards and (not needs_imu or b in self.imu) for b in boards)
+
+    def has_times(self, boards: tuple[str, ...]) -> bool:
+        return all(b in self.times for b in boards)
+
+    def zone_of_point(self, zones: tuple[int, int]) -> np.ndarray:
+        if zones not in self._zone_cache:
+            self._zone_cache[zones] = np.array([D.point_zone(label, POINT_GRID, zones) for label in self.labels])
+        return self._zone_cache[zones]
+
+    def for_configuration(self, configuration: Configuration) -> ConfigurationData:
+        return ConfigurationData(self, configuration)
+
+
+class ConfigurationData:
+    """The inputs of one configuration: labels, groups and the matrix of handcrafted features."""
+
+    def __init__(self, dataset: Dataset, configuration: Configuration):
+        self.dataset = dataset
+        self.configuration = configuration
+        zone_of_point = dataset.zone_of_point(configuration.zones)
+        self.n_zones = configuration.zones[0] * configuration.zones[1]
+        self.y = zone_of_point[dataset.point]
+        points_per_zone = np.bincount(zone_of_point, minlength=self.n_zones)
+        self.grouping = "tap" if points_per_zone.max() <= 1 else "point"
+        self.groups = np.arange(dataset.taps) if self.grouping == "tap" else dataset.point
+        blocks = []
+        for b in configuration.boards:
+            if configuration.uses_microphone:
+                blocks.append(dataset.audio[b])
+            if configuration.uses_imu:
+                blocks.append(dataset.imu[b])
+        self.time = None
+        if configuration.time_differences:
+            self.time = time_differences(dataset.times, configuration.boards)
+            blocks.append(self.time)
+        self.matrix = np.hstack(blocks)
+
+    @property
+    def missing_time_fraction(self) -> float:
+        return 0.0 if self.time is None else float(np.isnan(self.time).any(axis=1).mean())
+
+
+# --------------------------------------------------------------------------- folds
+
+
+def make_folds(y: np.ndarray, groups: np.ndarray, n_splits: int, seed: int) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Folds (train indices, test indices) grouped by `groups` and stratified by `y` where possible."""
+    cv = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # a class with fewer taps than folds is expected
+        return [(tr, te) for tr, te in cv.split(np.zeros(len(y)), y, groups)]
+
+
+def inner_folds(
+    y: np.ndarray, groups: np.ndarray, train: np.ndarray, n_splits: int, seed: int
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Folds inside `train`, as indices of the full arrays. They never contain an index outside `train`.
+
+    Fewer folds than `n_splits` if `train` holds fewer taps of each zone or fewer groups. No fold
+    (an empty list) if even two folds are not possible.
+    """
+    n_splits = min(n_splits, int(np.bincount(y[train]).max()), len(np.unique(groups[train])))
+    if n_splits < 2:
+        return []
+    return [(train[tr], train[te]) for tr, te in make_folds(y[train], groups[train], n_splits, seed)]
+
+
+# --------------------------------------------------------------------------- learners
+
+
+def sklearn_pipeline(model: str, params: dict, seed: int):
+    """Imputation of missing time differences, standardisation, then the classifier.
+
+    The imputer and the scaler are fitted on the training taps of each fit only.
+    """
+    imputer = SimpleImputer(strategy="median", keep_empty_features=True)
+    if model == "knn":
+        return make_pipeline(imputer, StandardScaler(), KNeighborsClassifier(**params))
+    if model == "rf":
+        return make_pipeline(imputer, RandomForestClassifier(n_estimators=200, n_jobs=1, random_state=seed, **params))
+    if model == "logreg":
+        return make_pipeline(imputer, StandardScaler(), LogisticRegression(max_iter=2000, **params))
+    if model == "linsvm":
+        return make_pipeline(
+            imputer, StandardScaler(), LinearSVC(dual="auto", max_iter=20000, random_state=seed, **params)
+        )
+    raise ValueError(f"unknown model {model!r}")
+
+
+def sklearn_fit_predict(
+    data: ConfigurationData, params: dict, train: np.ndarray, test: np.ndarray, seed: int, plan: Plan
+) -> np.ndarray:
+    estimator = sklearn_pipeline(data.configuration.model, params, seed)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # convergence notices of the linear models
+        estimator.fit(data.matrix[train], data.y[train])
+    return estimator.predict(data.matrix[test])
+
+
+def limit_tensorflow_threads() -> None:
+    """One thread for TensorFlow. This works only before its first use: the environment variables do the rest."""
+    import tensorflow as tf
+
+    try:
+        tf.config.threading.set_intra_op_parallelism_threads(1)
+        tf.config.threading.set_inter_op_parallelism_threads(1)
+    except RuntimeError:
+        pass  # TensorFlow already runs: the limits came from the environment
+
+
+def build_cnn(configuration: Configuration, n_time: int, n_classes: int, width: float, branch_dropout: float = 0.15):
+    """The small CNN of the project for any board subset, sensor choice and time differences.
+
+    It reuses the encoders and the head of `touchwood.model`, which the notebook and the
+    firmware export use. A branch is one board and one sensor. With two branches or more,
+    each branch has branch dropout and an auxiliary classifier, as in `build_fusion_model`.
+    The time differences go straight to the head, as extra features.
+    """
+    import keras
+    from keras import layers
+
+    audio_encoder = M.build_audio_encoder(width) if configuration.uses_microphone else None
+    imu_encoder = M.build_imu_encoder(width) if configuration.uses_imu else None
+    n_branches = len(configuration.boards) * (int(configuration.uses_microphone) + int(configuration.uses_imu))
+    inputs, features, outputs = {}, [], {}
+
+    def add_branch(embedding, name: str, seed: int):
+        if n_branches > 1:
+            embedding = M.BranchDropout(branch_dropout, seed=seed, name=f"drop_{name}")(embedding)
+            outputs[f"aux_{name}"] = layers.Dense(n_classes, activation="softmax", name=f"aux_{name}")(embedding)
+        features.append(embedding)
+
+    for i, b in enumerate(configuration.boards):
+        if audio_encoder is not None:
+            inputs[f"audio_{b}"] = keras.Input((1, M.AUDIO_LEN, 1), name=f"audio_{b}")
+            inputs[f"loge_{b}"] = keras.Input((1,), name=f"loge_{b}")
+            embedding = layers.Concatenate(name=f"za_{b}")([audio_encoder(inputs[f"audio_{b}"]), inputs[f"loge_{b}"]])
+            add_branch(embedding, f"audio_{b}", 10 * i)
+        if imu_encoder is not None:
+            inputs[f"imu_{b}"] = keras.Input((1, M.IMU_LEN, M.IMU_AXES), name=f"imu_{b}")
+            add_branch(imu_encoder(inputs[f"imu_{b}"]), f"imu_{b}", 10 * i + 1)
+    if n_time:
+        inputs["time"] = keras.Input((n_time,), name="time")
+        features.append(inputs["time"])
+    fused = layers.Concatenate(name="fused")(features) if len(features) > 1 else features[0]
+    head = M.build_head(int(fused.shape[-1]), n_classes)
+    return keras.Model(inputs, {"zone": head(fused), **outputs}, name="touchwood_sweep")
+
+
+def cnn_inputs(data: ConfigurationData, train: np.ndarray) -> dict[str, np.ndarray]:
+    """Model inputs for every tap. Scales come from the training taps only (no leak from the test taps)."""
+    configuration, raw = data.configuration, data.dataset.raw
+    boards = configuration.boards
+    imu_scale = 1.0
+    if configuration.uses_imu:
+        windows = {b: fit_length(np.asarray(raw[f"imu_{b}"]), M.IMU_LEN) for b in boards}
+        imu_scale = float(np.std(np.concatenate([windows[b][train] for b in boards]))) or 1.0
+        raw = {**raw, **{f"imu_{b}": windows[b] for b in boards}}
+    if configuration.uses_microphone:
+        inputs = D.prepare(raw, boards, configuration.uses_imu, imu_scale)
+    else:
+        inputs = {f"imu_{b}": (raw[f"imu_{b}"].astype(np.float32) / imu_scale)[:, None, :, :] for b in boards}
+    if data.time is not None:
+        mean = np.nanmean(data.time[train], axis=0)
+        std = np.nanstd(data.time[train], axis=0)
+        scaled = (data.time - np.nan_to_num(mean)) / np.where(np.nan_to_num(std) > 0, np.nan_to_num(std), 1.0)
+        inputs["time"] = np.nan_to_num(scaled).astype(np.float32)
+    return inputs
+
+
+def cnn_fit_predict(
+    data: ConfigurationData, params: dict, train: np.ndarray, test: np.ndarray, seed: int, plan: Plan
+) -> np.ndarray:
+    """Train the CNN on `train` (15 percent of it, grouped, stops the training early) and predict `test`."""
+    import keras
+
+    limit_tensorflow_threads()
+    keras.utils.set_random_seed(seed)
+    inputs = cnn_inputs(data, train)
+    n_time = 0 if data.time is None else data.time.shape[1]
+    model = build_cnn(data.configuration, n_time, data.n_zones, params["width"])
+    names = ["zone", *[layer.name for layer in model.layers if layer.name.startswith("aux_")]]
+    model.compile(
+        optimizer=keras.optimizers.Adam(params["learning_rate"]),
+        loss={n: "sparse_categorical_crossentropy" for n in names},
+        loss_weights={"zone": 1.0, **{n: 0.3 for n in names if n != "zone"}},
+        metrics={"zone": ["accuracy"]},
+        jit_compile=False,  # XLA compilation costs seconds per fit and the models are small
+    )
+    # With a single output, Keras names the metric "accuracy" instead of "zone_accuracy".
+    monitor = "val_zone_accuracy" if len(names) > 1 else "val_accuracy"
+    held_out = make_folds(data.y[train], data.groups[train], 6, seed)[0]
+    fit_rows, validation_rows = train[held_out[0]], train[held_out[1]]
+
+    def pick(rows):
+        return {k: v[rows] for k, v in inputs.items()}
+
+    def targets(rows):
+        return {n: data.y[rows] for n in names}
+
+    model.fit(
+        pick(fit_rows),
+        targets(fit_rows),
+        validation_data=(pick(validation_rows), targets(validation_rows)),
+        epochs=plan.cnn_epochs,
+        batch_size=CNN_BATCH_SIZE,
+        verbose=0,
+        callbacks=[
+            keras.callbacks.EarlyStopping(monitor, patience=CNN_PATIENCE, restore_best_weights=True, mode="max"),
+            keras.callbacks.ReduceLROnPlateau("val_loss", factor=0.5, patience=max(CNN_PATIENCE // 2, 1)),
+        ],
+    )
+    prediction = model.predict(pick(test), verbose=0, batch_size=128)["zone"].argmax(axis=1)
+    keras.backend.clear_session()
+    return prediction
+
+
+# A learner is `fit_predict(data, params, train, test, seed, plan) -> predictions for the `test` taps`.
+LEARNERS = {name: sklearn_fit_predict for name in ("knn", "rf", "logreg", "linsvm")}
+LEARNERS["cnn"] = cnn_fit_predict
+
+
+# --------------------------------------------------------------------------- nested cross-validation
+
+
+def select_parameters(
+    data: ConfigurationData, train: np.ndarray, seed: int, plan: Plan
+) -> tuple[dict, float | None, list[dict], int]:
+    """Inner loop: the combination with the best mean accuracy on the inner folds.
+
+    Sees `train` only. On a tie, the first combination in the grid wins. If `train` is too small
+    for inner folds (one tap per zone), the first combination is taken without a score.
+    Returns (parameters, inner accuracy or None, one entry per combination, number of inner folds).
+    """
+    learner = LEARNERS[data.configuration.model]
+    folds = inner_folds(data.y, data.groups, train, plan.inner_folds, seed)
+    if not folds:
+        return parameter_combinations(data.configuration.model, plan)[0], None, [], 0
+    results = []
+    for params in parameter_combinations(data.configuration.model, plan):
+        scores = [accuracy_score(data.y[te], learner(data, params, tr, te, seed, plan)) for tr, te in folds]
+        results.append({"parameters": params, "accuracy": float(np.mean(scores))})
+    best = max(range(len(results)), key=lambda i: (results[i]["accuracy"], -i))
+    return results[best]["parameters"], results[best]["accuracy"], results, len(folds)
+
+
+def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
+    """Run one unit: select hyperparameters on the training part, then score the outer test fold."""
+    started = time.perf_counter()
+    configuration = unit.configuration
+    data = dataset.for_configuration(configuration)
+    # The outer folds depend on the seed and the zone grid only: all configurations share them.
+    outer_folds = outer_fold_count(dataset, configuration.zones, plan)
+    train, test = make_folds(data.y, data.groups, outer_folds, unit.seed)[unit.fold]
+    params, inner_accuracy, inner_results, inner_count = select_parameters(
+        data, train, 1000 * unit.seed + unit.fold, plan
+    )
+    prediction = LEARNERS[configuration.model](data, params, train, test, unit.seed, plan)
+    truth = data.y[test]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # zones absent from the test fold
+        balanced = balanced_accuracy_score(truth, prediction)
+    return {
+        "schema": RESULT_SCHEMA,
+        "unit": unit.key,
+        "configuration": {
+            **asdict(configuration),
+            "boards": list(configuration.boards),
+            "zones": f"{configuration.zones[0]}x{configuration.zones[1]}",
+        },
+        "seed": unit.seed,
+        "fold": unit.fold,
+        "outer_folds": outer_folds,
+        "inner_folds": inner_count,
+        "quick": plan.quick,
+        "grouping": data.grouping,
+        "n_zones": data.n_zones,
+        "n_train": len(train),
+        "n_test": len(test),
+        "unseen_test_taps": int((~np.isin(truth, data.y[train])).sum()),
+        "missing_time_fraction": data.missing_time_fraction,
+        "accuracy": float(accuracy_score(truth, prediction)),
+        "balanced_accuracy": float(balanced),
+        "confusion_matrix": confusion_matrix(truth, prediction, labels=range(data.n_zones)).tolist(),
+        "chosen_parameters": params,
+        "inner_accuracy": inner_accuracy,
+        "inner_results": inner_results,
+        "seconds": time.perf_counter() - started,
+        "dataset": {"source": dataset.source, "taps": dataset.taps},
+        "host": platform.node(),
+    }
+
+
+def write_result(path: Path, result: dict) -> None:
+    """Write a JSON file atomically: a job killed in the middle never leaves a half-written result."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.part")
+    temporary.write_text(json.dumps(result))
+    temporary.replace(path)
+
+
+# --------------------------------------------------------------------------- execution
+
+
+@dataclass
+class _Worker:
+    dataset: Dataset | None = None
+    plan: Plan | None = None
+    output: Path | None = None
+
+
+_WORKER = _Worker()
+
+
+def _init_worker(dataset: Dataset, plan: Plan, output: Path) -> None:
+    """Pool initialiser: keep the dataset, the plan and the output folder in the worker process."""
+    _WORKER.dataset, _WORKER.plan, _WORKER.output = dataset, plan, output
+
+
+def _work(unit: Unit) -> tuple[str, float, str | None]:
+    """Run one unit in a worker. Returns (unit key, seconds, error text or None)."""
+    started = time.perf_counter()
+    try:
+        path = unit.path(_WORKER.output)
+        if not path.exists():
+            write_result(path, evaluate_unit(_WORKER.dataset, unit, _WORKER.plan))
+    except Exception as error:  # noqa: BLE001 - one failed unit must not stop the others
+        return unit.key, time.perf_counter() - started, f"{type(error).__name__}: {error}"
+    return unit.key, time.perf_counter() - started, None
+
+
+@dataclass
+class RunReport:
+    done: int = 0
+    skipped: int = 0
+    failed: list[str] = field(default_factory=list)
+    not_started: int = 0
+
+
+def pending_units(units: list[Unit], output: Path) -> tuple[list[Unit], int]:
+    """The units without a result file, and the number of units with one."""
+    todo = [u for u in units if not u.path(output).exists()]
+    return todo, len(units) - len(todo)
+
+
+def run(
+    dataset: Dataset,
+    units: list[Unit],
+    plan: Plan,
+    output: Path,
+    workers: int = 1,
+    stop_after: float | None = None,
+    log_every: int = 25,
+    log=print,
+) -> RunReport:
+    """Run the units that have no result file yet.
+
+    `units` come in the order to run. With `workers > 1`, a pool of processes runs them, each
+    with one thread. After `stop_after` seconds the run starts no new unit, finishes the running
+    ones and returns: run it again to continue.
+    """
+    output = Path(output)
+    todo, skipped = pending_units(units, output)
+    report = RunReport(skipped=skipped)
+    log(f"{len(units)} units in this run, {skipped} already done, {len(todo)} to run, {workers} worker(s)")
+    started = time.monotonic()
+
+    def finished(key: str, seconds: float, error: str | None) -> None:
+        if error:
+            report.failed.append(key)
+            log(f"FAILED {key}: {error}")
+            return
+        report.done += 1
+        if report.done % log_every == 0 or report.done == len(todo):
+            elapsed = time.monotonic() - started
+            remaining = elapsed / report.done * (len(todo) - report.done)
+            log(
+                f"[{report.done}/{len(todo)}] last {key} {seconds:.1f} s, elapsed {elapsed:.0f} s, left ~{remaining:.0f} s"
+            )
+
+    def out_of_time() -> bool:
+        return stop_after is not None and time.monotonic() - started >= stop_after
+
+    if workers <= 1:
+        _init_worker(dataset, plan, output)
+        for i, unit in enumerate(todo):
+            if out_of_time():
+                report.not_started = len(todo) - i
+                break
+            finished(*_work(unit))
+        return report
+
+    # Workers start fresh ("spawn"), not by fork: a fork after OpenMP or TensorFlow threads
+    # started in the parent can deadlock the children. Each worker receives the dataset once.
+    queue = iter(todo)
+    with ProcessPoolExecutor(
+        workers,
+        mp_context=multiprocessing.get_context("spawn"),
+        initializer=_init_worker,
+        initargs=(dataset, plan, output),
+    ) as pool:
+        running = set()
+        exhausted = False
+        while True:
+            while not exhausted and len(running) < 2 * workers:
+                if out_of_time():
+                    break
+                unit = next(queue, None)
+                if unit is None:
+                    exhausted = True
+                else:
+                    running.add(pool.submit(_work, unit))
+            if not running:
+                break
+            complete, running = wait(running, return_when=FIRST_COMPLETED)
+            for future in complete:
+                finished(*future.result())
+        report.not_started = len(todo) - report.done - len(report.failed)
+    return report
+
+
+def measured_unit_seconds(output: Path) -> dict[str, float]:
+    """Mean seconds of a finished unit for each model, from the result files in `output` (empty if none)."""
+    totals: dict[str, list[float]] = {}
+    for path in Path(output).glob("*/*.json"):
+        try:
+            result = json.loads(path.read_text())
+            totals.setdefault(result["configuration"]["model"], []).append(float(result["seconds"]))
+        except (OSError, ValueError, KeyError):
+            continue
+    return {model: float(np.mean(values)) for model, values in totals.items()}
