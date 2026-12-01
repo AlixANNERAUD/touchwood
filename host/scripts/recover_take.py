@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import record
 
 from touchwood.protocol import Decoder
-from touchwood.recording import Take, consume_frame, read_journal, read_journal_header
+from touchwood.recording import Take, consume_frame, lock_is_live, read_journal, read_journal_header
 
 
 def recover_journal(path: Path) -> tuple[Take, str]:
@@ -38,8 +38,9 @@ def main() -> None:
     if not journals:
         parser.error(f"no journal files in {session_dir}")
     locks = [path for path in journals if path.with_name(path.name + ".lock").exists()]
-    if locks:
-        parser.error(f"journal is still live: {locks[0]}")
+    live_locks = [path for path in locks if lock_is_live(path.with_name(path.name + ".lock"))]
+    if live_locks and not args.force:
+        parser.error(f"journal is still live: {live_locks[0]}")
     groups: dict[tuple[str, str], dict[str, Path]] = {}
     for path in journals:
         match = re.fullmatch(r"([^_]+)_(.+)_([0-9]{6})\.partial", path.name)
@@ -52,27 +53,35 @@ def main() -> None:
     for (label, stamp), paths in groups.items():
         takes = {}
         readers = {}
-        for board, path in paths.items():
-            take, info = recover_journal(path)
-            takes[board] = take
-            readers[board] = SimpleNamespace(info=info)
+        try:
+            for board, path in paths.items():
+                take, info = recover_journal(path)
+                takes[board] = take
+                readers[board] = SimpleNamespace(info=info)
+        except Exception as exc:  # noqa: BLE001 - malformed journals must not block other groups.
+            print(f"damaged journal for {label}_{stamp}: {exc}")
+            continue
         stats, warnings = record.check_take(takes, readers, None)
         notes = "recovered"
         if warnings:
             notes += "; " + "; ".join(warnings)
         save_args = SimpleNamespace(condition="", operator="", notes=notes)
-        record.save_take(
-            session_dir,
-            label,
-            takes,
-            readers,
-            stats,
-            save_args,
-            stamp=stamp,
-            notes=notes,
-            journals=paths,
-            force=args.force,
-        )
+        try:
+            record.save_take(
+                session_dir,
+                label,
+                takes,
+                readers,
+                stats,
+                save_args,
+                stamp=stamp,
+                notes=notes,
+                journals=paths,
+                force=args.force,
+            )
+        except FileExistsError as exc:
+            print(f"already recovered {label}_{stamp}: {exc}")
+            continue
         print(f"recovered {label}_{stamp} ({', '.join(sorted(paths))})")
         recovered += 1
     if not recovered:

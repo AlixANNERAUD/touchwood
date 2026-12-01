@@ -7,6 +7,7 @@ serial frame bytes``. Records are replayed by ``recover_take.py``.
 from __future__ import annotations
 
 import json
+import os
 import struct
 import time
 from dataclasses import dataclass, field
@@ -19,6 +20,21 @@ from touchwood.protocol import FLAG_OVERRUN, IMU_AXES, TYPE_AUDIO, TYPE_IMU, TYP
 JOURNAL_MAGIC = b"TWJ1"
 JOURNAL_HEADER = struct.Struct("<QI")
 JOURNAL_META_HEADER = struct.Struct("<4sI")
+
+
+def lock_is_live(path: Path) -> bool:
+    """Return whether the process recorded in a journal lock still exists."""
+    try:
+        pid = int(path.read_text().strip())
+    except (OSError, ValueError):
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 @dataclass
@@ -98,11 +114,20 @@ def read_journal_header(path: Path) -> dict:
     """Read journal metadata without consuming its frame records."""
     with path.open("rb") as file:
         header = file.read(JOURNAL_META_HEADER.size)
+        if len(header) != JOURNAL_META_HEADER.size:
+            raise ValueError(f"truncated journal header: {path}")
         magic, length = JOURNAL_META_HEADER.unpack(header)
         if magic != JOURNAL_MAGIC:
             raise ValueError(f"unsupported journal format: {path}")
+        if length > 1_000_000:
+            raise ValueError(f"journal metadata is too large: {path}")
         metadata = file.read(length)
-    return json.loads(metadata)
+        if len(metadata) != length:
+            raise ValueError(f"truncated journal metadata: {path}")
+    value = json.loads(metadata)
+    if not isinstance(value, dict) or not {"board", "info", "t0"} <= value.keys():
+        raise ValueError(f"invalid journal metadata: {path}")
+    return value
 
 
 def write_journal_record(file, data: bytes, host_time_ns: int) -> None:
@@ -120,6 +145,8 @@ def read_journal(path: Path):
         magic, metadata_length = JOURNAL_META_HEADER.unpack(header)
         if magic != JOURNAL_MAGIC:
             raise ValueError(f"unsupported journal format: {path}")
+        if metadata_length > 1_000_000:
+            raise ValueError(f"journal metadata is too large: {path}")
         if len(file.read(metadata_length)) != metadata_length:
             raise ValueError(f"truncated journal metadata: {path}")
         while True:

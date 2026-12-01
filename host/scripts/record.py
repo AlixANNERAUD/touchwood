@@ -33,7 +33,7 @@ import numpy as np
 import serial
 
 from touchwood.protocol import TYPE_INFO, Decoder, encode
-from touchwood.recording import Take, consume_frame, write_journal_header, write_journal_record
+from touchwood.recording import Take, consume_frame, lock_is_live, write_journal_header, write_journal_record
 from touchwood.sync import ALIGN_TOLERANCE_MS, align, fit_clock, usable
 from touchwood.taps import detect_onsets, match_onsets
 
@@ -106,13 +106,23 @@ class BoardReader(threading.Thread):
             if path is not None:
                 lock_path = path.with_name(path.name + ".lock")
                 if lock_path.exists():
-                    raise RuntimeError(f"journal is already locked: {path}")
+                    if lock_is_live(lock_path):
+                        raise RuntimeError(f"journal is already locked: {path}")
+                    lock_path.unlink()
                 lock_path.write_text(f"{os.getpid()}\n")
-            self.journal = path.open("wb") if path else None
-            if self.journal is not None:
-                write_journal_header(self.journal, self.name, self.info, take.t0)
-                self.journal.flush()
-                os.fsync(self.journal.fileno())
+            try:
+                self.journal = path.open("wb") if path else None
+                if self.journal is not None:
+                    write_journal_header(self.journal, self.name, self.info, take.t0)
+                    self.journal.flush()
+                    os.fsync(self.journal.fileno())
+            except Exception:
+                if self.journal is not None:
+                    self.journal.close()
+                    self.journal = None
+                if path is not None:
+                    path.with_name(path.name + ".lock").unlink(missing_ok=True)
+                raise
             self.take = take
             self.recording = True
 
@@ -120,10 +130,16 @@ class BoardReader(threading.Thread):
         with self.lock:
             self.recording = False
             if self.journal is not None:
-                self.journal.flush()
-                os.fsync(self.journal.fileno())
-                self.journal.close()
-                self.journal = None
+                try:
+                    self.journal.flush()
+                    os.fsync(self.journal.fileno())
+                except Exception as exc:  # noqa: BLE001 - preserve the take after storage errors.
+                    self.error = exc
+                finally:
+                    try:
+                        self.journal.close()
+                    finally:
+                        self.journal = None
             return self.take.finish()
 
     def live_taps(self) -> int:
@@ -145,16 +161,29 @@ class BoardReader(threading.Thread):
 
     def close(self) -> None:
         self.alive = False
-        self.join(timeout=1)
+        if self.is_alive():
+            self.join(timeout=1)
         if self.journal is not None:
-            self.journal.close()
-            self.journal = None
+            try:
+                self.journal.close()
+            except Exception as exc:  # noqa: BLE001 - cleanup must continue after close errors.
+                self.error = exc
+            finally:
+                self.journal = None
+        if self.journal_path is not None:
+            self.journal_path.with_name(self.journal_path.name + ".lock").unlink(missing_ok=True)
         self.serial.close()
 
 
 def parse_ports(spec: str) -> dict[str, str]:
     """'A=/dev/ttyACM0,B=/dev/ttyACM1' -> {'A': ..., 'B': ...}."""
     return dict(item.split("=", 1) for item in spec.split(","))
+
+
+def release_journal(path: Path) -> None:
+    """Remove a journal and its process lock after an aborted take."""
+    path.unlink(missing_ok=True)
+    path.with_name(path.name + ".lock").unlink(missing_ok=True)
 
 
 def imu_expected(info: str) -> bool:
@@ -300,8 +329,7 @@ def save_take(
         **stats,
         "notes": args.notes if notes is None else notes,
     }
-    new = not log.exists()
-    if new:
+    if not log.exists() or log.stat().st_size == 0:
         fieldnames = list(row)
         existing_rows = []
     else:
@@ -309,19 +337,23 @@ def save_take(
             fieldnames = next(csv.reader(existing_file), list(row))
             existing_file.seek(0)
             existing_rows = list(csv.DictReader(existing_file))
-    with log.open("a", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
-        if new:
-            writer.writeheader()
-        if not any(item.get("stamp") == stamp and item.get("label") == label for item in existing_rows):
-            writer.writerow(row)
-            f.flush()
-            os.fsync(f.fileno())
+    for key in row:
+        if key not in fieldnames:
+            fieldnames.append(key)
+    if not any(item.get("stamp") == stamp and item.get("label") == label for item in existing_rows):
+        existing_rows.append(row)
+    temporary_log = log.with_name(f".{log.name}.tmp")
+    with temporary_log.open("w", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(existing_rows)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temporary_log, log)
     _sync_directory(session_dir)
     if journals:
         for path in journals.values():
-            path.unlink(missing_ok=True)
-            path.with_name(path.name + ".lock").unlink(missing_ok=True)
+            release_journal(path)
     return stamp
 
 
@@ -343,7 +375,17 @@ def record_one(
     stamp = datetime.now().strftime("%H%M%S")
     journals = {b: session_dir / f"{b}_{label}_{stamp}.partial" for b in readers}
     for b, r in readers.items():
-        r.start_take_with_journal(journals[b])
+        try:
+            r.start_take_with_journal(journals[b])
+        except Exception:
+            for started, started_reader in readers.items():
+                if started_reader is r:
+                    break
+                try:
+                    started_reader.stop_take()
+                finally:
+                    release_journal(journals[started])
+            raise
     t_end = time.monotonic() + args.seconds
     first = next(iter(readers.values()))
     interrupted = False
@@ -366,7 +408,19 @@ def record_one(
     print()
     if interrupted:
         take_note = (take_note + "; " if take_note else "") + "interrupted"
-    return {b: r.stop_take() for b, r in readers.items()}, interrupted, stamp, journals, take_note
+    takes = {}
+    for b, reader in readers.items():
+        try:
+            takes[b] = reader.stop_take()
+        except Exception as exc:  # noqa: BLE001 - finish every board after a stop failure.
+            reader.error = exc
+            reader.recording = False
+            takes[b] = reader.take.finish()
+        if reader.error is not None and f"board {b}" not in take_note:
+            warning = f"board {b}: {reader.error}"
+            print(f"  WARNING {warning}")
+            take_note = (take_note + "; " if take_note else "") + warning
+    return takes, interrupted, stamp, journals, take_note
 
 
 def main() -> None:

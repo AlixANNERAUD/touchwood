@@ -1,3 +1,4 @@
+import os
 import struct
 import sys
 from pathlib import Path
@@ -11,6 +12,7 @@ from touchwood.taps import pair_onsets
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 import record
+from recover_take import lock_is_live
 
 
 def old_pair_onsets(a, b, tol=480):
@@ -137,10 +139,61 @@ def test_reader_refuses_a_live_journal_lock(monkeypatch, tmp_path):
     monkeypatch.setattr(record.serial, "Serial", lambda *args, **kwargs: IdleSerial())
     reader = record.BoardReader("A", "fake")
     path = tmp_path / "A_tap_010203.partial"
-    path.with_name(path.name + ".lock").write_text("live\n")
+    lock = path.with_name(path.name + ".lock")
+    lock.write_text(f"{os.getpid()}\n")
     try:
         reader.start_take_with_journal(path)
     except RuntimeError:
         pass
     else:
         raise AssertionError("live journal lock was ignored")
+
+
+def test_stale_lock_is_recoverable_and_close_releases_lock(monkeypatch, tmp_path):
+    class IdleSerial:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record.serial, "Serial", lambda *args, **kwargs: IdleSerial())
+    path = tmp_path / "A_tap_010203.partial"
+    lock = path.with_name(path.name + ".lock")
+    lock.write_text("999999999\n")
+    assert not lock_is_live(lock)
+    reader = record.BoardReader("A", "fake")
+    reader.start_take_with_journal(path)
+    reader.close()
+    assert not lock.exists()
+
+
+def test_stop_take_keeps_data_when_journal_fsync_fails(monkeypatch, tmp_path):
+    class IdleSerial:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record.serial, "Serial", lambda *args, **kwargs: IdleSerial())
+    reader = record.BoardReader("A", "fake")
+    path = tmp_path / "A_tap_010203.partial"
+    reader.start_take_with_journal(path)
+
+    def fail_fsync(_descriptor):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(record.os, "fsync", fail_fsync)
+    take = reader.stop_take()
+    assert take.audio.size == 0
+    assert isinstance(reader.error, OSError)
+    assert reader.journal is None
+    reader.close()
+
+
+def test_short_journal_header_is_reported_as_damaged(tmp_path):
+    from touchwood.recording import read_journal_header
+
+    path = tmp_path / "broken.partial"
+    path.write_bytes(b"\x00")
+    try:
+        read_journal_header(path)
+    except ValueError as exc:
+        assert "truncated" in str(exc)
+    else:
+        raise AssertionError("short journal header was accepted")
