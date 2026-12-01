@@ -104,15 +104,15 @@ Payloads:
 | audio | `u32` timestamp, then 256 `i16` PCM samples at 16 kHz |
 | IMU | `u32` timestamp, then 1 to 32 samples of 6 `i16`: accelerometer X, Y, Z, then gyroscope X, Y, Z (raw LSB) |
 
-The timestamp is the board time in microseconds when the last sample of the frame was read (up to ~1 ms of jitter, wraps after ~71 minutes). Audio and IMU share this clock. A linear fit of timestamp against sample index gives the real sample rate and removes the jitter.
+The timestamp is the board time in microseconds at the end of the frame: when the audio block was complete, or when the IMU FIFO level was read (the newest IMU sample is 0 to ~1 ms older). It wraps after ~71 minutes. Audio and IMU share this clock. A linear fit of timestamp against sample index gives the real sample rate and removes the jitter.
 
-IMU (LSM9DS1, Rev1 boards only): accelerometer ±4 g (0.122 mg per LSB), gyroscope ±500 dps (17.5 mdps per LSB), nominal rate 952 Hz. The sensor runs on its own oscillator: the first board runs at 975.6 Hz. Use the timestamps, not the nominal rate. The firmware reads the 32-sample FIFO every 10 ms. A Rev2 board (BMI270) streams audio only, and its info frame says `imu_fs=0`.
+IMU (LSM9DS1, Rev1 boards only): accelerometer ±4 g (0.122 mg per LSB), gyroscope ±500 dps (17.5 mdps per LSB), nominal rate 952 Hz. The sensor runs on its own oscillator: the first board runs at 975.6 Hz. The board clock is accurate enough to measure this: against it, the audio (clocked by the 32 MHz crystal) measures 16006 Hz. Use the timestamps, not the nominal rate. The firmware reads the 32-sample FIFO every 10 ms. A Rev2 board (BMI270) streams audio only, and its info frame says `imu_fs=0`.
 
 `fifo_test=a,b,c` in the info frame is a boot self-test: the FIFO level before a read, after the gyroscope registers, and after the accelerometer registers. `20,20,19` (measured on the first board) shows that one sample leaves the FIFO after both register sets are read, as the firmware assumes.
 
 At 16 kHz, 32 KB/s of audio and ~12 KB/s of IMU data go over USB full speed easily. Capture never blocks: if the host falls behind, frames are dropped and the gap shows up in the sequence numbers.
 
-A session starts when a program opens the port (DTR set) and stops when it closes the port (DTR cleared). Each session starts with an info frame and contains only fresh data. USB enumeration alone does not start a session, because a port prober such as ModemManager opens new `/dev/ttyACM*` ports.
+A session starts when a program opens the port (DTR set) and stops when it closes the port (DTR cleared). Each session starts with an info frame. USB enumeration alone does not start a session, because a port prober such as ModemManager opens new `/dev/ttyACM*` ports. When a program closes the port, up to one 64-byte USB packet of the old session stays in the board's USB buffer and reaches the next program before the info frame. The host decoder discards everything before the first valid info frame, and rejects frames whose length does not match their type (the frames have no checksum).
 
 TODO: BMI270 support (Rev2 boards), a sync input pin for TDOA, and a check of the audio/IMU alignment with a sharp event (a tap on a board glued under the table).
 

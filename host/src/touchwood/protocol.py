@@ -2,6 +2,12 @@
 
 Frame (little-endian): magic A5 5A | type u8 | flags u8 | seq u32 | len u16 | payload.
 Audio and IMU payloads start with a u32 timestamp in microseconds of the board clock.
+
+The frames have no checksum. The decoder rejects a frame whose length does not match its type,
+and discards everything before the first info frame of a session: when a program closes the
+port, up to one 64-byte USB packet of the old session stays in the board's USB buffer, and the
+next program receives it first. That packet can hold a frame header that announces a payload
+longer than the packet itself.
 """
 
 from __future__ import annotations
@@ -19,6 +25,22 @@ TYPE_IMU = 2
 FLAG_OVERRUN = 0x01  # IMU frames: the IMU FIFO overwrote samples before this frame
 TIMESTAMP = struct.Struct("<I")
 IMU_AXES = 6  # accelerometer X, Y, Z, then gyroscope X, Y, Z (raw LSB)
+AUDIO_BLOCK = 256  # samples per audio frame
+IMU_MAX_SAMPLES = 32  # LSM9DS1 FIFO depth
+INFO_MAX = 192
+INFO_PREFIX = b"touchwood"
+
+
+def valid_length(kind: int, length: int) -> bool:
+    """True if a payload of `length` bytes is possible for a frame of type `kind`."""
+    if kind == TYPE_INFO:
+        return len(INFO_PREFIX) <= length <= INFO_MAX
+    if kind == TYPE_AUDIO:
+        return length == TIMESTAMP.size + 2 * AUDIO_BLOCK
+    if kind == TYPE_IMU:
+        samples, rest = divmod(length - TIMESTAMP.size, 2 * IMU_AXES)
+        return rest == 0 and 1 <= samples <= IMU_MAX_SAMPLES
+    return False
 
 
 @dataclass
@@ -29,7 +51,11 @@ class Frame:
     flags: int = 0
 
     def timestamp(self) -> int:
-        """Board time in microseconds at which the last sample of the frame was read."""
+        """Board time in microseconds at the end of the frame.
+
+        Audio: when the block was complete. IMU: when the FIFO level was read, just before the
+        samples were read; the newest sample is 0 to ~1 ms older.
+        """
         return TIMESTAMP.unpack_from(self.payload)[0]
 
     def audio(self) -> np.ndarray:
@@ -44,10 +70,15 @@ class Frame:
 
 
 class Decoder:
-    """Incremental decoder: feed raw bytes, get complete frames. Resyncs on garbage."""
+    """Incremental decoder: feed raw bytes, get complete frames. Resyncs on garbage.
 
-    def __init__(self) -> None:
+    Create one decoder per opening of the port. With `wait_for_info` (the default), frames
+    before the first valid info frame are discarded (see the module docstring).
+    """
+
+    def __init__(self, wait_for_info: bool = True) -> None:
         self._buf = bytearray()
+        self._synced = not wait_for_info
 
     def feed(self, data: bytes) -> list[Frame]:
         self._buf += data
@@ -61,13 +92,18 @@ class Decoder:
             if len(self._buf) < HEADER.size:
                 return frames
             _, kind, flags, seq, length = HEADER.unpack_from(self._buf)
-            if kind not in (TYPE_INFO, TYPE_AUDIO, TYPE_IMU) or length > 4096:
-                del self._buf[:1]  # false magic, resync
+            if not valid_length(kind, length) or (not self._synced and kind != TYPE_INFO):
+                del self._buf[:1]  # false magic, or a data frame before the info frame: resync
                 continue
             end = HEADER.size + length
             if len(self._buf) < end:
                 return frames
-            frames.append(Frame(kind, seq, bytes(self._buf[HEADER.size : end]), flags))
+            payload = bytes(self._buf[HEADER.size : end])
+            if kind == TYPE_INFO and not payload.startswith(INFO_PREFIX):
+                del self._buf[:1]
+                continue
+            self._synced = True
+            frames.append(Frame(kind, seq, payload, flags))
             del self._buf[:end]
 
 

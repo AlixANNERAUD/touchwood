@@ -77,6 +77,7 @@ class BoardReader(threading.Thread):
     def run(self) -> None:
         while self.alive:
             for frame in self.decoder.feed(self.serial.read(4096)):
+                # The decoder checks the payload length of each type, so the parsing below cannot fail.
                 if frame.kind == TYPE_INFO:
                     self.info = frame.text()
                     continue
@@ -90,7 +91,7 @@ class BoardReader(threading.Thread):
                         take.audio.append(frame.audio())
                         take.seq.append(frame.seq)
                         take.audio_timestamp.append(frame.timestamp())
-                    elif frame.kind == TYPE_IMU and take.t0 is not None:  # the take starts with audio
+                    elif frame.kind == TYPE_IMU:
                         samples = frame.imu()
                         take.imu.append(samples)
                         take.imu_frame_seq.append(frame.seq)

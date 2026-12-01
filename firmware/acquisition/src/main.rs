@@ -21,7 +21,8 @@
 //!   sample of the frame.
 //!
 //! Timestamps are in microseconds of the board clock (wraps after ~71 minutes). They give the
-//! time at which the last sample of the frame was read, with up to ~1 ms of jitter. Both streams
+//! end of the frame: when the audio block was complete, or when the IMU FIFO level was read
+//! (the newest IMU sample is 0 to ~1 ms older). Both streams
 //! share this clock, which aligns audio and IMU. A linear fit of timestamp against sample index
 //! removes the jitter.
 //!
