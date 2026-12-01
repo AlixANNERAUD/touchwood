@@ -21,14 +21,23 @@
 #SBATCH --ntasks=2
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=192
+# Memory: a worker that runs a CNN unit peaks at about 1.3 GB (measured on the largest CNN
+# configuration with the synthetic dataset), and a worker without CNN needs 0.2 GB. With 192 workers
+# the worst case is 250 GB. 2500 MB per CPU gives 480 GB per node, twice the worst case, and fits in
+# the 740 GB of a node. The default is 3500 MB per CPU. Raise the value if the dataset is large:
+# each worker holds a copy of it.
+#SBATCH --mem-per-cpu=2500M
 #SBATCH --time=03:00:00
 #SBATCH --output=%x-%j.log
 
 set -euo pipefail
 
 TOUCHWOOD_ROOT="${TOUCHWOOD_ROOT:-$HOME/touchwood}"
-# The job starts no new unit after this many seconds, so that the running units end before the
-# time limit of 10800 s. A unit takes a few minutes at most.
+# Start of the job, in seconds since the epoch. The clock of the time budget starts here, so the
+# budget includes the loading of the data and the computation of the features.
+JOB_START="$(date +%s)"
+# The job starts no new unit after this many seconds from JOB_START, so that the running units end
+# before the time limit of 10800 s. A unit takes a few minutes at most.
 STOP_AFTER_SECONDS="${STOP_AFTER_SECONDS:-9900}"
 
 cd "$TOUCHWOOD_ROOT/host"
@@ -43,5 +52,5 @@ srun --ntasks="$SLURM_NTASKS" --ntasks-per-node=1 --cpus-per-task="$SLURM_CPUS_P
     bash -c '
         exec .venv/bin/python scripts/sweep.py \
             --shard "$SLURM_PROCID" --shards "$SLURM_NTASKS" \
-            --workers "$SLURM_CPUS_PER_TASK" --stop-after "$0" "$@"
-    ' "$STOP_AFTER_SECONDS" "$@"
+            --workers "$SLURM_CPUS_PER_TASK" --stop-after "$0" --started-at "$1" "${@:2}"
+    ' "$STOP_AFTER_SECONDS" "$JOB_START" "$@"

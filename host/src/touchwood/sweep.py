@@ -11,6 +11,9 @@ possible. When every zone holds a single point (the 16 x 8 grid), grouping by po
 every test zone from the training set. The folds then group by tap (see `ConfigurationData.grouping`).
 
 The data access is in `load_raw`. It is the only function to change when the loader changes.
+
+Memory: this module does not import `touchwood.dataset` or `touchwood.model` at the top level,
+because they import TensorFlow. A worker process loads TensorFlow only when it runs a CNN unit.
 """
 
 from __future__ import annotations
@@ -37,8 +40,6 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import LinearSVC
 
-from . import dataset as D
-from . import model as M
 from .features import audio_features, imu_features, time_differences
 
 POINT_GRID = (16, 8)  # columns and rows of the tap points (host/DATASET.md)
@@ -50,6 +51,8 @@ RESULT_SCHEMA = 1
 CNN_BATCH_SIZE = 16
 CNN_PATIENCE = 15
 CNN_EPOCHS = 100
+# One fold of this many folds, about 17 percent of the fit taps, is the validation set that stops the CNN early.
+CNN_VALIDATION_FOLDS = 6
 
 # Hyperparameters of each model. The inner loop tries every combination.
 GRIDS: dict[str, dict[str, list]] = {
@@ -154,29 +157,85 @@ def parameter_combinations(model: str, plan: Plan) -> list[dict]:
     return expand_grid((QUICK_GRIDS if plan.quick else GRIDS)[model])
 
 
-def build_configurations(
-    dataset: Dataset, zones: list[tuple[int, int]], models: list[str], quick: bool = False
-) -> list[Configuration]:
-    """Every configuration that the data allows.
+class MissingDataError(ValueError):
+    """A requested sensor or time difference is not in the data."""
+
+
+@dataclass
+class Grid:
+    """The configurations of a sweep, and the ones left out with the reason.
+
+    `missing` counts the configurations that the data cannot support (no IMU windows, no onset
+    times). `excluded` counts the configurations that a rule of the sweep leaves out.
+    """
+
+    configurations: list[Configuration]
+    missing: dict[str, int] = field(default_factory=dict)
+    excluded: dict[str, int] = field(default_factory=dict)
+
+    def check_complete(self) -> None:
+        """Raise `MissingDataError` if the data cannot support a requested configuration."""
+        if self.missing:
+            lines = [f"  {count} configuration(s): {reason}" for reason, count in self.missing.items()]
+            raise MissingDataError(
+                "the data lacks what some requested configurations need:\n"
+                + "\n".join(lines)
+                + "\nRequest fewer sensors (--sensors, --time-differences) or give --skip-missing to leave them out."
+            )
+
+
+def cnn_exclusion(zones: tuple[int, int]) -> str:
+    return (
+        f"cnn on the zone grid {zones[0]}x{zones[1]}: each zone is one point, so the training set holds "
+        "one tap per zone and no validation set can stop the training"
+    )
+
+
+def build_grid(
+    dataset: Dataset,
+    zones: list[tuple[int, int]],
+    models: list[str],
+    quick: bool = False,
+    sensors: tuple[str, ...] = SENSORS,
+    time_options: tuple[bool, ...] = (False, True),
+) -> Grid:
+    """Every configuration that was requested and that the data allows, and why the others are left out.
 
     Board subsets: every non-empty subset of the boards (in `--quick`, the first board, the
-    first two and all). Sensors that the data lacks are left out. Time differences need two
-    boards or more and the onset times of every board of the subset.
+    first two and all). `sensors` and `time_options` select what to request. A requested
+    configuration that the data cannot support is left out and listed in `Grid.missing`: call
+    `Grid.check_complete` to make this an error. Time differences need two boards or more and the
+    onset times of every board of the subset. A rule leaves out the CNN on a zone grid with one
+    point per zone (`Grid.excluded`).
     """
     subsets = [c for n in range(1, len(dataset.boards) + 1) for c in itertools.combinations(dataset.boards, n)]
     if quick:
         subsets = [s for s in subsets if s in {dataset.boards[:1], dataset.boards[:2], dataset.boards}]
-    out = []
-    for grid, subset, sensors in itertools.product(zones, subsets, SENSORS):
-        if quick and sensors == "imu":
+    grid = Grid([])
+    no_imu = [b for b in dataset.boards if b not in dataset.imu]
+    no_times = [b for b in dataset.boards if b not in dataset.times]
+    for zone_grid, subset, sensor in itertools.product(zones, subsets, sensors):
+        if quick and sensor == "imu":
             continue
-        if not dataset.has_sensors(subset, sensors):
-            continue
-        for with_time in (False, True):
-            if with_time and (len(subset) < 2 or not dataset.has_times(subset)):
-                continue
-            out.extend(Configuration(subset, sensors, with_time, grid, model) for model in models)
-    return out
+        imu_missing = sensor in ("imu", "both") and not all(b in dataset.imu for b in subset)
+        for with_time in time_options:
+            if with_time and len(subset) < 2:
+                continue  # a single board has no time difference: not a request
+            reasons = []
+            if imu_missing:
+                reasons.append(f"IMU windows (imu_<board>) missing for board(s) {', '.join(no_imu)}")
+            if with_time and not dataset.has_times(subset):
+                reasons.append(f"onset times (t_<board>) missing for board(s) {', '.join(no_times)}")
+            for model in models:
+                if reasons:
+                    for reason in reasons:
+                        grid.missing[reason] = grid.missing.get(reason, 0) + 1
+                elif model == "cnn" and dataset.points_per_zone(zone_grid) <= 1:
+                    reason = cnn_exclusion(zone_grid)
+                    grid.excluded[reason] = grid.excluded.get(reason, 0) + 1
+                else:
+                    grid.configurations.append(Configuration(subset, sensor, with_time, zone_grid, model))
+    return grid
 
 
 def outer_fold_count(dataset: Dataset, zones: tuple[int, int], plan: Plan) -> int:
@@ -187,7 +246,7 @@ def outer_fold_count(dataset: Dataset, zones: tuple[int, int], plan: Plan) -> in
     """
     zone_of_point = dataset.zone_of_point(zones)
     taps_per_zone = np.bincount(zone_of_point[dataset.point]).max()
-    by_tap = np.bincount(zone_of_point).max() <= 1
+    by_tap = dataset.points_per_zone(zones) <= 1
     groups = dataset.taps if by_tap else len(np.unique(dataset.point))
     folds = min(plan.outer_folds, int(taps_per_zone), groups)
     if folds < 2:
@@ -242,14 +301,21 @@ def shard_units(units: list[Unit], plan: Plan, shard: int, shards: int) -> list[
 def load_raw(source: str) -> tuple[dict, list[str]]:
     """Raw dataset and tap-point labels for `source`: "synthetic" or the root of the recordings.
 
-    This is the only function that reads data. It returns the keys that the sweep uses:
-    `audio_<board>` (taps, samples), `imu_<board>` (taps, samples, 6) when the IMU is loaded,
-    `t_<board>` (taps,) onset times in milliseconds on the shared clock when they exist, and
-    `y`, the index of the tap point of each tap in the label list (`p<column>_<row>`).
+    This is the only function that reads recordings. It returns the keys that the sweep uses:
+    `audio_<board>` (taps, samples), `imu_<board>` (taps, samples, 6), `t_<board>` (taps,) onset
+    times in milliseconds on the shared clock, and `y`, the index of the tap point of each tap in
+    the label list (`p<column>_<row>`). The keys `imu_<board>` and `t_<board>` are optional.
+    A configuration that needs a missing key is reported by `build_grid`.
+
+    Today `touchwood.dataset.load_recordings` returns the microphone windows, and the onset times
+    of the takes that have sync frames. It does not return the IMU windows yet: the sweep reports
+    the IMU configurations as missing until it does. Change only this function when the loader changes.
     """
     if source == "synthetic":
         return synthetic_raw()
-    return D.load_recordings(Path(source))
+    from . import dataset as dataset_module  # imports TensorFlow: only the process that loads the data needs it
+
+    return dataset_module.load_recordings(Path(source))
 
 
 def synthetic_raw(seed: int = 0, taps_per_point: int = 2) -> tuple[dict, list[str]]:
@@ -260,21 +326,40 @@ def synthetic_raw(seed: int = 0, taps_per_point: int = 2) -> tuple[dict, list[st
     """
     table = (1.6, 0.8)
     boards = {"A": (0.05, 0.4), "B": (1.55, 0.4), "C": (0.8, 0.05)}
-    raw, _ = D.synthetic(n_per_zone=taps_per_point, grid=POINT_GRID, table=table, boards=boards, sessions=1, seed=seed)
+    from . import dataset as dataset_module
+
+    raw, _ = dataset_module.synthetic(
+        n_per_zone=taps_per_point, grid=POINT_GRID, table=table, boards=boards, sessions=1, seed=seed
+    )
     columns, rows = POINT_GRID
     names = [f"p{k % columns:02d}_{k // columns:02d}" for k in range(columns * rows)]
     labels = sorted(names)
     zone = raw["y"]
     raw["y"] = np.array([labels.index(names[k]) for k in zone])
-    rng = np.random.default_rng(seed + 1)
+    generator = np.random.default_rng(seed + 1)
     x = (zone % columns + 0.5) * table[0] / columns
     y = (zone // columns + 0.5) * table[1] / rows
-    start = rng.uniform(0.0, 1000.0, len(zone))
+    start = generator.uniform(0.0, 1000.0, len(zone))
     for name, (bx, by) in boards.items():
-        delay = np.hypot(x - bx, y - by) / 400.0 * 1000.0 + rng.normal(0.0, 0.4, len(zone))
+        delay = np.hypot(x - bx, y - by) / 400.0 * 1000.0 + generator.normal(0.0, 0.4, len(zone))
         raw[f"t_{name}"] = np.round((start + delay) / 2.0) * 2.0
     del raw["group"]
     return raw, labels
+
+
+def zone_of_label(label: str, points: tuple[int, int], zones: tuple[int, int]) -> int:
+    """Zone index of a tap point label `p<column>_<row>` in a coarser grid, numbered row by row.
+
+    Same rule as `touchwood.dataset.point_zone`, which a test compares. It is repeated here so
+    that the worker processes need not import TensorFlow.
+    """
+    (point_columns, point_rows), (zone_columns, zone_rows) = points, zones
+    if point_columns % zone_columns or point_rows % zone_rows:
+        raise ValueError(
+            f"a {point_columns}x{point_rows} point grid cannot be split into {zone_columns}x{zone_rows} zones"
+        )
+    column, row = (int(n) for n in label[1:].split("_"))
+    return (row // (point_rows // zone_rows)) * zone_columns + column // (point_columns // zone_columns)
 
 
 def fit_length(windows: np.ndarray, length: int) -> np.ndarray:
@@ -316,8 +401,12 @@ class Dataset:
 
     def zone_of_point(self, zones: tuple[int, int]) -> np.ndarray:
         if zones not in self._zone_cache:
-            self._zone_cache[zones] = np.array([D.point_zone(label, POINT_GRID, zones) for label in self.labels])
+            self._zone_cache[zones] = np.array([zone_of_label(label, POINT_GRID, zones) for label in self.labels])
         return self._zone_cache[zones]
+
+    def points_per_zone(self, zones: tuple[int, int]) -> int:
+        """The largest number of tap points in one zone of the grid."""
+        return int(np.bincount(self.zone_of_point(zones)).max())
 
     def for_configuration(self, configuration: Configuration) -> ConfigurationData:
         return ConfigurationData(self, configuration)
@@ -332,8 +421,7 @@ class ConfigurationData:
         zone_of_point = dataset.zone_of_point(configuration.zones)
         self.n_zones = configuration.zones[0] * configuration.zones[1]
         self.y = zone_of_point[dataset.point]
-        points_per_zone = np.bincount(zone_of_point, minlength=self.n_zones)
-        self.grouping = "tap" if points_per_zone.max() <= 1 else "point"
+        self.grouping = "tap" if dataset.points_per_zone(configuration.zones) <= 1 else "point"
         self.groups = np.arange(dataset.taps) if self.grouping == "tap" else dataset.point
         blocks = []
         for b in configuration.boards:
@@ -360,7 +448,7 @@ def make_folds(y: np.ndarray, groups: np.ndarray, n_splits: int, seed: int) -> l
     cv = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)  # a class with fewer taps than folds is expected
-        return [(tr, te) for tr, te in cv.split(np.zeros(len(y)), y, groups)]
+        return [(train_rows, test_rows) for train_rows, test_rows in cv.split(np.zeros(len(y)), y, groups)]
 
 
 def inner_folds(
@@ -374,35 +462,38 @@ def inner_folds(
     n_splits = min(n_splits, int(np.bincount(y[train]).max()), len(np.unique(groups[train])))
     if n_splits < 2:
         return []
-    return [(train[tr], train[te]) for tr, te in make_folds(y[train], groups[train], n_splits, seed)]
+    folds = make_folds(y[train], groups[train], n_splits, seed)
+    return [(train[train_rows], train[test_rows]) for train_rows, test_rows in folds]
 
 
 # --------------------------------------------------------------------------- learners
 
 
-def sklearn_pipeline(model: str, params: dict, seed: int):
+def sklearn_pipeline(model: str, parameters: dict, seed: int):
     """Imputation of missing time differences, standardisation, then the classifier.
 
     The imputer and the scaler are fitted on the training taps of each fit only.
     """
     imputer = SimpleImputer(strategy="median", keep_empty_features=True)
     if model == "knn":
-        return make_pipeline(imputer, StandardScaler(), KNeighborsClassifier(**params))
+        return make_pipeline(imputer, StandardScaler(), KNeighborsClassifier(**parameters))
     if model == "rf":
-        return make_pipeline(imputer, RandomForestClassifier(n_estimators=200, n_jobs=1, random_state=seed, **params))
+        return make_pipeline(
+            imputer, RandomForestClassifier(n_estimators=200, n_jobs=1, random_state=seed, **parameters)
+        )
     if model == "logreg":
-        return make_pipeline(imputer, StandardScaler(), LogisticRegression(max_iter=2000, **params))
+        return make_pipeline(imputer, StandardScaler(), LogisticRegression(max_iter=2000, **parameters))
     if model == "linsvm":
         return make_pipeline(
-            imputer, StandardScaler(), LinearSVC(dual="auto", max_iter=20000, random_state=seed, **params)
+            imputer, StandardScaler(), LinearSVC(dual="auto", max_iter=20000, random_state=seed, **parameters)
         )
     raise ValueError(f"unknown model {model!r}")
 
 
 def sklearn_fit_predict(
-    data: ConfigurationData, params: dict, train: np.ndarray, test: np.ndarray, seed: int, plan: Plan
+    data: ConfigurationData, parameters: dict, train: np.ndarray, test: np.ndarray, seed: int, plan: Plan
 ) -> np.ndarray:
-    estimator = sklearn_pipeline(data.configuration.model, params, seed)
+    estimator = sklearn_pipeline(data.configuration.model, parameters, seed)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # convergence notices of the linear models
         estimator.fit(data.matrix[train], data.y[train])
@@ -430,6 +521,8 @@ def build_cnn(configuration: Configuration, n_time: int, n_classes: int, width: 
     """
     import keras
     from keras import layers
+
+    from . import model as M
 
     audio_encoder = M.build_audio_encoder(width) if configuration.uses_microphone else None
     imu_encoder = M.build_imu_encoder(width) if configuration.uses_imu else None
@@ -461,6 +554,9 @@ def build_cnn(configuration: Configuration, n_time: int, n_classes: int, width: 
 
 def cnn_inputs(data: ConfigurationData, train: np.ndarray) -> dict[str, np.ndarray]:
     """Model inputs for every tap. Scales come from the training taps only (no leak from the test taps)."""
+    from . import dataset as dataset_module
+    from . import model as M
+
     configuration, raw = data.configuration, data.dataset.raw
     boards = configuration.boards
     imu_scale = 1.0
@@ -469,7 +565,7 @@ def cnn_inputs(data: ConfigurationData, train: np.ndarray) -> dict[str, np.ndarr
         imu_scale = float(np.std(np.concatenate([windows[b][train] for b in boards]))) or 1.0
         raw = {**raw, **{f"imu_{b}": windows[b] for b in boards}}
     if configuration.uses_microphone:
-        inputs = D.prepare(raw, boards, configuration.uses_imu, imu_scale)
+        inputs = dataset_module.prepare(raw, boards, configuration.uses_imu, imu_scale)
     else:
         inputs = {f"imu_{b}": (raw[f"imu_{b}"].astype(np.float32) / imu_scale)[:, None, :, :] for b in boards}
     if data.time is not None:
@@ -481,19 +577,25 @@ def cnn_inputs(data: ConfigurationData, train: np.ndarray) -> dict[str, np.ndarr
 
 
 def cnn_fit_predict(
-    data: ConfigurationData, params: dict, train: np.ndarray, test: np.ndarray, seed: int, plan: Plan
+    data: ConfigurationData, parameters: dict, train: np.ndarray, test: np.ndarray, seed: int, plan: Plan
 ) -> np.ndarray:
-    """Train the CNN on `train` (15 percent of it, grouped, stops the training early) and predict `test`."""
+    """Train the CNN on `train` and predict `test`.
+
+    One fold of `CNN_VALIDATION_FOLDS` of `train` (about 17 percent, grouped by tap point and
+    stratified by zone) stops the training early. Each zone needs several taps in `train` for
+    this: if it has not, the function raises `ValueError` and the sweep leaves the CNN out of
+    such zone grids (see `cnn_exclusion`).
+    """
     import keras
 
     limit_tensorflow_threads()
     keras.utils.set_random_seed(seed)
     inputs = cnn_inputs(data, train)
     n_time = 0 if data.time is None else data.time.shape[1]
-    model = build_cnn(data.configuration, n_time, data.n_zones, params["width"])
+    model = build_cnn(data.configuration, n_time, data.n_zones, parameters["width"])
     names = ["zone", *[layer.name for layer in model.layers if layer.name.startswith("aux_")]]
     model.compile(
-        optimizer=keras.optimizers.Adam(params["learning_rate"]),
+        optimizer=keras.optimizers.Adam(parameters["learning_rate"]),
         loss={n: "sparse_categorical_crossentropy" for n in names},
         loss_weights={"zone": 1.0, **{n: 0.3 for n in names if n != "zone"}},
         metrics={"zone": ["accuracy"]},
@@ -501,8 +603,10 @@ def cnn_fit_predict(
     )
     # With a single output, Keras names the metric "accuracy" instead of "zone_accuracy".
     monitor = "val_zone_accuracy" if len(names) > 1 else "val_accuracy"
-    held_out = make_folds(data.y[train], data.groups[train], 6, seed)[0]
-    fit_rows, validation_rows = train[held_out[0]], train[held_out[1]]
+    held_out = inner_folds(data.y, data.groups, train, CNN_VALIDATION_FOLDS, seed)
+    if not held_out:
+        raise ValueError("the training set holds too few taps of each zone to hold out a validation set")
+    fit_rows, validation_rows = held_out[0]
 
     def pick(rows):
         return {k: v[rows] for k, v in inputs.items()}
@@ -527,7 +631,7 @@ def cnn_fit_predict(
     return prediction
 
 
-# A learner is `fit_predict(data, params, train, test, seed, plan) -> predictions for the `test` taps`.
+# A learner is `fit_predict(data, parameters, train, test, seed, plan) -> predictions for the `test` taps`.
 LEARNERS = {name: sklearn_fit_predict for name in ("knn", "rf", "logreg", "linsvm")}
 LEARNERS["cnn"] = cnn_fit_predict
 
@@ -549,9 +653,12 @@ def select_parameters(
     if not folds:
         return parameter_combinations(data.configuration.model, plan)[0], None, [], 0
     results = []
-    for params in parameter_combinations(data.configuration.model, plan):
-        scores = [accuracy_score(data.y[te], learner(data, params, tr, te, seed, plan)) for tr, te in folds]
-        results.append({"parameters": params, "accuracy": float(np.mean(scores))})
+    for parameters in parameter_combinations(data.configuration.model, plan):
+        scores = [
+            accuracy_score(data.y[test_rows], learner(data, parameters, train_rows, test_rows, seed, plan))
+            for train_rows, test_rows in folds
+        ]
+        results.append({"parameters": parameters, "accuracy": float(np.mean(scores))})
     best = max(range(len(results)), key=lambda i: (results[i]["accuracy"], -i))
     return results[best]["parameters"], results[best]["accuracy"], results, len(folds)
 
@@ -564,10 +671,10 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
     # The outer folds depend on the seed and the zone grid only: all configurations share them.
     outer_folds = outer_fold_count(dataset, configuration.zones, plan)
     train, test = make_folds(data.y, data.groups, outer_folds, unit.seed)[unit.fold]
-    params, inner_accuracy, inner_results, inner_count = select_parameters(
+    parameters, inner_accuracy, inner_results, inner_count = select_parameters(
         data, train, 1000 * unit.seed + unit.fold, plan
     )
-    prediction = LEARNERS[configuration.model](data, params, train, test, unit.seed, plan)
+    prediction = LEARNERS[configuration.model](data, parameters, train, test, unit.seed, plan)
     truth = data.y[test]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)  # zones absent from the test fold
@@ -594,7 +701,7 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         "accuracy": float(accuracy_score(truth, prediction)),
         "balanced_accuracy": float(balanced),
         "confusion_matrix": confusion_matrix(truth, prediction, labels=range(data.n_zones)).tolist(),
-        "chosen_parameters": params,
+        "chosen_parameters": parameters,
         "inner_accuracy": inner_accuracy,
         "inner_results": inner_results,
         "seconds": time.perf_counter() - started,
@@ -604,11 +711,39 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
 
 
 def write_result(path: Path, result: dict) -> None:
-    """Write a JSON file atomically: a job killed in the middle never leaves a half-written result."""
+    """Write a JSON file atomically: a job killed in the middle never leaves a half-written result.
+
+    The data goes to the disk before the rename, so that a crash of the node after the rename
+    cannot leave an empty file under the final name.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.part")
-    temporary.write_text(json.dumps(result))
+    with open(temporary, "w") as handle:
+        handle.write(json.dumps(result))
+        handle.flush()
+        os.fsync(handle.fileno())
     temporary.replace(path)
+    try:
+        directory = os.open(path.parent, os.O_RDONLY)
+    except OSError:
+        return  # a file system that cannot open a directory: the rename is still atomic
+    try:
+        os.fsync(directory)
+    except OSError:
+        pass
+    finally:
+        os.close(directory)
+
+
+def read_result(path: Path) -> dict | None:
+    """The result in a file, or None if the file is missing, partial or corrupt (the unit is not done)."""
+    try:
+        result = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(result, dict) or "accuracy" not in result or "confusion_matrix" not in result:
+        return None
+    return result
 
 
 # --------------------------------------------------------------------------- execution
@@ -624,7 +759,7 @@ class _Worker:
 _WORKER = _Worker()
 
 
-def _init_worker(dataset: Dataset, plan: Plan, output: Path) -> None:
+def _initialise_worker(dataset: Dataset, plan: Plan, output: Path) -> None:
     """Pool initialiser: keep the dataset, the plan and the output folder in the worker process."""
     _WORKER.dataset, _WORKER.plan, _WORKER.output = dataset, plan, output
 
@@ -634,7 +769,7 @@ def _work(unit: Unit) -> tuple[str, float, str | None]:
     started = time.perf_counter()
     try:
         path = unit.path(_WORKER.output)
-        if not path.exists():
+        if read_result(path) is None:
             write_result(path, evaluate_unit(_WORKER.dataset, unit, _WORKER.plan))
     except Exception as error:  # noqa: BLE001 - one failed unit must not stop the others
         return unit.key, time.perf_counter() - started, f"{type(error).__name__}: {error}"
@@ -650,8 +785,11 @@ class RunReport:
 
 
 def pending_units(units: list[Unit], output: Path) -> tuple[list[Unit], int]:
-    """The units without a result file, and the number of units with one."""
-    todo = [u for u in units if not u.path(output).exists()]
+    """The units without a valid result file, and the number of units with one.
+
+    A file that is partial or corrupt does not count: its unit runs again.
+    """
+    todo = [u for u in units if read_result(u.path(output)) is None]
     return todo, len(units) - len(todo)
 
 
@@ -664,12 +802,15 @@ def run(
     stop_after: float | None = None,
     log_every: int = 25,
     log=print,
+    started_at: float | None = None,
 ) -> RunReport:
-    """Run the units that have no result file yet.
+    """Run the units that have no valid result file yet.
 
     `units` come in the order to run. With `workers > 1`, a pool of processes runs them, each
-    with one thread. After `stop_after` seconds the run starts no new unit, finishes the running
-    ones and returns: run it again to continue.
+    with one thread. `started_at` is the start of the job, in seconds since the epoch
+    (`time.time()`); it defaults to the call of `run`. `stop_after` counts from `started_at`: once
+    that many seconds have passed, the run starts no new unit, finishes the running ones and
+    returns. Run it again to continue.
     """
     output = Path(output)
     todo, skipped = pending_units(units, output)
@@ -690,11 +831,13 @@ def run(
                 f"[{report.done}/{len(todo)}] last {key} {seconds:.1f} s, elapsed {elapsed:.0f} s, left ~{remaining:.0f} s"
             )
 
+    job_start = time.time() if started_at is None else started_at
+
     def out_of_time() -> bool:
-        return stop_after is not None and time.monotonic() - started >= stop_after
+        return stop_after is not None and time.time() - job_start >= stop_after
 
     if workers <= 1:
-        _init_worker(dataset, plan, output)
+        _initialise_worker(dataset, plan, output)
         for i, unit in enumerate(todo):
             if out_of_time():
                 report.not_started = len(todo) - i
@@ -708,7 +851,7 @@ def run(
     with ProcessPoolExecutor(
         workers,
         mp_context=multiprocessing.get_context("spawn"),
-        initializer=_init_worker,
+        initializer=_initialise_worker,
         initargs=(dataset, plan, output),
     ) as pool:
         running = set()
@@ -735,9 +878,7 @@ def measured_unit_seconds(output: Path) -> dict[str, float]:
     """Mean seconds of a finished unit for each model, from the result files in `output` (empty if none)."""
     totals: dict[str, list[float]] = {}
     for path in Path(output).glob("*/*.json"):
-        try:
-            result = json.loads(path.read_text())
+        result = read_result(path)
+        if result is not None:
             totals.setdefault(result["configuration"]["model"], []).append(float(result["seconds"]))
-        except (OSError, ValueError, KeyError):
-            continue
     return {model: float(np.mean(values)) for model, values in totals.items()}

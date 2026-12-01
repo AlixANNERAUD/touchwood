@@ -4,7 +4,7 @@ Each function takes the windows of one board and returns a matrix with one row p
 features do not use the labels, so they can be computed once for the whole dataset before the
 cross-validation: they cannot leak information from a test fold.
 
-Audio window (see `touchwood.dataset`): `AUDIO_LEN` samples at `FS`, which start `PRE` samples
+Audio window (see `touchwood.dataset`): `AUDIO_LEN` samples at `AUDIO_RATE_HZ`, which start `PRE` samples
 before the onset. IMU window: `IMU_LEN` samples of 6 axes (3 accelerometer, 3 gyroscope).
 """
 
@@ -14,9 +14,10 @@ import itertools
 
 import numpy as np
 
-from .dataset import FS
-from .model import IMU_AXES
-
+# Copies of `touchwood.dataset.FS` and `touchwood.model.IMU_AXES`: those modules import TensorFlow,
+# which the worker processes of the sweep do not need. A test compares the copies.
+AUDIO_RATE_HZ = 16_000
+IMU_AXES = 6
 AUDIO_BANDS = 16  # number of log-spaced frequency bands
 AUDIO_LOW_HZ = 100.0
 AUDIO_HIGH_HZ = 8000.0
@@ -36,7 +37,7 @@ def _band_energies(power: np.ndarray, frequencies: np.ndarray, edges: np.ndarray
     return np.stack(columns, axis=-1)
 
 
-def audio_features(windows: np.ndarray, rate: float = FS) -> np.ndarray:
+def audio_features(windows: np.ndarray, rate: float = AUDIO_RATE_HZ) -> np.ndarray:
     """Band energies, spectral shape and envelope of microphone windows.
 
     Columns (`AUDIO_FEATURES` in total):

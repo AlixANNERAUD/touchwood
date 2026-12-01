@@ -3,7 +3,7 @@
 import numpy as np
 
 from touchwood.model import AUDIO_LEN, IMU_AXES, IMU_LEN
-from touchwood.sweep import POINT_GRID, Dataset
+from touchwood.sweep import POINT_GRID, Dataset, build_grid
 
 
 def make_dataset(
@@ -15,7 +15,7 @@ def make_dataset(
     missing_time: float = 0.0,
 ) -> Dataset:
     """16 x 8 tap points, `taps_per_point` taps each, in the format of `touchwood.sweep.load_raw`."""
-    rng = np.random.default_rng(seed)
+    generator = np.random.default_rng(seed)
     columns, rows = POINT_GRID
     labels = sorted(f"p{c:02d}_{r:02d}" for r in range(rows) for c in range(columns))
     point = np.repeat(np.arange(len(labels)), taps_per_point)
@@ -27,10 +27,15 @@ def make_dataset(
     for i, b in enumerate(boards):
         frequency = 400 + 150 * (column + i)[:, None]
         raw[f"audio_{b}"] = 800 * np.sin(2 * np.pi * frequency * t) * np.exp(-t * 300) * (1 + row[:, None] / 4)
-        raw[f"audio_{b}"] += rng.normal(0, 60, (n, AUDIO_LEN))
+        raw[f"audio_{b}"] += generator.normal(0, 60, (n, AUDIO_LEN))
         if imu:
-            raw[f"imu_{b}"] = rng.normal(0, 1, (n, IMU_LEN, IMU_AXES)) * (1 + column[:, None, None] / 8)
+            raw[f"imu_{b}"] = generator.normal(0, 1, (n, IMU_LEN, IMU_AXES)) * (1 + column[:, None, None] / 8)
         if times:
-            raw[f"t_{b}"] = 2.0 * np.round((column * (i + 1) + rng.normal(0, 1, n)) / 2.0)
-            raw[f"t_{b}"][rng.random(n) < missing_time] = np.nan
+            raw[f"t_{b}"] = 2.0 * np.round((column * (i + 1) + generator.normal(0, 1, n)) / 2.0)
+            raw[f"t_{b}"][generator.random(n) < missing_time] = np.nan
     return Dataset(raw, labels, source="test")
+
+
+def configurations_of(dataset: Dataset, zones, models, quick: bool = False, **options):
+    """The configurations of `build_grid`, without the report of what was left out."""
+    return build_grid(dataset, zones, models, quick, **options).configurations

@@ -10,8 +10,13 @@ differences between the boards, a zone grid and a model. A unit of work is a con
 seed and an outer fold. Each unit writes one JSON file under `--output`. A unit with a result
 file is skipped: run the same command again to continue after a stop.
 
-Every process of one sweep must use the same options (data, zones, models, seeds, folds,
-epochs, quick). Only `--shard`, `--workers`, `--output` and `--stop-after` may differ.
+Every process of one sweep must use the same options (data, zones, models, sensors, time
+differences, skip-missing, seeds, folds, epochs, quick). Only `--shard`, `--workers`, `--output`,
+`--stop-after` and `--started-at` may differ.
+
+A requested configuration that the data cannot support (for example the IMU configurations when
+the loader returns no IMU windows) stops the run with a message. Give `--skip-missing` to leave
+these configurations out, or request fewer sensors with `--sensors`. `--list` shows what is left out and why.
 `summarise_sweep.py` merges the result files.
 """
 
@@ -32,6 +37,7 @@ os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
 from touchwood import sweep as S
@@ -55,7 +61,32 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--workers", type=int, default=1, help="worker processes, one thread each")
     parser.add_argument("--shard", type=int, default=0, help="index of this shard, from 0")
     parser.add_argument("--shards", type=int, default=1, help="number of shards")
-    parser.add_argument("--stop-after", type=float, help="start no new unit after this many seconds")
+    parser.add_argument(
+        "--sensors",
+        default=",".join(S.SENSORS),
+        help="comma-separated sensors to request: microphone, imu, both (default all)",
+    )
+    parser.add_argument(
+        "--time-differences",
+        choices=("both", "with", "without"),
+        default="both",
+        help="request configurations with, without or both (default both) time differences",
+    )
+    parser.add_argument(
+        "--skip-missing",
+        action="store_true",
+        help="leave out the requested configurations that the data cannot support, instead of stopping",
+    )
+    parser.add_argument(
+        "--stop-after",
+        type=float,
+        help="start no new unit once this many seconds have passed since the start of the job (see --started-at)",
+    )
+    parser.add_argument(
+        "--started-at",
+        type=float,
+        help="start of the job in seconds since the epoch (date +%%s); default: the start of this process",
+    )
     parser.add_argument("--log-every", type=int, default=25, help="log one line every N finished units")
     parser.add_argument("--list", action="store_true", help="print the number of units and a time estimate, then exit")
     return parser.parse_args(argv)
@@ -72,7 +103,20 @@ def hours(seconds: float) -> str:
     return f"{seconds / 3600:.2f} h" if seconds >= 3600 else f"{seconds / 60:.1f} min"
 
 
-def print_listing(units, plan, output, workers, shard, shards) -> None:
+def print_grid(grid: S.Grid) -> None:
+    print(f"{len(grid.configurations)} configurations")
+    for title, reasons in (
+        ("left out because the data lacks them", grid.missing),
+        ("left out by a rule", grid.excluded),
+    ):
+        for reason, count in reasons.items():
+            print(f"  {count} configuration(s) {title}: {reason}")
+
+
+def print_listing(grid, units, plan, output, workers, shard, shards, skip_missing) -> None:
+    print_grid(grid)
+    if grid.missing and not skip_missing:
+        print("a run stops with an error until you request fewer sensors, or give --skip-missing")
     mine = S.shard_units(units, plan, shard, shards)
     todo, done = S.pending_units(mine, output)
     measured = S.measured_unit_seconds(output)
@@ -92,25 +136,40 @@ def print_listing(units, plan, output, workers, shard, shards) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    process_start = time.time()
     arguments = parse_arguments(argv)
     plan = plan_from(arguments)
     output = arguments.output or HOST / "results" / ("sweep-quick" if plan.quick else "sweep")
     models = arguments.models.split(",")
-    unknown = sorted(set(models) - set(S.MODELS))
+    sensors = tuple(arguments.sensors.split(","))
+    unknown = sorted(set(models) - set(S.MODELS)) + sorted(set(sensors) - set(S.SENSORS))
     if unknown:
-        print(f"unknown model: {unknown}", file=sys.stderr)
+        print(f"unknown model or sensor: {unknown}", file=sys.stderr)
         return 2
+    time_options = {"both": (False, True), "with": (True,), "without": (False,)}[arguments.time_differences]
     print(f"loading {arguments.data}", flush=True)
     dataset = S.Dataset(*S.load_raw(arguments.data), source=arguments.data)
     zones = [S.parse_zones(z) for z in arguments.zones.split(",")]
-    configurations = S.build_configurations(dataset, zones, models, quick=plan.quick)
-    units = S.build_units(configurations, plan, dataset)
-    print(f"{dataset.taps} taps, boards {dataset.boards}, {len(configurations)} configurations", flush=True)
+    grid = S.build_grid(dataset, zones, models, plan.quick, sensors, time_options)
+    print(f"{dataset.taps} taps, boards {dataset.boards}", flush=True)
+    if not arguments.list and not arguments.skip_missing:
+        try:
+            grid.check_complete()
+        except S.MissingDataError as error:
+            print(error, file=sys.stderr)
+            return 2
+    units = S.build_units(grid.configurations, plan, dataset)
     if arguments.list:
-        print_listing(units, plan, output, arguments.workers, arguments.shard, arguments.shards)
+        print_listing(
+            grid, units, plan, output, arguments.workers, arguments.shard, arguments.shards, arguments.skip_missing
+        )
         return 0
+    print_grid(grid)
     mine = S.shard_units(units, plan, arguments.shard, arguments.shards)
-    report = S.run(dataset, mine, plan, output, arguments.workers, arguments.stop_after, arguments.log_every)
+    started_at = process_start if arguments.started_at is None else arguments.started_at
+    report = S.run(
+        dataset, mine, plan, output, arguments.workers, arguments.stop_after, arguments.log_every, started_at=started_at
+    )
     print(
         f"done {report.done}, already done {report.skipped}, failed {len(report.failed)}, not started {report.not_started}"
     )
