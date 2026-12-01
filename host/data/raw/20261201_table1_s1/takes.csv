@@ -1,0 +1,2 @@
+stamp,label,condition,operator,boards,seconds,imu_A,imu_dropped_A,taps_A,dropped_A,imu_B,imu_dropped_B,taps_B,dropped_B,imu_C,imu_dropped_C,taps_C,dropped_C,paired,notes
+182400,sequence_all_2taps_rowmajor,finger,,A+B+C,263.9,254806,0,401,0,252230,0,436,0,243205,0,412,0,357,"one continuous take: all points p(c)_(r), row by row from p00_00, each row left to right, 2 taps each, about 2 s pause between points"

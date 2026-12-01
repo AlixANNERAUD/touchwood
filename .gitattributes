@@ -1,0 +1,2 @@
+# Recordings (NumPy archives): binary, no text diff or merge.
+*.npz binary
