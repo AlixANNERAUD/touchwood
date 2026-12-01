@@ -11,13 +11,14 @@ Raw dataset format (a dict of numpy arrays, N taps):
 
 from __future__ import annotations
 
+import csv
 from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
 
 from .model import AUDIO_LEN, IMU_AXES, IMU_LEN
-from .sync import align, fit_take, usable
+from .sync import BLOCK, align, fit_take, lower_envelope_fit, usable
 from .taps import cut_windows, detect_onsets, match_onsets
 
 FS = 16_000
@@ -41,7 +42,7 @@ def prepare(raw: dict, boards: tuple[str, ...], use_imu: bool, imu_scale: float 
         peak = np.abs(a).max(axis=1, keepdims=True) + 1e-6
         inputs[f"audio_{b}"] = (a / peak)[:, None, :, None]
         inputs[f"loge_{b}"] = (np.log10(peak + 1.0) / LOGE_SCALE).astype(np.float32)
-        if use_imu:
+        if use_imu and f"imu_{b}" in raw:
             inputs[f"imu_{b}"] = (raw[f"imu_{b}"].astype(np.float32) / imu_scale)[:, None, :, :]
     return inputs
 
@@ -60,25 +61,17 @@ def parse_name(path: Path) -> tuple[str, str, str]:
 
 
 def load_recordings(root: Path, tol_s: float = 0.03, boards: tuple[str, ...] | None = None) -> tuple[dict, list[str]]:
-    """Build a raw dataset from `scripts/record.py` outputs (see host/DATASET.md).
+    """Build a raw dataset from recording files.
 
-    Files: <root>/<session>/<board>_<label>_<stamp>.npz. Files of the same take (same session,
-    label and stamp) recorded by several boards at once are matched tap by tap from their
-    onset times (the offsets between the recordings are estimated automatically). A tap is
-    kept only if every board heard it. Labels starting with `noise` are skipped.
+    A ``<label>_labels.csv`` file next to a take defines each tap and its per-board onset. This
+    supports continuous takes. Other takes use onset detection and matching. IMU windows start at
+    the IMU sample nearest the audio onset and contain ``IMU_LEN`` samples. The timestamp fits
+    align audio and IMU to about one IMU sample. Boards without IMU fields have no IMU output.
 
-    `boards` selects the boards to load; a take without one of them is skipped, and its other
-    boards are ignored. By default, every board name found under `root` is required.
-    Only the audio is loaded: the IMU stays in the files. Returns (raw, sorted labels of the
-    kept takes).
-
-    If the files hold sync frames (see `touchwood.sync`), the result also has `t_<board>`: for each
-    tap, the time in milliseconds at which that board's onset detector fired, on the clock of the
-    USB start-of-frame packets that all boards of the take share. Only the differences between
-    boards mean something: the origin differs from one take to the next. The detector works on
-    blocks of 32 samples (2 ms), so a difference has that resolution. `touchwood.sync.delay_samples`
-    refines it. A take without sync frames, or whose clocks are not reliable or not aligned (see
-    `touchwood.sync.usable`), gets NaN. `t_<board>` is absent if no take has them.
+    Sync frames have priority for ``t_<board>``. Without sync frames, the lower-envelope fit of
+    ``audio_host_time`` against sample index supplies the time. ``time_source`` records
+    ``sync_frames``, ``host_arrival_time``, or ``unavailable`` for each tap. Missing host times
+    produce NaN.
     """
     takes = defaultdict(dict)
     for path in sorted(Path(root).glob("*/*.npz")):
@@ -94,38 +87,110 @@ def load_recordings(root: Path, tol_s: float = 0.03, boards: tuple[str, ...] | N
         else:
             session, label, stamp = key
             print(f"skip {session}/{label}_{stamp}: boards {sorted(per_board)}, needs {list(boards)}")
-    labels = sorted({label for _, label, _ in kept})
+    labels = []
+    for session, label, _ in kept:
+        path = Path(root) / session / f"{label}_labels.csv"
+        if path.exists():
+            with path.open(newline="") as handle:
+                labels.extend(row["label"] for row in csv.DictReader(handle))
+        else:
+            labels.append(label)
+    labels = sorted(set(labels))
     out = defaultdict(list)
+    time_sources: list[str] = []
+    imu_maps: dict[int, tuple[np.ndarray, np.ndarray] | None] = {}
+
+    def label_rows(session: str, label: str) -> list[dict[str, str]] | None:
+        path = Path(root) / session / f"{label}_labels.csv"
+        if not path.exists():
+            return None
+        with path.open(newline="") as handle:
+            return list(csv.DictReader(handle))
+
+    def host_fit(data: dict) -> tuple[float, float] | None:
+        if "audio_host_time" not in data or "seq" not in data or len(data["audio_host_time"]) < 2:
+            return None
+        sequence = np.asarray(data["seq"], dtype=np.int64)
+        sample_index = (sequence - sequence[0] + 1) * BLOCK
+        slope, intercept, _ = lower_envelope_fit(sample_index, data["audio_host_time"])
+        return slope, intercept
+
+    def cut_imu(data: dict, onset: float) -> np.ndarray | None:
+        fields = ("imu", "imu_frame_seq", "imu_frame_len", "imu_frame_timestamp", "audio_timestamp")
+        if not all(name in data for name in fields) or len(data["imu"]) == 0:
+            return None
+        key = id(data)
+        if key not in imu_maps:
+            sequence = np.asarray(data["seq"], dtype=np.int64)
+            audio_index = (sequence - sequence[0] + 1) * BLOCK
+            audio_time = np.unwrap(np.asarray(data["audio_timestamp"], dtype=np.float64), period=2.0**32)
+            audio_fit = np.polyfit(audio_index.astype(float), audio_time, 1)
+            frame_sequence = np.asarray(data["imu_frame_seq"], dtype=np.int64)
+            frame_index = frame_sequence - frame_sequence[0] + np.asarray(data["imu_frame_len"], dtype=np.int64)
+            frame_time = np.unwrap(np.asarray(data["imu_frame_timestamp"], dtype=np.float64), period=2.0**32)
+            imu_fit = np.polyfit(frame_index.astype(float), frame_time, 1)
+            imu_maps[key] = (audio_fit, imu_fit)
+        audio_fit, imu_fit = imu_maps[key]
+        target_time = float(np.polyval(audio_fit, onset))
+        start = round((target_time - imu_fit[1]) / imu_fit[0])
+        if start < 0 or start + IMU_LEN > len(data["imu"]):
+            return None
+        return np.asarray(data["imu"])[start : start + IMU_LEN]
+
     for (session, label, stamp), per_board in kept.items():
-        files = {b: np.load(per_board[b]) for b in boards}
-        audio = {b: files[b]["audio"] for b in boards}
-        clocks = {b: fit_take(files[b]) for b in boards}
-        onsets = {b: detect_onsets(x, FS) for b, x in audio.items()}
-        onsets = match_onsets({b: onsets[b] for b in boards}, FS, tol_s)
-        # Keep a tap only if its window fits in *every* board's recording, so that the
-        # boards stay aligned tap by tap.
+        files = {board: dict(np.load(per_board[board])) for board in boards}
+        audio = {board: files[board]["audio"] for board in boards}
+        clocks = {board: fit_take(files[board]) for board in boards}
+        rows = label_rows(session, label)
+        if rows is not None:
+            onsets = {board: np.array([float(row[f"onset_{board}"]) for row in rows]) for board in boards}
+            point_labels = np.asarray([row["label"] for row in rows])
+        else:
+            detected = {board: detect_onsets(signal, FS) for board, signal in audio.items()}
+            onsets = match_onsets(detected, FS, tol_s)
+            point_labels = np.full(len(onsets[boards[0]]), label)
         ok = np.ones(len(onsets[boards[0]]), dtype=bool)
-        for b in boards:
-            ok &= (onsets[b] - PRE >= 0) & (onsets[b] - PRE + AUDIO_LEN <= len(audio[b]))
+        for board in boards:
+            ok &= (onsets[board] - PRE >= 0) & (onsets[board] - PRE + AUDIO_LEN <= len(audio[board]))
         synced = all(clock is not None for clock in clocks.values())
+        host_fallback = rows is not None and all(clock is None for clock in clocks.values())
         if synced:
             reasons = usable(clocks, align(clocks))
             if reasons:
                 synced = False
                 print(f"{session}/{label}_{stamp}: no shared time: " + "; ".join(reasons))
-        for b in boards:
-            out[f"audio_{b}"].append(cut_windows(audio[b], onsets[b][ok], AUDIO_LEN, PRE))
-            out[f"t_{b}"].append(clocks[b].frames(onsets[b][ok]) if synced else np.full(int(ok.sum()), np.nan))
+        host_fits = {board: host_fit(files[board]) for board in boards}
+        for board in boards:
+            audio_onsets = np.rint(onsets[board][ok]).astype(int)
+            out[f"audio_{board}"].append(cut_windows(audio[board], audio_onsets, AUDIO_LEN, PRE))
+            if synced:
+                times = clocks[board].frames(onsets[board][ok])
+            elif host_fallback and host_fits[board] is not None:
+                slope, intercept = host_fits[board]
+                times = (slope * onsets[board][ok] + intercept) * 1000.0
+            else:
+                times = np.full(int(ok.sum()), np.nan)
+            out[f"t_{board}"].append(times)
+            windows = [cut_imu(files[board], onset) for onset in onsets[board][ok]]
+            if windows and all(window is not None for window in windows):
+                out[f"imu_{board}"].append(np.stack(windows))
         n = int(ok.sum())
-        out["y"].append(np.full(n, labels.index(label)))
+        out["y"].append(np.array([labels.index(value) for value in point_labels[ok]]))
         out["group"].append(np.full(n, session))
+        source = "sync_frames" if synced else "host_arrival_time" if host_fallback else "unavailable"
+        time_sources.extend([source] * n)
         print(f"{session}/{label}_{stamp}: {n} taps")
     if not out:
         raise FileNotFoundError(f"no takes with boards {list(boards)} under {Path(root).resolve()}")
-    raw = {k: np.concatenate(v) for k, v in out.items()}
-    for b in boards:
-        if np.isnan(raw[f"t_{b}"]).all():
-            del raw[f"t_{b}"]
+    raw = {key: np.concatenate(value) for key, value in out.items()}
+    raw["time_source"] = np.asarray(time_sources)
+    for board in boards:
+        key = f"imu_{board}"
+        if key in raw and len(raw[key]) != len(raw["y"]):
+            del raw[key]
+    for board in boards:
+        if np.isnan(raw[f"t_{board}"]).all():
+            del raw[f"t_{board}"]
     return raw, labels
 
 

@@ -6,7 +6,7 @@ number of times (2 by default), then moves to the next square. This script finds
 rejects the other events, and gives a square label p<column>_<row> to each tap.
 
     python scripts/label_sequence.py <session directory> <take label> \\
-        [--boards "A=30,10 B=140,20 C=50,70"] [--columns 16] [--rows 8] [--taps 2] \\
+        [--boards "A=30,70 B=140,60 C=50,10"] [--columns 16] [--rows 8] [--taps 2] \\
         [--reverse-rows] [--output <directory>]
 
 Input: the files <board>_<take label>_<stamp>.npz of all boards in the session directory
@@ -17,8 +17,8 @@ Output, in the session directory (or in --output):
 - <take label>_labels.csv: one row per kept tap. Columns: label, tap (1, 2, ... in the square),
   onset_<board> (refined onset, fractional sample index in the audio of that board),
   host_time_s (host time of the earliest onset, seconds from the start of the take),
-  tdoa_<board>_ms (onset host time of the board minus the onset host time of the first board),
-  level_<board>_db (high-pass level), imu_<board>_db (accelerometer peak), confidence (high,
+  time_difference_<board>_A_ms (onset host time of the board minus the onset host time of board A),
+  level_<board>_db (high-pass level), accelerometer_<board>_db (accelerometer peak), confidence (high,
   medium, low) and reason (empty for high confidence).
 - <take label>_rejected.csv: one row per rejected event: time, boards that heard it, high-pass
   level, 20-200 Hz level and accelerometer peak of each board, and reason.
@@ -66,7 +66,9 @@ Method:
    tap order. The alignment can skip a position (penalty) or mark a square as extra
    (penalty). The cost of a match is the squared distance between the measured and predicted
    time differences, in units of the residual standard deviation. The fit and the alignment
-   run three times.
+   run three times. The first board must be the left board A and the second board must be the
+   right board B. The fitted speed is not identifiable from this model because its geometric term
+   is nearly collinear with the degree-2 polynomial. It is not a physical result.
 7. Order check. For each row: the rank correlation of the time difference with the
    column, the fit of the found order, of the order shifted by one column and of the
    reversed order against the model of the other rows and against the neighbouring rows,
@@ -124,7 +126,7 @@ STRONG_TAP_DB = 40.0
 WEAK_TAP_DB = 25.0
 SAME_SQUARE_S = 0.6
 RHYTHM_MIN_S = 0.25
-TDOA_MATCH_MS = 0.5
+TIME_DIFFERENCE_MATCH_MS = 0.5
 IMPACT_DB = 12.0  # accelerometer peak above its noise: the event is an impact on the table
 ROW_JUMP_MS = 1.0
 PICK_NOISE_FACTOR = 8.0
@@ -132,6 +134,9 @@ PICK_PEAK_FRACTION = 0.05
 PICK_HALF_WINDOW = 240  # samples (15 ms) on each side of the centre
 PICK_NOISE = 560  # samples (35 ms) of noise before the search window
 PICK_MAIN = 48  # samples (3 ms) after the crossing, to reach 30 % of the peak
+TAP_PERIOD_PADDING_BEFORE_S = 10.0
+TAP_PERIOD_PADDING_AFTER_S = 5.0
+REJECTION_PERIOD_PADDING_S = 1.0
 SKIP_PENALTY = 25.0  # cost of a grid position without a square (squared standard deviations)
 EXTRA_PENALTY = 25.0  # cost of a square without a grid position
 
@@ -172,8 +177,8 @@ class Board:
         self.imu_fit = np.polyfit(frame_end.astype(float), frame_us, 1)  # IMU sample index -> board us
         accel = z["imu"][:, :3].astype(np.float64)
         self.accel = accel - np.median(accel, axis=0)
-        hp = butter(4, 300, "hp", fs=FS, output="sos")
-        self.high = sosfiltfilt(hp, self.audio)  # zero phase: detection and levels
+        high_pass_filter = butter(4, 300, "hp", fs=FS, output="sos")
+        self.high = sosfiltfilt(high_pass_filter, self.audio)  # zero phase: detection and levels
         self.causal = sosfilt(butter(2, 300, "hp", fs=FS, output="sos"), self.audio)  # onsets
         self.low = sosfiltfilt(butter(4, [20, 200], "bp", fs=FS, output="sos"), self.audio)
         self.high_db = energy_db(self.high)
@@ -269,7 +274,7 @@ class Event:
     def min_level(self) -> float:
         return min(self.level.values())
 
-    def tdoa(self, boards: list[str]) -> np.ndarray:
+    def time_difference(self, boards: list[str]) -> np.ndarray:
         """Onset host time of each board after the first, minus that of the first board (ms)."""
         ref = self.onset_time[boards[0]]
         return np.array([(self.onset_time[b] - ref) * 1e3 for b in boards[1:]])
@@ -317,15 +322,17 @@ def group_squares(taps: list[Event]) -> list[list[Event]]:
 class PositionModel:
     """Time differences of the boards against the first board as a function of the tap position."""
 
-    def __init__(self, boards: dict[str, Board]):
+    def __init__(self, boards: dict[str, Board], columns: int = 16, rows: int = 8, pitch: float = 10.0):
         self.names = list(boards)
         self.positions = {b: boards[b].position for b in boards}
+        self.width = columns * pitch
+        self.height = rows * pitch
         self.params = None
         self.sigma = np.ones(len(self.names) - 1)
 
     def _design(self, p: np.ndarray, v: float) -> list[np.ndarray]:
         ref = self.positions[self.names[0]]
-        x, y = (p[:, 0] - 80) / 80, (p[:, 1] - 40) / 40
+        x, y = (p[:, 0] - self.width / 2) / (self.width / 2), (p[:, 1] - self.height / 2) / (self.height / 2)
         poly = np.stack([np.ones_like(x), x, y, x * x, x * y, y * y], axis=1)
         geometric = [
             (np.linalg.norm(p - self.positions[b], axis=1) - np.linalg.norm(p - ref, axis=1)) * 10.0 / v
@@ -396,21 +403,23 @@ def align(features: np.ndarray, predicted: np.ndarray, sigma: np.ndarray):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("session", type=Path)
-    ap.add_argument("label")
-    ap.add_argument("--boards", default="A=30,10 B=140,20 C=50,70", help="board positions in cm")
-    ap.add_argument("--columns", type=int, default=16)
-    ap.add_argument("--rows", type=int, default=8)
-    ap.add_argument("--taps", type=int, default=2, help="taps per square")
-    ap.add_argument("--pitch", type=float, default=10.0, help="cm between square centres")
-    ap.add_argument(
+    argument_parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    argument_parser.add_argument("session", type=Path)
+    argument_parser.add_argument("label")
+    argument_parser.add_argument("--boards", default="A=30,70 B=140,60 C=50,10", help="board positions in cm")
+    argument_parser.add_argument("--columns", type=int, default=16)
+    argument_parser.add_argument("--rows", type=int, default=8)
+    argument_parser.add_argument("--taps", type=int, default=2, help="taps per square")
+    argument_parser.add_argument("--pitch", type=float, default=10.0, help="cm between square centres")
+    argument_parser.add_argument(
         "--reverse-rows",
         action="store_true",
         help="the first tapped row is the last row of the board frame (y = pitch * (rows - 0.5))",
     )
-    ap.add_argument("--output", type=Path, help="directory of the CSV files (default: the session directory)")
-    args = ap.parse_args()
+    argument_parser.add_argument(
+        "--output", type=Path, help="directory of the CSV files (default: the session directory)"
+    )
+    args = argument_parser.parse_args()
 
     positions = {}
     for item in args.boards.split():
@@ -442,7 +451,7 @@ def main() -> None:
         if not e.kind
         and e.min_level >= WEAK_TAP_DB
         and max(e.imu.values()) >= IMPACT_DB
-        and first - 10 < e.time < last + 5
+        and first - TAP_PERIOD_PADDING_BEFORE_S < e.time < last + TAP_PERIOD_PADDING_AFTER_S
         and min(abs(e.time - s.time) for s in strong) >= RHYTHM_MIN_S
     ]
     for e in weak:
@@ -453,7 +462,9 @@ def main() -> None:
         f"events: {len(events)}, heard by all boards: {len(complete)}, strong taps: {len(strong)}, weak taps: {len(weak)}"
     )
     squares = group_squares(taps)
-    features = np.array([np.median([e.tdoa(names) for e in sq], axis=0) for sq in squares])
+    features = np.array(
+        [np.median([e.time_difference(names) for e in square_events], axis=0) for square_events in squares]
+    )
 
     # First labels: rows from the jumps of the first time difference, complete rows only.
     # grid: (column, tapped row) in tap order. Labels and centres use the row of the board frame.
@@ -474,13 +485,13 @@ def main() -> None:
                 match[a:b] = r * args.columns + np.arange(args.columns)
     if (match < 0).all():
         raise SystemExit("no complete row: cannot fit the position model")
-    model = PositionModel(boards)
+    model = PositionModel(boards, args.columns, args.rows, args.pitch)
     for _ in range(3):
         ok = match >= 0
         model.fit(centres[match[ok]], features[ok])
         match, cost = align(features, model.predict(centres), model.sigma)
     print(
-        f"position model: speed {model.params[0]:.0f} m/s, residual standard deviation "
+        "position model: fitted speed is not a physical result; residual standard deviation "
         + ", ".join(f"{b}-{names[0]} {s:.3f} ms" for b, s in zip(names[1:], model.sigma))
     )
     verify_order(model, squares, features, match, grid, centres, args)
@@ -489,29 +500,29 @@ def main() -> None:
 
     # Labels and confidence.
     kept_rows, used = [], set()
-    for sq, j, c in zip(squares, match, cost):
+    for square_events, j, c in zip(squares, match, cost):
         if j < 0:
-            for e in sq:
+            for e in square_events:
                 e.reason = (e.reason + "; " if e.reason else "") + "square not matched to a grid position"
             continue
         col, row = grid[j]
         label = f"p{col:02d}_{frame_row[row]:02d}"
         used.add(j)
         predicted = model.predict(centres[j : j + 1])[0]
-        square_median = np.median([e.tdoa(names) for e in sq], axis=0)
-        for k, e in enumerate(sq, 1):
+        square_median = np.median([e.time_difference(names) for e in square_events], axis=0)
+        for k, e in enumerate(square_events, 1):
             notes = [e.reason] if e.kind == "weak" else []
-            if len(sq) != args.taps:
-                notes.append(f"square has {len(sq)} taps")
-            z = float(np.sqrt((((e.tdoa(names) - predicted) / model.sigma) ** 2).sum()))
+            if len(square_events) != args.taps:
+                notes.append(f"square has {len(square_events)} taps")
+            z = float(np.sqrt((((e.time_difference(names) - predicted) / model.sigma) ** 2).sum()))
             if z > 3:
                 notes.append(f"time differences {z:.1f} standard deviations from the model")
-            spread = float(np.abs(e.tdoa(names) - square_median).max())
-            if len(sq) > 1 and spread > TDOA_MATCH_MS:
+            spread = float(np.abs(e.time_difference(names) - square_median).max())
+            if len(square_events) > 1 and spread > TIME_DIFFERENCE_MATCH_MS:
                 notes.append(f"time differences {spread:.2f} ms from the other taps of the square")
-            if z > 5 or len(sq) != args.taps:
+            if z > 5 or len(square_events) != args.taps:
                 confidence = "low"
-            elif z > 3 or e.kind == "weak" or (len(sq) > 1 and spread > TDOA_MATCH_MS):
+            elif z > 3 or e.kind == "weak" or (len(square_events) > 1 and spread > TIME_DIFFERENCE_MATCH_MS):
                 confidence = "medium"
             else:
                 confidence = "high"
@@ -522,9 +533,12 @@ def main() -> None:
                     "tap": k,
                     **{f"onset_{b}": f"{e.onset[b]:.2f}" for b in names},
                     "host_time_s": f"{e.onset_time[first_board] - origin:.5f}",
-                    **{f"tdoa_{b}_ms": f"{(e.onset_time[b] - e.onset_time[names[0]]) * 1e3:.3f}" for b in names[1:]},
+                    **{
+                        f"time_difference_{b}_A_ms": f"{(e.onset_time[b] - e.onset_time[names[0]]) * 1e3:.3f}"
+                        for b in names[1:]
+                    },
                     **{f"level_{b}_db": f"{e.level[b]:.1f}" for b in names},
-                    **{f"imu_{b}_db": f"{e.imu[b]:.1f}" for b in names},
+                    **{f"accelerometer_{b}_db": f"{e.imu[b]:.1f}" for b in names},
                     "confidence": confidence,
                     "reason": "; ".join(notes),
                 }
@@ -540,30 +554,30 @@ def main() -> None:
             continue
         before = tap_times[tap_times < e.time - MERGE_TOLERANCE_S]
         since = e.time - before[-1] if len(before) else np.inf
-        lv = [e.level.get(b, np.nan) for b in names]
+        levels = [e.level.get(b, np.nan) for b in names]
         lows = [e.low.get(b, np.nan) for b in names]
         imus = [e.imu.get(b, np.nan) for b in names]
         if e.reason:
             reason = e.reason
-        elif e.time < first - 1 or e.time > last + 1:
+        elif e.time < first - REJECTION_PERIOD_PADDING_S or e.time > last + REJECTION_PERIOD_PADDING_S:
             reason = "outside the tapping period (walking, handling)"
         elif since < RHYTHM_MIN_S:
             reason = f"ringing or echo {since * 1e3:.0f} ms after a tap"
         elif len(e.coarse) < len(names):
-            reason = f"heard by {len(e.coarse)} board(s) only, {np.nanmax(lv):.0f} dB"
-        elif np.nanmin(lv) >= WEAK_TAP_DB and np.nanmax(imus) < IMPACT_DB:
+            reason = f"heard by {len(e.coarse)} board(s) only, {np.nanmax(levels):.0f} dB"
+        elif np.nanmin(levels) >= WEAK_TAP_DB and np.nanmax(imus) < IMPACT_DB:
             reason = f"no accelerometer response ({np.nanmax(imus):.0f} dB): airborne sound (speech, click)"
-        elif np.nanmax(lows) > np.nanmax(lv):
+        elif np.nanmax(lows) > np.nanmax(levels):
             reason = "low-frequency event without a tap (footstep, voice or table movement)"
         else:
-            reason = f"weak event ({np.nanmin(lv):.0f} dB)"
+            reason = f"weak event ({np.nanmin(levels):.0f} dB)"
         rejected.append(
             {
                 "time_s": f"{e.time - origin:.4f}",
                 "boards": "".join(sorted(e.coarse)),
-                **{f"level_{b}_db": "" if np.isnan(x) else f"{x:.1f}" for b, x in zip(names, lv)},
+                **{f"level_{b}_db": "" if np.isnan(x) else f"{x:.1f}" for b, x in zip(names, levels)},
                 **{f"low_{b}_db": "" if np.isnan(x) else f"{x:.1f}" for b, x in zip(names, lows)},
-                **{f"imu_{b}_db": "" if np.isnan(x) else f"{x:.1f}" for b, x in zip(names, imus)},
+                **{f"accelerometer_{b}_db": "" if np.isnan(x) else f"{x:.1f}" for b, x in zip(names, imus)},
                 "reason": reason,
             }
         )
@@ -571,12 +585,12 @@ def main() -> None:
     output = args.output or args.session
     out = output / f"{args.label}_labels.csv"
     with out.open("w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(kept_rows[0]))
+        w = csv.DictWriter(f, fieldnames=list(kept_rows[0]) if kept_rows else ["label", "tap"])
         w.writeheader()
         w.writerows(kept_rows)
     out_rejected = output / f"{args.label}_rejected.csv"
     with out_rejected.open("w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(rejected[0]))
+        w = csv.DictWriter(f, fieldnames=list(rejected[0]) if rejected else ["time_s", "reason"])
         w.writeheader()
         w.writerows(rejected)
 
@@ -603,11 +617,14 @@ def precision(rows: list[dict], names: list[str]) -> None:
     for b in names[1:]:
         d = np.array(
             [
-                float(rs[1][f"tdoa_{b}_ms"]) - float(rs[0][f"tdoa_{b}_ms"])
+                float(rs[1][f"time_difference_{b}_A_ms"]) - float(rs[0][f"time_difference_{b}_A_ms"])
                 for rs in by.values()
                 if len(rs) == 2 and all(r["confidence"] == "high" for r in rs)
             ]
         )
+        if not len(d):
+            print(f"tap-to-tap difference of {b}-A in the same square: no complete high-confidence squares")
+            continue
         mad = 1.4826 * np.median(np.abs(d - np.median(d)))
         print(
             f"tap-to-tap difference of {b}-{names[0]} in the same square ({len(d)} squares): "
@@ -715,11 +732,11 @@ def waveform_check(boards: dict[str, Board], squares, match, grid, args) -> None
     band = {b: sosfiltfilt(sos, boards[b].audio) for b in boards}
     lag, length = 16, 480
     windows = {}
-    for sq, j in zip(squares, match):
+    for square_events, j in zip(squares, match):
         if j < 0:
             continue
         segs = []
-        for e in sq:
+        for e in square_events:
             seg = {}
             for b in boards:
                 n = int(e.onset[b])

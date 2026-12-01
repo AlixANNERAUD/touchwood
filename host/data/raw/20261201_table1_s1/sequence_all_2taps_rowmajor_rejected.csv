@@ -1,0 +1,582 @@
+time_s,boards,level_A_db,level_B_db,level_C_db,low_A_db,low_B_db,low_C_db,accelerometer_A_db,accelerometer_B_db,accelerometer_C_db,reason
+0.1660,AC,27.6,30.0,27.0,-5.4,-3.5,-7.4,,,,"outside the tapping period (walking, handling)"
+0.2370,B,26.1,30.3,26.7,-0.1,-7.0,-4.3,,,,"outside the tapping period (walking, handling)"
+0.3880,AB,28.9,30.2,28.4,-0.2,-1.8,-5.5,9.8,9.5,6.9,"outside the tapping period (walking, handling)"
+0.4668,C,32.3,30.0,34.5,4.3,-2.6,-8.6,10.0,10.6,7.8,"outside the tapping period (walking, handling)"
+0.5940,A,33.4,31.6,36.6,-5.2,-2.9,-8.8,10.0,8.3,9.8,"outside the tapping period (walking, handling)"
+0.6570,BC,33.3,33.6,38.5,-1.7,-4.5,-7.8,10.2,7.1,7.4,"outside the tapping period (walking, handling)"
+0.8988,ABC,30.1,28.8,27.3,-5.6,-4.8,-7.8,9.4,9.0,7.7,"outside the tapping period (walking, handling)"
+1.1088,ABC,28.9,31.7,32.1,-3.8,-2.5,-7.3,7.9,11.5,7.4,"outside the tapping period (walking, handling)"
+1.3150,AB,29.5,31.1,27.8,1.4,-5.1,-2.1,8.3,11.0,7.7,"outside the tapping period (walking, handling)"
+1.3808,C,31.3,30.7,34.9,2.8,-5.7,-2.1,9.3,6.7,10.6,"outside the tapping period (walking, handling)"
+1.5050,B,11.0,14.4,14.3,-3.7,-8.2,-9.7,9.7,8.7,11.9,"outside the tapping period (walking, handling)"
+1.5460,A,11.4,9.2,9.2,-12.2,-15.2,-15.3,9.5,9.8,9.0,"outside the tapping period (walking, handling)"
+1.7700,A,17.3,11.8,12.7,-8.4,-11.2,-10.4,8.4,7.3,6.9,"outside the tapping period (walking, handling)"
+1.8248,BC,15.5,17.0,17.2,-4.0,-6.3,-9.2,8.9,7.7,10.3,"outside the tapping period (walking, handling)"
+1.9760,ABC,28.2,30.7,29.5,-1.2,-4.0,-3.5,7.9,8.4,7.3,"outside the tapping period (walking, handling)"
+2.1290,BC,25.1,25.4,30.6,-3.1,-6.3,-7.5,10.4,8.5,10.5,"outside the tapping period (walking, handling)"
+2.1760,A,27.3,24.7,28.7,-5.2,-6.3,-11.4,9.1,11.3,6.1,"outside the tapping period (walking, handling)"
+2.3328,C,9.5,8.0,11.4,-13.5,-17.5,-21.4,13.7,11.8,8.9,"outside the tapping period (walking, handling)"
+2.5840,ABC,21.8,20.9,21.1,1.3,-1.0,-6.6,7.8,7.8,7.0,"outside the tapping period (walking, handling)"
+2.8620,ABC,26.2,22.7,24.3,4.9,-0.1,-2.6,8.6,9.8,7.2,"outside the tapping period (walking, handling)"
+3.0190,AB,24.2,25.4,22.0,2.0,-1.2,-3.2,8.5,9.0,7.4,"outside the tapping period (walking, handling)"
+3.0607,C,26.9,28.1,22.3,1.9,-1.6,-1.7,9.4,10.2,6.2,"outside the tapping period (walking, handling)"
+3.1730,B,18.9,14.5,14.9,-1.7,-7.0,-10.5,9.2,7.4,8.8,"outside the tapping period (walking, handling)"
+3.3300,ABC,28.3,30.5,29.1,-1.7,-5.2,-5.0,8.8,7.9,9.4,"outside the tapping period (walking, handling)"
+3.5027,ABC,28.6,32.2,28.2,1.4,-2.7,-1.0,9.0,8.2,10.8,"outside the tapping period (walking, handling)"
+3.6527,AC,23.9,24.6,22.0,-6.0,-6.5,-8.7,9.6,10.4,10.1,"outside the tapping period (walking, handling)"
+3.8247,ABC,25.2,29.2,30.6,-4.4,-6.3,-6.7,10.9,11.2,7.8,"outside the tapping period (walking, handling)"
+3.9820,A,26.7,25.9,29.4,0.3,-5.4,-4.2,8.8,8.0,7.7,"outside the tapping period (walking, handling)"
+4.0187,BC,30.0,29.7,30.9,-0.0,-7.0,-7.1,11.3,10.2,10.9,"outside the tapping period (walking, handling)"
+4.1740,AC,13.8,9.8,10.9,-11.3,-13.9,-20.9,9.3,8.2,8.9,"outside the tapping period (walking, handling)"
+5.0187,BC,10.5,11.3,11.8,-6.9,-11.1,-13.2,8.0,9.8,10.9,"outside the tapping period (walking, handling)"
+5.0720,A,16.4,17.1,16.2,-14.0,-15.3,-20.4,9.5,6.8,8.5,"outside the tapping period (walking, handling)"
+5.1687,C,14.2,15.5,16.3,-9.9,-10.4,-13.6,11.1,7.8,8.4,"outside the tapping period (walking, handling)"
+5.2030,B,15.6,17.7,15.4,-9.9,-10.4,-13.6,10.8,11.0,10.0,"outside the tapping period (walking, handling)"
+5.3160,AC,11.7,12.0,13.3,-11.4,-15.5,-20.2,9.8,8.4,9.5,"outside the tapping period (walking, handling)"
+5.4787,C,27.0,30.0,28.6,6.1,1.3,-2.1,10.2,8.9,8.5,"outside the tapping period (walking, handling)"
+5.6140,ABC,35.1,37.7,39.7,4.0,0.9,0.7,8.6,10.6,9.3,"outside the tapping period (walking, handling)"
+5.8500,ABC,30.3,31.6,34.2,4.8,2.9,0.9,7.8,8.3,6.5,"outside the tapping period (walking, handling)"
+6.0080,AB,26.7,29.4,28.2,7.2,1.5,1.3,8.3,7.5,9.0,"outside the tapping period (walking, handling)"
+6.0687,C,24.2,25.4,27.9,5.4,-1.1,-2.5,7.4,11.1,10.2,"outside the tapping period (walking, handling)"
+6.2720,ABC,18.0,15.2,15.8,-6.9,-11.8,-14.1,8.9,8.2,8.4,"outside the tapping period (walking, handling)"
+6.6520,ABC,26.0,26.9,29.1,2.9,-0.9,-2.6,8.0,6.0,7.8,"outside the tapping period (walking, handling)"
+6.8067,BC,14.9,16.9,17.1,-0.5,-2.1,-4.6,9.0,8.0,7.2,"outside the tapping period (walking, handling)"
+7.0280,ABC,28.4,30.3,30.4,4.0,-0.7,-2.9,10.8,9.9,9.2,"outside the tapping period (walking, handling)"
+7.3929,B,19.0,22.1,19.7,1.8,-2.3,-5.3,12.0,9.8,8.3,"outside the tapping period (walking, handling)"
+7.4247,C,19.8,21.7,21.1,1.8,-3.5,-5.5,12.1,10.4,9.3,"outside the tapping period (walking, handling)"
+7.4600,A,21.1,24.2,19.1,0.9,-4.9,-5.4,9.8,10.4,9.4,"outside the tapping period (walking, handling)"
+7.6120,ABC,26.7,29.2,29.6,1.0,-1.6,-6.0,7.9,9.7,8.3,"outside the tapping period (walking, handling)"
+7.7669,AB,24.0,24.9,23.8,-0.8,-0.2,-5.2,8.7,8.3,6.4,"outside the tapping period (walking, handling)"
+7.9787,C,28.0,31.4,28.2,-0.5,-2.8,-5.8,8.5,10.0,6.8,"outside the tapping period (walking, handling)"
+8.0800,AB,31.5,31.5,28.0,1.8,-2.0,-4.3,8.1,10.5,10.0,"outside the tapping period (walking, handling)"
+8.1327,C,24.8,29.0,26.9,1.8,-5.1,-3.7,11.9,8.1,8.8,"outside the tapping period (walking, handling)"
+8.2309,AB,21.6,22.6,21.7,-4.3,-9.8,-11.0,9.2,9.1,9.1,"outside the tapping period (walking, handling)"
+8.2967,C,9.0,10.2,10.2,-9.5,-13.4,-18.3,11.2,8.6,9.2,"outside the tapping period (walking, handling)"
+9.8699,ABC,11.6,14.0,13.1,-4.2,-4.5,-9.0,11.5,8.7,10.1,"outside the tapping period (walking, handling)"
+10.1429,AB,14.6,17.5,14.3,-1.7,-1.8,-8.5,9.1,9.0,7.8,"outside the tapping period (walking, handling)"
+10.2347,C,11.5,14.8,14.3,-3.5,-3.7,-6.7,9.3,9.0,8.7,"outside the tapping period (walking, handling)"
+10.3979,AB,11.8,14.1,12.5,-3.7,-3.9,-7.6,8.1,7.7,9.8,"outside the tapping period (walking, handling)"
+10.4347,C,11.6,13.9,13.1,-6.6,-4.5,-9.8,8.0,8.3,8.3,"outside the tapping period (walking, handling)"
+11.8999,ABC,14.2,16.0,17.4,1.9,-0.4,-2.2,8.0,9.0,6.8,"outside the tapping period (walking, handling)"
+12.0539,ABC,16.9,18.9,17.7,-2.9,-6.3,-6.4,9.8,10.4,9.5,"outside the tapping period (walking, handling)"
+12.5039,A,10.8,15.1,11.9,-6.3,-7.5,-11.7,7.8,8.0,7.3,"outside the tapping period (walking, handling)"
+12.5666,C,12.3,15.1,12.9,-9.3,-10.6,-14.0,8.6,7.3,10.1,"outside the tapping period (walking, handling)"
+12.6108,B,21.4,23.1,21.6,-4.6,-7.7,-7.5,8.1,8.9,9.0,"outside the tapping period (walking, handling)"
+12.7239,AC,28.9,30.3,28.6,-0.7,-4.1,-5.4,11.4,8.7,11.1,"outside the tapping period (walking, handling)"
+12.9046,ABC,22.2,25.0,19.9,-0.5,-3.0,-2.2,11.5,8.2,7.2,"outside the tapping period (walking, handling)"
+13.0808,ABC,29.5,32.0,26.4,-1.4,-1.5,-4.0,9.9,9.9,8.4,"outside the tapping period (walking, handling)"
+13.2606,ABC,20.4,25.4,19.1,-0.3,-0.1,-3.0,9.8,8.1,9.4,"outside the tapping period (walking, handling)"
+13.4226,C,12.0,10.6,11.2,-13.7,-12.9,-15.8,11.0,8.1,9.1,"outside the tapping period (walking, handling)"
+13.4799,AB,23.3,22.0,22.0,-4.7,-7.2,-11.6,9.1,11.0,7.4,"outside the tapping period (walking, handling)"
+13.6226,AC,28.4,23.1,28.6,2.2,5.2,-0.5,9.8,10.4,9.6,"outside the tapping period (walking, handling)"
+13.6768,B,22.6,24.0,21.4,2.2,-7.5,-9.9,8.6,9.9,11.0,"outside the tapping period (walking, handling)"
+13.9839,AB,20.2,13.6,9.0,-5.7,-8.4,-12.1,9.4,7.3,8.8,"outside the tapping period (walking, handling)"
+14.0166,C,11.7,14.8,12.3,-5.1,-8.6,-12.1,9.0,9.0,8.2,"outside the tapping period (walking, handling)"
+14.1559,ABC,24.6,17.7,14.8,4.1,2.4,-1.7,10.0,10.2,10.0,"outside the tapping period (walking, handling)"
+14.3279,ABC,27.8,19.7,17.9,1.5,2.5,-3.7,9.0,8.9,10.2,"outside the tapping period (walking, handling)"
+14.6039,ABC,27.8,25.6,26.0,2.7,0.4,-3.1,9.2,10.6,10.8,"outside the tapping period (walking, handling)"
+14.7766,ABC,20.8,12.5,14.3,-3.8,-3.1,-10.3,8.1,8.4,8.2,"outside the tapping period (walking, handling)"
+14.9306,C,27.8,18.2,22.0,4.5,3.8,-1.8,9.3,8.6,9.1,"outside the tapping period (walking, handling)"
+14.9668,B,29.0,27.2,20.9,5.8,3.8,-1.8,8.9,9.7,10.4,"outside the tapping period (walking, handling)"
+15.0279,A,25.6,20.0,17.6,2.2,5.0,-1.2,8.8,7.2,10.1,"outside the tapping period (walking, handling)"
+15.1608,ABC,32.0,31.0,26.0,0.5,0.6,-4.7,16.6,15.2,13.2,"outside the tapping period (walking, handling)"
+15.3388,ABC,21.4,18.5,18.0,5.6,1.4,-1.8,11.3,8.6,11.8,"outside the tapping period (walking, handling)"
+15.8559,ABC,24.3,29.3,22.4,0.8,1.7,-0.7,8.3,9.2,8.0,"outside the tapping period (walking, handling)"
+16.0128,B,31.0,27.7,25.8,-4.9,-3.4,-2.2,7.0,8.8,9.1,"outside the tapping period (walking, handling)"
+16.0839,AC,34.4,31.5,34.7,1.0,1.5,0.7,7.3,7.3,8.8,"outside the tapping period (walking, handling)"
+16.1748,B,27.2,28.8,23.7,-1.5,-3.4,-3.2,3.5,7.5,6.8,"outside the tapping period (walking, handling)"
+16.2706,AC,19.2,17.9,15.6,-0.2,1.0,-0.6,7.9,7.5,8.6,"outside the tapping period (walking, handling)"
+16.3748,B,19.1,21.5,16.1,0.5,0.0,-2.2,5.4,6.5,6.8,"outside the tapping period (walking, handling)"
+16.4519,AC,17.3,18.8,17.7,-1.3,-0.3,-2.7,7.7,6.2,5.9,"outside the tapping period (walking, handling)"
+16.6668,ABC,27.4,23.6,23.7,-2.5,-3.2,-4.5,7.4,6.8,7.2,"outside the tapping period (walking, handling)"
+16.8228,BC,15.2,15.1,10.4,-4.6,-7.8,-10.0,8.2,6.8,6.6,"outside the tapping period (walking, handling)"
+16.9886,ABC,25.7,25.3,26.2,-9.5,-10.2,-11.5,6.8,6.7,7.6,"outside the tapping period (walking, handling)"
+17.2488,ABC,14.6,10.4,10.5,-10.5,-10.0,-16.3,10.4,5.8,7.9,"outside the tapping period (walking, handling)"
+17.8068,ABC,14.6,17.0,17.8,-11.7,-9.9,-17.1,7.9,7.9,8.1,"outside the tapping period (walking, handling)"
+20.2699,A,11.8,10.2,12.8,12.6,13.9,10.8,-0.5,-0.3,3.3,ringing or echo 226 ms after a tap
+20.6747,ABC,12.5,11.0,12.8,11.9,12.9,9.3,4.0,3.4,5.8,ringing or echo 159 ms after a tap
+21.3305,C,19.1,15.9,16.9,17.7,17.8,15.2,8.5,5.6,9.4,ringing or echo 152 ms after a tap
+21.7739,AB,14.1,13.8,15.7,18.2,18.4,15.7,7.4,4.9,8.1,ringing or echo 156 ms after a tap
+22.5885,BC,21.4,17.0,19.9,23.4,24.0,21.8,8.9,6.6,11.2,ringing or echo 152 ms after a tap
+23.0107,ABC,18.7,18.0,16.2,19.7,21.8,19.2,6.8,4.6,6.7,ringing or echo 164 ms after a tap
+23.9065,C,13.6,10.4,12.5,21.7,22.5,19.0,6.7,4.6,6.4,ringing or echo 194 ms after a tap
+24.2467,BC,12.5,17.0,11.4,21.0,22.1,20.7,8.3,8.5,6.7,ringing or echo 164 ms after a tap
+25.2126,ABC,12.1,9.6,12.9,21.6,22.9,20.1,6.8,6.3,7.2,ringing or echo 196 ms after a tap
+25.6385,BC,17.2,19.6,15.7,23.3,25.1,24.2,7.5,7.3,8.9,ringing or echo 162 ms after a tap
+26.5185,AC,19.6,13.9,16.1,22.7,23.1,23.5,9.1,7.5,9.8,ringing or echo 150 ms after a tap
+26.9745,AC,16.9,11.6,13.2,21.5,22.7,22.2,7.2,6.0,8.3,ringing or echo 166 ms after a tap
+27.8485,AC,13.7,13.0,9.6,23.1,23.7,23.6,9.2,8.3,10.2,ringing or echo 150 ms after a tap
+27.8886,B,8.8,10.1,10.0,22.4,23.4,23.6,7.0,6.7,9.3,ringing or echo 190 ms after a tap
+28.3266,AB,17.7,15.2,16.0,24.2,24.6,24.4,7.0,6.5,9.0,ringing or echo 164 ms after a tap
+28.4365,C,9.6,14.8,10.1,19.8,19.9,21.3,2.0,2.4,3.8,"heard by 1 board(s) only, 15 dB"
+28.4766,B,10.3,11.8,9.7,19.8,19.4,18.7,-0.4,0.5,4.6,"heard by 1 board(s) only, 12 dB"
+28.6779,A,11.8,7.5,7.9,13.9,14.6,13.3,2.7,4.4,3.3,"heard by 1 board(s) only, 12 dB"
+29.3238,A,10.9,8.8,7.1,24.3,23.5,24.3,6.9,7.7,9.2,ringing or echo 177 ms after a tap
+29.7738,AB,13.3,11.4,12.5,23.0,23.1,23.2,6.6,6.0,8.5,ringing or echo 189 ms after a tap
+31.2238,AB,14.9,13.4,13.2,24.0,24.1,25.0,6.0,7.1,8.6,ringing or echo 177 ms after a tap
+31.2684,C,10.2,11.1,11.1,23.0,22.8,22.8,3.8,4.9,6.3,ringing or echo 222 ms after a tap
+32.5544,ABC,17.4,14.8,14.4,26.1,25.9,25.1,7.1,7.0,10.5,ringing or echo 150 ms after a tap
+33.8685,B,13.2,11.5,10.4,26.2,24.9,24.1,7.0,7.5,8.0,ringing or echo 174 ms after a tap
+35.2245,ABC,15.5,13.1,11.8,23.7,23.4,24.1,5.4,7.4,8.6,ringing or echo 176 ms after a tap
+35.6145,ABC,25.7,27.0,26.0,12.2,12.3,12.0,3.0,4.1,2.7,"no accelerometer response (4 dB): airborne sound (speech, click)"
+36.2104,ABC,16.2,12.6,11.5,19.4,18.9,17.4,6.8,7.8,8.6,ringing or echo 150 ms after a tap
+36.6304,C,17.2,16.2,14.6,24.4,23.9,22.4,6.3,7.7,10.2,ringing or echo 158 ms after a tap
+36.6644,AB,12.3,15.6,12.2,22.1,22.1,20.9,5.7,7.2,6.6,ringing or echo 192 ms after a tap
+37.6144,AC,12.6,8.0,11.1,18.9,17.8,16.0,8.1,8.4,8.5,ringing or echo 161 ms after a tap
+38.0038,AB,15.4,11.6,12.3,20.5,18.5,16.8,6.7,6.6,7.1,ringing or echo 165 ms after a tap
+39.3058,A,11.9,9.2,10.3,15.3,15.3,12.7,5.6,3.9,5.3,ringing or echo 166 ms after a tap
+40.1058,A,14.9,12.3,12.2,9.0,8.4,2.2,4.7,3.1,2.4,ringing or echo 161 ms after a tap
+40.5263,C,16.6,15.9,19.3,11.1,9.1,6.0,2.0,-0.2,0.3,ringing or echo 166 ms after a tap
+40.8258,ABC,19.9,18.6,20.0,4.3,3.1,-1.6,5.2,5.4,2.2,weak event (19 dB)
+41.1363,ABC,14.8,17.8,18.1,-8.2,-9.1,-11.2,7.5,6.2,7.1,weak event (15 dB)
+41.4258,ABC,19.9,16.8,20.6,-5.4,-10.6,-11.2,2.4,5.9,7.1,weak event (17 dB)
+41.7678,ABC,15.7,10.3,11.8,-11.0,-14.3,-16.4,5.4,5.7,8.4,weak event (10 dB)
+42.1458,ABC,18.0,13.5,17.8,-6.7,-11.0,-12.7,3.1,4.0,7.9,weak event (14 dB)
+42.3404,ABC,14.8,13.9,16.5,-6.5,-14.2,-11.6,2.5,4.4,7.4,weak event (14 dB)
+43.0883,AB,19.2,10.5,12.4,12.3,13.1,7.8,5.1,5.9,7.3,ringing or echo 161 ms after a tap
+43.4938,AC,14.6,9.3,13.3,12.9,14.8,10.4,0.7,3.8,4.3,ringing or echo 174 ms after a tap
+44.0123,ABC,28.5,24.7,22.6,11.9,10.3,6.7,4.8,4.5,3.7,weak event (23 dB)
+44.3723,ABC,19.2,15.2,20.5,18.9,19.6,14.6,8.1,5.5,7.2,ringing or echo 160 ms after a tap
+44.8063,AC,14.5,14.3,13.1,19.0,20.6,15.2,4.3,4.9,6.5,ringing or echo 185 ms after a tap
+45.1143,ABC,18.9,17.0,17.6,7.9,8.0,7.0,0.9,3.7,4.1,weak event (17 dB)
+45.6498,AB,14.4,11.9,12.3,21.7,22.8,18.4,5.4,6.2,6.9,ringing or echo 185 ms after a tap
+46.0423,BC,11.9,16.2,13.4,24.1,22.6,20.4,5.8,4.4,6.4,ringing or echo 207 ms after a tap
+46.8743,BC,14.4,12.0,13.6,23.7,23.3,20.1,6.9,6.7,7.4,ringing or echo 177 ms after a tap
+47.2683,BC,24.6,22.4,20.5,27.9,26.7,22.5,9.2,5.7,8.2,ringing or echo 157 ms after a tap
+47.3558,A,14.3,11.5,12.3,21.9,23.5,20.5,0.4,2.3,5.9,ringing or echo 244 ms after a tap
+47.8163,ABC,12.2,8.5,12.7,6.4,8.1,7.3,2.7,3.6,4.6,weak event (9 dB)
+48.3403,C,12.9,8.8,11.7,21.8,21.3,18.2,8.9,7.5,9.9,ringing or echo 158 ms after a tap
+48.4017,A,10.6,6.6,6.6,16.7,18.5,17.0,5.3,4.2,6.6,ringing or echo 219 ms after a tap
+48.7637,AC,20.9,17.9,16.8,27.2,26.9,24.2,9.0,8.6,10.8,ringing or echo 153 ms after a tap
+48.8442,B,11.5,13.0,8.1,22.7,24.5,22.5,3.2,3.5,7.3,ringing or echo 234 ms after a tap
+50.0842,BC,19.2,19.2,18.3,24.5,24.6,21.9,8.1,7.9,8.8,ringing or echo 154 ms after a tap
+50.1717,A,12.3,11.1,11.0,20.8,22.3,20.5,2.8,3.1,5.5,ringing or echo 242 ms after a tap
+50.9442,ABC,18.8,20.8,16.1,23.9,25.1,23.7,8.2,7.5,7.3,ringing or echo 150 ms after a tap
+52.3542,ABC,17.4,16.3,11.4,23.2,23.7,22.7,8.0,7.9,7.7,ringing or echo 150 ms after a tap
+52.7842,C,25.1,26.5,23.9,26.7,27.3,25.6,8.6,8.2,10.1,ringing or echo 152 ms after a tap
+52.9337,ABC,20.0,17.2,17.1,22.1,23.0,21.1,2.1,2.8,3.0,"low-frequency event without a tap (footstep, voice or table movement)"
+53.0877,A,11.4,8.6,7.5,16.6,17.4,17.2,1.2,2.6,3.4,"heard by 1 board(s) only, 11 dB"
+53.6357,A,20.2,20.2,17.1,24.3,25.3,23.1,7.4,9.1,9.0,ringing or echo 160 ms after a tap
+54.0782,BC,15.3,14.9,11.9,24.3,25.0,22.6,7.6,8.0,7.6,ringing or echo 168 ms after a tap
+54.9642,BC,14.3,12.8,13.7,26.6,25.6,24.5,7.2,8.8,7.7,ringing or echo 158 ms after a tap
+55.0077,A,11.4,10.9,11.3,25.0,25.6,23.6,6.4,7.4,6.1,ringing or echo 202 ms after a tap
+55.3662,AC,18.2,17.8,15.9,25.4,25.9,24.3,7.9,9.3,9.9,ringing or echo 156 ms after a tap
+55.5761,ABC,19.7,16.3,14.3,18.8,19.2,17.8,1.9,3.2,3.4,weak event (14 dB)
+56.2201,B,14.3,15.4,11.3,24.7,24.5,23.1,7.2,7.8,7.0,ringing or echo 178 ms after a tap
+56.2677,AC,10.2,8.0,10.3,22.5,22.4,21.6,5.4,4.8,5.6,ringing or echo 226 ms after a tap
+56.6077,A,17.2,18.9,14.7,27.2,27.7,25.7,7.7,9.3,9.6,ringing or echo 164 ms after a tap
+56.7461,BC,9.9,19.4,13.7,22.7,22.7,21.5,2.9,3.4,3.9,"heard by 2 board(s) only, 19 dB"
+56.9821,ABC,10.9,12.6,12.0,15.2,15.6,15.7,1.7,3.4,3.9,"low-frequency event without a tap (footstep, voice or table movement)"
+57.4121,ABC,16.4,16.3,15.1,25.2,24.0,21.0,7.0,7.9,7.2,ringing or echo 166 ms after a tap
+57.8177,ABC,33.8,35.2,32.5,24.9,26.2,23.3,3.4,6.4,5.7,ringing or echo 200 ms after a tap
+57.9741,ABC,20.6,22.0,23.2,19.5,19.9,18.4,1.4,3.1,3.3,weak event (21 dB)
+58.1421,AB,10.6,10.1,8.3,14.7,16.5,14.5,2.5,3.9,2.7,"heard by 2 board(s) only, 11 dB"
+58.6417,AB,25.1,22.2,19.9,25.2,25.1,20.5,4.9,8.1,6.2,ringing or echo 166 ms after a tap
+58.7081,C,15.6,13.6,12.4,22.3,21.7,19.5,3.9,3.9,4.7,ringing or echo 232 ms after a tap
+59.0637,ABC,20.5,18.3,15.9,23.9,22.8,20.4,5.2,8.3,6.9,ringing or echo 166 ms after a tap
+59.4501,ABC,16.3,12.6,14.9,10.5,11.2,10.4,3.6,3.2,3.4,weak event (13 dB)
+59.8721,ABC,18.7,18.3,18.3,21.8,22.2,17.3,4.2,8.6,9.8,ringing or echo 152 ms after a tap
+60.3381,ABC,16.4,17.0,17.0,18.5,17.1,15.4,4.6,3.8,4.3,ringing or echo 244 ms after a tap
+61.1277,ABC,15.8,13.7,14.1,18.1,18.7,14.6,4.7,8.1,9.2,ringing or echo 160 ms after a tap
+61.5680,B,14.9,17.3,16.7,19.0,19.3,15.6,3.3,5.0,4.8,ringing or echo 184 ms after a tap
+61.6037,A,15.8,11.4,11.2,16.4,16.5,15.2,2.3,3.9,3.4,ringing or echo 220 ms after a tap
+62.3181,AC,11.3,6.8,10.7,9.5,10.9,2.4,4.4,3.8,3.5,ringing or echo 160 ms after a tap
+62.7420,B,10.0,11.1,8.9,10.5,10.3,5.3,0.4,-0.1,0.8,ringing or echo 194 ms after a tap
+63.4441,ABC,20.9,17.6,16.5,-3.7,-7.1,-9.0,8.8,1.7,6.1,weak event (17 dB)
+64.2381,ABC,19.6,20.4,18.5,-5.0,-6.6,-8.5,9.4,5.5,6.6,weak event (18 dB)
+64.5101,C,10.0,8.1,10.6,-9.6,-12.0,-16.2,2.1,7.8,6.2,"heard by 1 board(s) only, 11 dB"
+64.7257,A,13.6,9.8,11.7,-10.7,-14.9,-18.6,4.2,9.7,6.9,"heard by 1 board(s) only, 14 dB"
+64.7701,C,13.2,10.0,11.9,-9.0,-13.3,-18.6,7.1,7.5,6.7,"heard by 1 board(s) only, 13 dB"
+65.4237,A,12.1,8.3,11.2,9.0,11.0,6.1,3.8,3.7,5.5,ringing or echo 172 ms after a tap
+65.8340,BC,15.1,14.3,14.8,14.1,15.3,10.3,6.1,4.6,5.4,ringing or echo 158 ms after a tap
+66.7100,ABC,15.6,18.2,18.3,22.3,22.0,16.6,7.1,4.8,6.3,ringing or echo 162 ms after a tap
+67.0999,BC,13.8,15.4,17.4,22.2,22.2,18.3,7.7,5.8,8.2,ringing or echo 154 ms after a tap
+67.2859,ABC,16.1,16.7,14.1,16.0,15.6,13.0,1.7,1.8,1.6,weak event (14 dB)
+67.9140,BC,22.2,22.4,23.1,28.4,27.8,23.3,7.4,6.0,7.4,ringing or echo 152 ms after a tap
+68.3576,A,11.1,10.1,10.1,23.3,24.5,20.3,5.6,5.9,6.1,ringing or echo 198 ms after a tap
+68.4619,B,18.0,22.4,16.5,18.9,19.2,17.5,2.2,2.7,3.8,"heard by 1 board(s) only, 22 dB"
+68.5176,AC,26.0,20.9,21.7,16.5,17.9,16.2,-1.4,2.6,2.7,"heard by 2 board(s) only, 26 dB"
+69.2236,ABC,23.5,15.4,19.5,24.9,26.1,21.2,6.0,6.9,7.8,ringing or echo 186 ms after a tap
+69.5920,AC,20.8,18.3,18.4,28.7,27.7,25.2,8.5,7.1,9.3,ringing or echo 154 ms after a tap
+69.6279,B,16.2,14.3,13.0,26.7,27.1,23.8,5.6,4.4,7.9,ringing or echo 190 ms after a tap
+69.8256,ABC,28.5,22.0,23.9,18.6,18.6,18.4,2.1,1.5,3.1,weak event (22 dB)
+70.0079,B,8.7,13.4,4.8,13.7,13.8,13.4,2.0,3.4,2.7,"heard by 1 board(s) only, 13 dB"
+70.1656,ABC,20.7,18.5,18.5,9.4,11.1,9.3,4.7,3.1,2.4,weak event (18 dB)
+70.6076,A,14.0,12.4,11.3,25.8,25.0,23.0,7.1,5.3,7.4,ringing or echo 208 ms after a tap
+70.6399,B,10.8,10.7,9.7,22.8,23.3,22.0,1.8,4.8,6.9,ringing or echo 240 ms after a tap
+70.9696,AC,14.2,13.1,13.0,26.6,25.6,21.6,8.2,7.6,7.7,ringing or echo 164 ms after a tap
+71.1659,ABC,13.1,14.8,13.0,18.2,18.8,17.7,0.6,2.6,2.2,"low-frequency event without a tap (footstep, voice or table movement)"
+71.9119,BC,9.3,10.7,11.3,24.8,24.4,23.0,6.7,5.2,6.7,ringing or echo 200 ms after a tap
+72.2736,ABC,21.0,23.5,21.3,27.9,27.2,25.5,6.4,7.8,6.9,ringing or echo 186 ms after a tap
+73.1716,ABC,17.8,17.1,15.8,27.8,26.2,26.5,8.3,8.1,9.5,ringing or echo 158 ms after a tap
+73.5978,AB,16.1,16.5,15.3,29.2,28.3,28.4,8.4,7.6,9.9,ringing or echo 164 ms after a tap
+74.4640,AC,14.4,14.4,13.2,24.3,25.4,26.0,8.6,8.7,8.3,ringing or echo 152 ms after a tap
+74.5098,B,12.9,11.8,11.3,23.7,23.6,24.1,6.8,6.6,6.2,ringing or echo 198 ms after a tap
+74.9196,A,10.5,8.9,8.4,25.7,26.6,26.6,5.8,5.7,7.7,ringing or echo 208 ms after a tap
+75.7300,C,12.9,14.5,14.5,20.1,22.6,20.9,6.4,8.7,8.9,ringing or echo 154 ms after a tap
+76.1836,AC,12.6,9.8,11.6,24.2,26.1,25.4,4.9,6.0,6.2,ringing or echo 212 ms after a tap
+76.4859,ABC,22.1,21.2,20.9,16.2,17.4,16.7,3.5,3.2,3.2,weak event (21 dB)
+77.0198,ABC,24.9,23.0,23.5,23.0,25.3,23.9,5.1,7.0,6.6,ringing or echo 208 ms after a tap
+77.3599,ABC,14.1,13.5,14.1,27.2,27.8,26.5,7.6,7.9,7.8,ringing or echo 154 ms after a tap
+78.2756,A,14.2,13.3,11.4,23.8,25.0,23.0,7.7,9.9,9.6,ringing or echo 160 ms after a tap
+78.6876,A,18.5,16.5,13.7,25.7,26.7,23.7,6.6,9.2,8.7,ringing or echo 158 ms after a tap
+79.6497,AB,11.4,12.1,10.9,23.8,25.0,22.4,3.9,7.2,6.2,ringing or echo 190 ms after a tap
+80.0357,AB,14.5,15.6,13.6,26.3,27.6,24.7,4.3,6.7,5.8,ringing or echo 190 ms after a tap
+81.2799,C,11.4,12.2,11.7,22.9,22.9,20.8,5.9,8.8,8.0,ringing or echo 158 ms after a tap
+82.0997,ABC,18.7,15.9,14.1,22.8,23.0,19.0,5.4,9.2,7.2,ringing or echo 166 ms after a tap
+82.5076,AC,9.9,8.4,11.7,17.1,17.2,13.7,3.7,5.1,4.5,ringing or echo 166 ms after a tap
+83.3836,AC,9.4,8.9,11.7,16.3,16.2,13.4,4.9,6.4,6.7,ringing or echo 166 ms after a tap
+83.8036,AC,8.5,8.8,12.0,17.6,17.8,15.4,3.7,6.6,6.7,ringing or echo 166 ms after a tap
+84.8879,AC,13.6,10.9,9.8,7.7,7.7,2.9,2.3,-0.3,0.7,ringing or echo 160 ms after a tap
+85.6258,AC,13.9,9.4,14.0,-14.2,-16.3,-16.6,7.6,7.7,5.3,"heard by 2 board(s) only, 14 dB"
+85.8378,ABC,22.1,17.7,21.9,-14.1,-15.5,-19.9,7.6,6.2,6.0,weak event (18 dB)
+86.3038,ABC,29.3,29.1,27.8,1.4,-1.9,-2.0,5.5,5.8,9.3,"no accelerometer response (9 dB): airborne sound (speech, click)"
+86.8058,ABC,23.4,19.6,21.6,-9.3,-14.1,-14.3,8.0,4.4,9.8,weak event (20 dB)
+87.0195,ABC,13.4,10.2,11.5,-8.6,-12.8,-17.4,7.1,8.1,7.1,weak event (10 dB)
+87.4655,ABC,15.2,11.4,13.1,-12.5,-14.5,-18.0,6.4,5.4,7.6,weak event (11 dB)
+87.6198,AC,14.2,14.1,13.0,-14.3,-15.0,-19.9,7.9,6.4,7.6,"heard by 2 board(s) only, 14 dB"
+87.6536,B,13.3,12.9,12.5,-9.8,-13.6,-15.3,6.7,5.6,8.2,"heard by 1 board(s) only, 13 dB"
+88.9598,ABC,35.2,33.6,35.3,-0.5,0.2,-0.2,8.0,3.9,3.9,"no accelerometer response (8 dB): airborne sound (speech, click)"
+89.6978,AC,10.1,8.6,11.4,27.9,27.2,24.1,8.2,7.0,8.6,ringing or echo 156 ms after a tap
+90.6736,BC,17.6,13.3,13.6,24.5,25.0,21.4,6.3,6.4,7.9,ringing or echo 162 ms after a tap
+90.7295,A,10.5,9.8,6.9,24.5,23.9,21.4,3.8,3.6,6.0,ringing or echo 218 ms after a tap
+91.1135,AC,15.3,13.4,16.7,26.3,25.5,23.5,3.5,5.2,5.9,ringing or echo 204 ms after a tap
+91.3615,ABC,25.2,23.3,22.8,16.0,16.3,16.4,1.4,2.1,3.0,weak event (23 dB)
+91.5198,ABC,34.5,30.9,33.4,11.9,12.0,11.9,2.8,3.5,3.3,"no accelerometer response (3 dB): airborne sound (speech, click)"
+92.0455,AB,14.9,13.4,12.8,27.0,27.4,24.4,4.0,6.8,7.6,ringing or echo 174 ms after a tap
+92.0838,C,13.0,9.5,12.1,27.0,25.9,24.4,3.7,4.5,6.7,ringing or echo 212 ms after a tap
+92.4358,C,16.7,15.3,14.9,28.3,28.9,26.0,6.5,6.3,7.9,ringing or echo 174 ms after a tap
+92.4875,AB,10.9,8.7,11.0,25.5,25.8,23.8,1.5,3.4,6.4,ringing or echo 226 ms after a tap
+92.8795,ABC,14.1,13.9,14.8,13.5,14.5,13.6,3.0,2.7,2.9,weak event (14 dB)
+93.3575,A,14.8,10.8,11.9,25.6,26.0,23.6,3.4,4.7,6.7,ringing or echo 200 ms after a tap
+93.7275,ABC,21.0,15.1,17.2,27.0,26.7,25.9,6.6,7.9,8.7,ringing or echo 154 ms after a tap
+94.0755,ABC,16.3,17.3,17.6,14.9,16.0,15.3,2.3,3.0,3.6,weak event (16 dB)
+94.6197,C,14.7,13.8,12.5,26.2,26.5,25.8,7.9,7.9,7.9,ringing or echo 170 ms after a tap
+94.9955,AB,23.9,18.7,19.9,30.3,29.8,30.1,7.0,8.6,9.6,ringing or echo 154 ms after a tap
+95.3795,ABC,16.5,17.8,17.9,16.5,17.9,17.3,1.5,2.2,3.6,weak event (16 dB)
+95.8635,BC,19.3,18.7,17.1,28.5,27.4,28.7,7.3,8.6,9.8,ringing or echo 154 ms after a tap
+95.9115,A,13.8,11.6,10.3,26.5,26.8,26.8,4.9,5.1,7.1,ringing or echo 202 ms after a tap
+96.3435,ABC,29.9,25.8,26.1,22.8,22.9,22.0,0.4,3.5,4.9,"no accelerometer response (5 dB): airborne sound (speech, click)"
+96.6495,ABC,12.0,14.3,11.9,13.2,13.7,14.4,3.9,3.5,2.9,"low-frequency event without a tap (footstep, voice or table movement)"
+96.9817,C,9.6,8.4,12.2,5.0,6.1,6.0,4.5,3.7,3.2,"heard by 1 board(s) only, 12 dB"
+97.3417,C,12.2,11.9,12.0,26.5,25.9,28.0,5.0,4.6,7.0,ringing or echo 208 ms after a tap
+97.6797,AC,20.2,20.4,18.3,26.6,27.4,28.0,5.7,7.6,9.1,ringing or echo 154 ms after a tap
+98.7294,BC,13.6,15.5,15.5,26.0,26.3,25.6,4.4,6.3,7.0,ringing or echo 192 ms after a tap
+99.0557,BC,14.0,13.5,13.7,20.5,21.0,21.3,3.2,4.8,5.0,ringing or echo 162 ms after a tap
+99.5274,ABC,21.8,18.8,19.6,8.4,8.4,8.8,3.9,2.7,3.9,weak event (19 dB)
+100.0634,AB,20.5,19.2,16.7,27.8,28.0,26.5,4.0,9.0,7.3,ringing or echo 166 ms after a tap
+100.1417,C,14.1,14.6,12.6,24.8,25.6,24.5,2.1,5.0,4.0,ringing or echo 244 ms after a tap
+100.4535,ABC,17.1,16.9,14.2,24.6,25.0,24.2,4.0,8.1,7.0,ringing or echo 160 ms after a tap
+100.8234,ABC,15.5,18.9,18.2,13.9,14.5,14.5,2.4,2.7,2.9,weak event (16 dB)
+101.2814,ABC,19.8,19.2,18.5,27.7,29.6,25.8,4.1,9.7,8.5,ringing or echo 156 ms after a tap
+101.6334,AB,15.6,14.7,14.9,25.3,27.1,23.0,4.6,7.6,5.5,ringing or echo 150 ms after a tap
+101.6737,C,8.8,12.5,10.7,25.3,25.4,23.0,2.5,5.1,4.8,ringing or echo 190 ms after a tap
+102.6797,BC,24.4,20.5,22.7,28.3,29.3,25.1,4.5,9.0,7.6,ringing or echo 164 ms after a tap
+102.7215,A,17.8,14.0,14.8,27.8,28.4,25.1,3.1,5.9,5.6,ringing or echo 206 ms after a tap
+103.0477,C,14.2,12.0,13.3,26.2,26.4,23.1,5.3,6.5,6.7,ringing or echo 152 ms after a tap
+103.4474,ABC,18.5,17.1,20.7,11.0,12.1,10.0,2.0,4.1,2.4,weak event (17 dB)
+103.9636,ABC,21.7,21.5,19.8,26.9,28.1,22.4,4.3,8.3,7.5,ringing or echo 160 ms after a tap
+104.3873,AB,13.0,12.2,9.8,25.9,26.2,22.6,3.5,4.8,4.9,ringing or echo 198 ms after a tap
+104.9113,ABC,22.9,26.2,21.7,7.9,9.5,8.1,2.6,3.2,3.5,weak event (22 dB)
+105.3556,AC,20.2,23.3,18.9,25.6,26.7,21.4,4.4,7.4,8.2,ringing or echo 160 ms after a tap
+105.7894,ABC,19.1,20.6,19.2,22.4,24.4,19.1,4.1,5.4,6.6,ringing or echo 158 ms after a tap
+106.7816,BC,16.7,19.4,17.4,22.5,21.8,16.6,3.8,5.3,7.5,ringing or echo 158 ms after a tap
+107.2053,BC,20.8,21.9,20.8,22.1,22.5,18.7,4.3,5.9,7.4,ringing or echo 158 ms after a tap
+107.2974,A,12.2,12.2,12.3,18.3,19.1,15.9,-0.8,2.0,2.0,"heard by 1 board(s) only, 12 dB"
+108.1156,C,18.3,15.4,20.1,17.1,14.7,9.2,-0.4,-0.4,2.6,ringing or echo 156 ms after a tap
+108.4896,ABC,15.3,12.2,14.1,13.2,14.5,11.1,0.4,-0.2,6.2,ringing or echo 158 ms after a tap
+109.1113,ABC,32.1,36.7,33.5,7.3,11.6,5.2,9.1,5.5,3.5,"no accelerometer response (9 dB): airborne sound (speech, click)"
+109.2773,B,7.3,10.1,5.0,-3.1,-4.0,-8.4,6.3,5.2,4.8,"heard by 1 board(s) only, 10 dB"
+109.5493,ABC,34.6,38.6,35.2,7.3,10.1,3.9,9.1,10.2,6.6,"no accelerometer response (10 dB): airborne sound (speech, click)"
+109.7914,ABC,13.3,11.2,11.4,-7.0,-11.3,-15.8,8.9,7.3,6.0,weak event (11 dB)
+110.0556,C,8.8,7.2,12.9,-17.4,-14.2,-19.2,7.9,9.0,8.5,"heard by 1 board(s) only, 13 dB"
+110.5712,ABC,24.1,27.8,24.3,-2.2,-3.2,-2.8,6.4,6.9,8.8,weak event (24 dB)
+110.8176,ABC,14.1,18.9,17.1,-11.1,-13.2,-16.5,9.0,8.0,8.8,weak event (14 dB)
+111.2674,ABC,28.7,24.1,25.5,-2.6,-8.4,-8.8,5.8,6.3,8.4,weak event (24 dB)
+111.4636,ABC,22.8,21.4,20.1,0.6,-2.0,-3.6,8.0,10.0,7.3,weak event (20 dB)
+111.7294,ABC,23.8,20.0,23.2,-5.1,-12.8,-13.6,8.2,8.5,9.5,weak event (20 dB)
+112.7912,B,16.5,14.3,14.9,9.4,10.0,5.9,1.1,0.3,4.8,ringing or echo 160 ms after a tap
+112.8354,A,11.3,5.6,8.1,8.3,9.5,4.5,-1.6,-1.3,2.0,ringing or echo 204 ms after a tap
+113.2474,A,12.6,10.1,10.1,10.8,11.2,6.4,-4.3,-3.6,-1.7,ringing or echo 236 ms after a tap
+114.2194,A,20.0,20.5,17.7,20.2,20.5,15.9,4.4,7.5,7.3,ringing or echo 160 ms after a tap
+114.6834,AC,19.1,18.1,17.1,20.4,20.3,14.7,4.2,2.8,6.4,ringing or echo 160 ms after a tap
+114.7492,B,12.0,10.5,10.4,16.3,17.6,12.3,1.6,1.0,2.1,ringing or echo 226 ms after a tap
+115.1134,AB,14.5,14.9,15.0,3.6,2.9,1.6,2.6,3.8,3.6,"heard by 2 board(s) only, 15 dB"
+115.1575,C,13.3,11.8,15.2,2.6,2.9,1.2,5.0,3.6,3.2,"heard by 1 board(s) only, 15 dB"
+115.6754,AC,19.8,16.3,21.8,23.0,23.0,20.5,4.8,9.3,8.1,ringing or echo 160 ms after a tap
+116.1175,AC,14.1,10.9,14.4,24.5,24.5,22.4,2.1,5.9,6.1,ringing or echo 204 ms after a tap
+116.5554,A,11.7,6.6,7.6,9.5,9.5,9.3,2.6,3.3,2.6,"heard by 1 board(s) only, 12 dB"
+117.0235,BC,16.5,19.3,16.2,27.2,27.5,25.9,5.5,6.4,8.6,ringing or echo 150 ms after a tap
+117.0614,A,16.2,17.3,16.4,26.6,26.7,24.5,5.1,6.0,7.7,ringing or echo 188 ms after a tap
+117.4214,AB,17.4,17.0,15.7,25.4,25.9,24.4,5.9,7.5,7.6,ringing or echo 150 ms after a tap
+117.4555,C,11.5,15.4,12.6,25.2,25.6,23.8,5.7,7.2,7.7,ringing or echo 184 ms after a tap
+117.6755,AC,12.0,9.7,12.9,16.9,17.9,16.5,1.4,4.3,3.1,"heard by 2 board(s) only, 13 dB"
+118.3431,B,16.6,15.1,13.5,26.5,26.7,25.8,7.0,10.4,9.0,ringing or echo 156 ms after a tap
+118.8594,ABC,23.3,20.1,25.0,22.7,22.6,20.9,3.5,5.2,5.2,weak event (20 dB)
+119.6351,ABC,17.0,15.2,15.8,25.3,25.4,23.6,7.4,7.1,7.5,ringing or echo 158 ms after a tap
+120.0334,A,25.8,20.7,21.2,27.7,29.6,27.9,5.4,10.4,8.4,ringing or echo 150 ms after a tap
+120.1055,C,13.9,10.3,13.8,25.0,27.0,23.4,2.9,3.8,4.6,ringing or echo 222 ms after a tap
+120.2534,A,12.8,9.8,10.6,21.9,21.5,20.5,1.3,3.4,2.6,"heard by 1 board(s) only, 13 dB"
+120.8951,AB,18.7,17.7,15.5,25.8,25.7,25.8,6.1,6.4,7.4,ringing or echo 182 ms after a tap
+120.9435,C,13.9,10.5,13.9,23.5,25.3,23.3,3.6,4.6,4.3,ringing or echo 230 ms after a tap
+121.2875,BC,10.7,11.4,12.1,23.0,22.4,22.1,7.3,5.8,6.6,ringing or echo 184 ms after a tap
+121.4595,ABC,27.1,26.2,30.2,16.8,17.8,17.2,3.6,3.2,3.6,"no accelerometer response (4 dB): airborne sound (speech, click)"
+121.6575,ABC,11.3,11.4,23.4,13.0,13.5,13.3,2.1,3.2,3.2,weak event (11 dB)
+122.2030,AB,22.5,19.1,18.7,25.3,26.5,27.6,6.0,10.0,7.3,ringing or echo 152 ms after a tap
+122.2354,C,16.1,16.6,15.7,25.0,26.5,26.9,5.8,6.3,7.2,ringing or echo 184 ms after a tap
+122.6394,C,13.6,12.2,13.2,21.3,22.4,22.6,5.2,6.3,6.6,ringing or echo 184 ms after a tap
+122.7834,ABC,14.6,10.6,12.8,16.8,17.6,17.8,2.1,2.5,3.2,"low-frequency event without a tap (footstep, voice or table movement)"
+123.0514,ABC,14.1,10.3,13.0,10.7,11.4,11.4,4.2,3.3,3.7,weak event (10 dB)
+123.5194,AB,13.8,11.6,12.2,24.9,25.1,25.1,5.2,6.7,7.5,ringing or echo 188 ms after a tap
+123.8674,AB,21.6,18.9,19.6,23.7,25.1,25.7,5.3,6.7,7.9,ringing or echo 152 ms after a tap
+123.8994,C,18.1,19.1,19.4,23.4,23.6,23.2,3.7,6.3,6.1,ringing or echo 184 ms after a tap
+124.0914,ABC,17.6,20.2,15.7,17.1,17.5,17.9,1.2,1.8,3.3,weak event (16 dB)
+124.6694,AC,17.9,15.5,16.1,25.8,25.5,24.8,3.1,8.2,7.0,ringing or echo 150 ms after a tap
+124.7090,B,13.2,18.7,15.7,25.8,25.3,24.1,4.1,7.6,6.4,ringing or echo 190 ms after a tap
+125.0830,BC,16.7,17.1,18.5,28.7,28.9,27.8,3.8,8.3,7.3,ringing or echo 172 ms after a tap
+125.1153,A,16.3,13.7,14.4,28.7,28.3,27.0,4.3,6.7,7.2,ringing or echo 204 ms after a tap
+125.9730,BC,15.8,16.0,16.0,25.9,27.0,25.1,3.8,8.9,8.4,ringing or echo 158 ms after a tap
+126.3690,BC,14.9,16.4,14.1,27.2,28.4,25.9,4.6,8.1,8.1,ringing or echo 156 ms after a tap
+126.4393,A,11.4,8.4,9.1,26.0,25.6,25.3,4.6,6.3,4.7,ringing or echo 226 ms after a tap
+126.5670,BC,10.2,15.4,10.1,21.6,22.6,21.1,1.1,3.0,3.7,"heard by 2 board(s) only, 15 dB"
+127.2030,BC,18.4,18.8,16.4,26.7,28.2,23.6,7.4,8.5,7.4,ringing or echo 156 ms after a tap
+127.6834,C,7.2,4.4,11.1,23.3,23.7,20.9,1.1,3.4,4.1,"heard by 1 board(s) only, 11 dB"
+128.5673,A,12.1,9.7,9.2,22.2,24.2,22.1,4.2,6.5,3.9,ringing or echo 236 ms after a tap
+128.9013,AB,18.8,15.5,14.7,24.4,25.0,21.8,3.7,6.8,8.4,ringing or echo 166 ms after a tap
+129.7929,BC,17.8,23.7,17.9,26.6,26.3,20.6,6.7,7.6,7.9,ringing or echo 150 ms after a tap
+129.8293,A,20.6,13.0,12.9,23.9,25.5,20.6,3.2,7.1,7.6,ringing or echo 186 ms after a tap
+130.1809,B,20.9,23.7,18.7,26.0,26.6,22.6,5.9,7.6,7.6,ringing or echo 150 ms after a tap
+130.2153,A,17.9,13.0,13.3,24.2,26.1,20.5,1.8,6.9,5.0,ringing or echo 184 ms after a tap
+130.2474,C,14.3,13.5,13.3,23.9,24.1,20.5,2.8,4.0,4.5,ringing or echo 216 ms after a tap
+130.9853,A,12.1,7.1,7.6,18.3,19.2,15.9,1.3,4.4,7.7,ringing or echo 182 ms after a tap
+131.3973,A,16.0,13.2,13.6,18.8,20.4,15.6,2.6,6.9,5.6,ringing or echo 184 ms after a tap
+131.4453,C,10.4,8.8,13.8,18.8,17.4,15.6,3.6,3.9,3.2,ringing or echo 232 ms after a tap
+132.1813,C,12.0,12.2,13.0,13.1,13.8,6.8,2.5,3.4,3.4,ringing or echo 162 ms after a tap
+132.5093,AC,16.5,16.3,16.6,13.7,15.2,8.2,0.4,1.9,4.2,ringing or echo 152 ms after a tap
+132.7933,ABC,13.2,13.8,16.2,2.0,3.5,0.5,2.6,1.4,3.3,weak event (13 dB)
+133.3369,B,14.6,15.9,14.2,-5.5,-10.3,-12.2,3.3,10.5,3.3,"heard by 1 board(s) only, 16 dB"
+133.3753,AC,17.5,15.4,16.5,-5.3,-6.5,-9.5,4.1,10.0,3.5,"heard by 2 board(s) only, 18 dB"
+134.3413,ABC,24.8,21.5,22.0,-1.2,-6.7,-5.7,5.0,11.1,7.7,weak event (21 dB)
+134.5173,ABC,14.4,11.9,14.0,-5.9,-8.5,-13.3,5.7,10.2,8.8,weak event (12 dB)
+135.0833,ABC,30.7,27.0,28.0,-2.0,-5.0,-5.9,8.3,9.2,8.3,"no accelerometer response (9 dB): airborne sound (speech, click)"
+135.2493,ABC,17.3,12.8,17.4,-10.1,-11.4,-14.3,10.7,6.5,8.7,weak event (13 dB)
+135.8913,ABC,17.8,16.7,17.9,-0.8,-2.2,-7.3,5.7,11.3,8.8,weak event (17 dB)
+136.5733,ABC,22.8,19.7,25.1,-1.1,-7.0,-7.8,9.3,8.3,8.8,weak event (20 dB)
+137.2893,ABC,14.0,14.7,11.0,-8.8,-12.6,-15.8,8.0,7.4,8.4,weak event (11 dB)
+137.7593,C,29.6,30.2,28.9,14.6,15.4,8.9,2.2,2.3,4.4,ringing or echo 156 ms after a tap
+137.7993,AB,28.0,24.9,27.6,12.0,13.3,7.9,1.9,0.4,1.9,ringing or echo 196 ms after a tap
+138.1653,ABC,16.0,17.0,14.6,14.4,14.2,9.9,1.9,1.2,2.7,ringing or echo 174 ms after a tap
+139.0133,AB,18.5,17.2,14.1,17.1,18.0,14.3,5.2,8.3,7.9,ringing or echo 154 ms after a tap
+139.4128,ABC,24.9,24.9,21.4,21.8,23.0,19.4,2.6,5.2,6.2,ringing or echo 163 ms after a tap
+139.7713,ABC,28.9,26.8,29.4,11.5,12.1,10.2,2.9,2.8,4.4,"no accelerometer response (4 dB): airborne sound (speech, click)"
+140.2313,AB,22.8,19.3,18.9,22.5,23.3,20.7,6.5,10.5,8.9,ringing or echo 154 ms after a tap
+140.6273,AB,24.5,19.3,20.3,23.6,23.9,22.0,6.7,7.4,8.1,ringing or echo 156 ms after a tap
+140.9213,ABC,9.8,11.5,10.3,13.6,14.4,13.9,3.8,3.9,3.6,"low-frequency event without a tap (footstep, voice or table movement)"
+141.1892,ABC,29.3,23.5,25.1,7.0,7.7,7.1,3.1,3.8,3.0,weak event (24 dB)
+141.7893,A,15.6,14.0,12.7,23.2,24.3,21.2,4.5,5.3,4.2,ringing or echo 230 ms after a tap
+142.1253,A,17.2,14.7,16.5,24.4,25.5,22.6,7.4,6.8,7.4,ringing or echo 172 ms after a tap
+142.5412,ABC,23.5,20.7,22.2,12.6,12.7,12.3,3.4,3.4,2.6,weak event (21 dB)
+142.8367,B,9.8,11.3,9.3,4.2,6.0,5.0,6.4,3.2,3.3,"heard by 1 board(s) only, 11 dB"
+143.2713,A,15.8,10.6,10.8,25.6,26.1,24.0,8.3,7.8,8.0,ringing or echo 170 ms after a tap
+143.7392,C,15.0,14.7,15.0,27.2,26.0,24.2,7.5,6.3,7.9,ringing or echo 192 ms after a tap
+144.0612,A,13.5,9.9,8.7,14.9,15.6,15.1,1.5,3.8,4.0,"heard by 1 board(s) only, 14 dB"
+144.5012,C,12.9,15.5,12.3,20.1,20.4,20.3,8.8,11.1,8.9,ringing or echo 158 ms after a tap
+144.8812,C,21.7,22.4,21.7,23.4,23.6,23.2,9.0,10.0,8.5,ringing or echo 156 ms after a tap
+145.7332,AC,17.4,14.1,12.6,20.3,20.4,21.1,8.7,10.5,8.6,ringing or echo 150 ms after a tap
+146.1312,AB,13.9,13.1,13.3,20.8,22.0,21.5,3.8,5.4,6.8,ringing or echo 196 ms after a tap
+146.3672,ABC,14.4,11.6,12.3,13.1,14.0,13.2,0.1,1.7,3.0,weak event (12 dB)
+146.9932,A,15.2,14.1,14.9,21.2,21.2,22.4,9.0,11.6,8.9,ringing or echo 151 ms after a tap
+147.3652,A,20.5,16.3,15.6,25.6,26.1,26.9,8.9,11.0,8.7,ringing or echo 154 ms after a tap
+147.4132,C,14.4,11.5,13.6,24.3,25.1,25.2,5.9,6.7,7.9,ringing or echo 202 ms after a tap
+147.5252,A,11.1,4.6,7.1,21.4,21.7,22.1,3.3,4.2,2.9,"heard by 1 board(s) only, 11 dB"
+147.7392,ABC,26.1,25.5,25.2,15.5,16.3,16.2,2.9,2.5,3.3,"no accelerometer response (3 dB): airborne sound (speech, click)"
+148.2932,A,16.8,14.3,13.3,23.4,24.7,23.7,6.9,8.4,8.4,ringing or echo 177 ms after a tap
+148.6132,C,18.1,16.3,18.1,25.0,24.6,23.4,9.2,10.6,7.9,ringing or echo 151 ms after a tap
+148.6446,AB,13.8,16.6,13.3,23.3,24.6,23.3,5.7,8.2,6.6,ringing or echo 182 ms after a tap
+149.5972,A,17.0,14.3,15.0,23.1,25.2,23.1,8.6,10.0,8.0,ringing or echo 163 ms after a tap
+149.9292,A,16.7,13.4,13.8,26.5,27.8,25.6,9.9,10.0,8.1,ringing or echo 153 ms after a tap
+150.2831,ABC,30.3,31.2,29.8,16.6,16.7,16.5,2.5,2.7,3.6,"no accelerometer response (4 dB): airborne sound (speech, click)"
+150.8731,C,17.3,15.8,17.7,23.5,25.2,21.9,9.6,10.0,7.8,ringing or echo 157 ms after a tap
+151.2351,BC,21.3,19.2,22.4,27.2,28.5,25.6,5.9,9.1,6.4,ringing or echo 157 ms after a tap
+151.6572,AB,13.4,12.0,13.6,12.9,14.3,13.4,1.9,3.5,3.4,"heard by 2 board(s) only, 14 dB"
+151.6951,C,13.4,20.6,16.0,12.9,14.3,12.9,1.0,3.0,3.3,"heard by 1 board(s) only, 21 dB"
+151.9591,ABC,16.9,17.2,18.6,6.7,6.7,6.4,5.0,3.2,2.9,weak event (17 dB)
+152.2991,ABC,19.6,24.1,18.7,26.7,27.1,21.3,7.6,9.2,6.9,ringing or echo 157 ms after a tap
+152.7065,B,18.4,22.0,18.2,25.9,27.3,21.8,4.9,7.8,6.3,ringing or echo 178 ms after a tap
+152.7851,C,9.5,10.6,11.9,22.3,22.2,19.7,2.5,2.1,2.4,"heard by 1 board(s) only, 12 dB"
+153.5805,AB,14.3,14.5,14.2,24.2,24.4,18.5,7.4,8.7,7.5,ringing or echo 154 ms after a tap
+153.6231,C,9.4,10.3,12.9,22.0,22.3,18.2,5.2,7.1,5.4,ringing or echo 197 ms after a tap
+153.9865,ABC,15.3,18.0,16.1,22.1,23.4,19.5,4.6,7.8,7.2,ringing or echo 158 ms after a tap
+154.5251,ABC,10.1,13.0,12.9,5.4,6.3,5.8,4.0,3.7,3.1,weak event (10 dB)
+154.9005,ABC,17.1,16.7,13.6,16.2,17.1,13.1,6.5,6.5,6.3,ringing or echo 152 ms after a tap
+155.4031,C,11.8,12.2,14.1,21.9,21.8,19.5,5.3,6.2,4.3,ringing or echo 231 ms after a tap
+156.1985,ABC,16.5,14.3,16.2,18.0,18.1,10.9,5.4,5.0,4.2,ringing or echo 162 ms after a tap
+156.5931,C,22.2,20.9,23.3,22.9,21.5,17.7,7.2,6.2,7.2,ringing or echo 161 ms after a tap
+156.6552,AB,16.4,33.5,17.1,19.1,18.3,14.6,4.6,3.8,2.9,ringing or echo 223 ms after a tap
+157.4485,AB,15.2,13.7,12.8,7.8,8.2,3.1,-3.0,-3.1,-4.2,ringing or echo 192 ms after a tap
+157.9125,B,11.5,10.0,10.9,8.8,8.6,4.0,-5.4,-7.4,-4.1,"heard by 1 board(s) only, 11 dB"
+158.4951,ABC,24.2,22.1,22.6,-0.0,-3.4,-2.9,5.4,6.8,3.7,weak event (22 dB)
+159.3390,ABC,28.3,23.3,24.3,-1.4,-2.2,-5.1,6.9,9.3,8.4,weak event (23 dB)
+159.5330,ABC,13.5,15.1,13.3,-2.2,-8.0,-9.7,8.3,8.7,8.0,weak event (13 dB)
+160.0590,ABC,23.2,21.0,22.3,0.4,-3.7,-4.6,8.5,8.6,7.2,weak event (21 dB)
+160.2264,B,9.4,11.7,9.3,-6.5,-10.2,-12.1,8.6,7.4,7.6,"heard by 1 board(s) only, 12 dB"
+160.2652,A,10.3,9.6,6.0,-6.7,-10.2,-14.1,6.9,9.0,7.5,"heard by 1 board(s) only, 10 dB"
+160.7150,ABC,24.8,24.1,27.1,1.6,-6.9,-6.3,6.1,10.1,8.6,weak event (24 dB)
+160.9190,ABC,11.2,10.8,12.8,-8.2,-12.3,-15.9,8.4,9.9,9.1,weak event (11 dB)
+161.3832,ABC,18.3,15.7,18.8,-1.8,-8.1,-10.5,7.4,6.0,10.9,weak event (16 dB)
+161.5732,A,11.1,8.9,6.9,-12.9,-13.7,-18.6,9.5,6.2,9.3,"heard by 1 board(s) only, 11 dB"
+161.9352,ABC,21.3,21.6,21.8,1.4,-7.2,-7.1,11.6,8.4,7.3,weak event (21 dB)
+162.4650,C,22.4,20.9,22.4,12.3,12.4,6.9,-0.0,-0.9,1.2,ringing or echo 154 ms after a tap
+162.9370,C,10.1,7.1,11.7,8.9,9.1,5.4,-3.3,-2.8,-1.7,ringing or echo 232 ms after a tap
+164.0691,AB,23.3,17.2,17.6,19.4,18.7,17.2,4.2,6.0,6.5,ringing or echo 156 ms after a tap
+164.1110,C,14.8,12.8,15.9,19.4,18.5,13.9,3.9,3.6,4.2,ringing or echo 198 ms after a tap
+164.8783,AB,21.1,17.8,18.4,24.1,24.2,21.3,7.7,11.1,8.7,ringing or echo 155 ms after a tap
+164.9230,C,15.9,13.3,15.5,21.4,23.2,20.2,6.3,6.7,7.2,ringing or echo 200 ms after a tap
+165.2751,AC,25.9,21.2,22.3,24.8,26.0,22.8,5.9,10.4,8.1,ringing or echo 154 ms after a tap
+165.3343,B,17.8,13.8,13.5,23.1,24.4,21.6,1.8,5.9,6.5,ringing or echo 213 ms after a tap
+166.0770,BC,20.5,18.3,17.1,25.1,24.4,22.6,9.2,11.3,8.8,ringing or echo 152 ms after a tap
+166.1511,A,11.0,8.3,9.5,22.2,23.6,19.5,4.6,5.8,4.2,ringing or echo 226 ms after a tap
+166.4850,ABC,16.6,15.7,13.5,26.1,25.3,23.5,7.8,10.5,8.8,ringing or echo 160 ms after a tap
+167.3423,ABC,18.7,13.7,13.4,22.1,20.3,18.2,9.0,10.0,9.0,ringing or echo 157 ms after a tap
+167.8123,BC,14.0,15.4,14.1,27.2,25.6,23.5,8.8,7.2,8.1,ringing or echo 181 ms after a tap
+167.8531,A,11.9,11.2,9.6,23.9,25.6,21.4,4.3,6.0,7.6,ringing or echo 222 ms after a tap
+168.6491,A,16.7,14.0,11.9,24.5,23.1,22.3,9.1,9.9,8.2,ringing or echo 164 ms after a tap
+169.1031,A,14.0,14.6,13.5,25.1,26.8,23.4,5.1,5.5,3.6,ringing or echo 224 ms after a tap
+169.6089,ABC,20.3,18.9,19.1,11.0,11.4,11.2,3.3,4.0,3.3,weak event (19 dB)
+170.0651,A,17.5,16.7,14.5,22.9,21.5,20.1,9.9,11.0,8.4,ringing or echo 154 ms after a tap
+170.4871,AC,25.5,21.2,23.4,26.1,25.8,24.6,9.2,10.9,7.2,ringing or echo 154 ms after a tap
+171.2671,ABC,23.6,18.5,19.6,22.5,21.8,21.3,9.8,10.9,7.7,ringing or echo 154 ms after a tap
+171.7182,B,22.4,22.1,18.7,25.6,25.4,25.0,8.3,7.7,6.8,ringing or echo 169 ms after a tap
+172.5331,AB,21.6,17.9,17.0,21.7,23.6,21.6,8.0,8.8,7.6,ringing or echo 154 ms after a tap
+172.9551,AC,19.5,17.8,16.3,23.0,24.8,22.4,6.4,8.7,6.9,ringing or echo 169 ms after a tap
+173.8262,AB,16.4,15.5,14.5,19.6,21.7,18.7,7.3,9.1,7.4,ringing or echo 154 ms after a tap
+174.2431,A,22.6,23.4,21.2,22.4,25.1,22.2,6.8,8.4,7.1,ringing or echo 161 ms after a tap
+174.3049,BC,14.8,15.8,15.8,22.5,21.2,19.8,5.4,6.2,3.2,ringing or echo 223 ms after a tap
+175.1709,BC,16.6,17.6,19.8,22.3,25.3,22.6,5.8,8.9,7.4,ringing or echo 171 ms after a tap
+175.2271,A,10.9,11.2,9.1,22.3,22.5,20.3,6.0,7.3,4.3,ringing or echo 227 ms after a tap
+175.6202,AB,12.4,14.2,12.2,20.6,20.2,19.8,3.4,4.0,3.6,ringing or echo 244 ms after a tap
+176.1062,B,14.8,15.6,15.7,7.1,7.1,5.9,1.2,4.8,4.3,"heard by 1 board(s) only, 16 dB"
+176.1971,AC,20.0,13.3,16.2,2.2,4.1,2.8,1.6,4.7,4.5,"heard by 2 board(s) only, 20 dB"
+176.7282,ABC,17.2,18.3,16.9,1.9,1.5,-2.1,6.9,4.0,3.3,weak event (17 dB)
+177.0701,ABC,21.5,24.4,22.6,-9.4,-8.9,-11.6,7.1,6.7,6.5,weak event (22 dB)
+177.9921,B,18.6,20.6,18.6,23.2,26.0,21.3,5.7,8.7,6.4,ringing or echo 184 ms after a tap
+178.4088,ABC,14.2,15.9,13.2,20.7,23.4,19.9,4.8,8.2,6.8,ringing or echo 179 ms after a tap
+179.1721,ABC,10.1,12.1,10.3,18.9,21.9,17.6,5.4,8.2,6.1,ringing or echo 158 ms after a tap
+179.5221,BC,19.4,19.4,22.3,21.1,24.1,19.6,5.2,6.4,7.0,ringing or echo 158 ms after a tap
+180.7531,AB,22.1,19.0,17.4,20.3,23.2,17.9,2.9,6.8,7.0,ringing or echo 173 ms after a tap
+180.8108,C,15.1,11.4,14.1,20.3,21.0,17.9,4.1,4.8,3.0,ringing or echo 231 ms after a tap
+181.6771,A,11.0,4.5,7.0,14.1,13.4,11.5,4.1,3.9,5.0,ringing or echo 207 ms after a tap
+182.0601,AB,13.6,12.1,12.4,12.4,14.5,11.8,6.6,5.9,5.6,ringing or echo 158 ms after a tap
+183.1900,B,10.6,11.4,9.3,8.4,11.7,6.4,-2.2,0.0,2.7,ringing or echo 168 ms after a tap
+183.8600,ABC,11.2,13.9,13.2,-6.6,-8.3,-9.5,7.5,6.0,4.2,weak event (11 dB)
+184.7260,ABC,21.2,19.3,21.4,-5.0,-3.6,-8.2,7.8,8.1,8.3,weak event (19 dB)
+185.7530,ABC,16.4,16.0,17.6,-7.7,-11.9,-15.2,10.9,6.9,6.6,weak event (16 dB)
+186.1927,ABC,25.7,22.0,26.2,-7.6,-10.4,-15.2,10.1,7.7,7.4,weak event (22 dB)
+187.3950,A,16.0,13.4,11.1,9.7,11.4,9.1,1.2,1.2,3.2,ringing or echo 150 ms after a tap
+187.4360,B,10.3,10.7,5.9,9.6,8.5,7.5,-0.4,-1.6,0.4,ringing or echo 191 ms after a tap
+188.3167,C,9.8,7.0,10.8,10.8,11.5,8.8,3.4,4.1,4.1,ringing or echo 224 ms after a tap
+189.4247,AC,17.9,12.4,14.8,18.5,16.9,17.1,8.0,7.9,9.1,ringing or echo 172 ms after a tap
+189.7690,A,20.7,21.8,19.0,22.6,22.6,21.0,8.0,9.7,9.3,ringing or echo 156 ms after a tap
+189.8587,C,13.4,9.4,10.2,19.5,20.0,18.6,3.0,5.8,4.9,ringing or echo 246 ms after a tap
+190.5910,ABC,19.4,16.6,17.1,21.1,19.8,20.0,8.4,8.0,9.1,ringing or echo 164 ms after a tap
+190.9310,AB,18.2,15.0,14.4,23.0,21.1,23.0,7.1,6.7,8.5,ringing or echo 154 ms after a tap
+191.7590,A,13.5,10.4,8.6,20.8,20.3,20.0,9.2,8.9,9.5,ringing or echo 166 ms after a tap
+192.1350,AB,14.3,13.9,10.7,23.8,22.9,23.8,8.3,8.7,8.7,ringing or echo 166 ms after a tap
+193.2559,B,12.0,13.0,11.3,26.4,26.2,25.3,8.5,8.3,8.3,ringing or echo 187 ms after a tap
+194.1010,AB,15.0,11.7,11.0,22.3,21.4,20.0,8.8,9.1,7.9,ringing or echo 176 ms after a tap
+194.4407,C,14.7,12.3,14.0,24.7,24.3,24.4,8.1,8.5,8.7,ringing or echo 174 ms after a tap
+195.5870,A,11.3,8.6,8.4,23.1,23.5,23.5,7.2,8.7,8.0,ringing or echo 162 ms after a tap
+198.2786,ABC,19.2,17.6,20.9,13.8,14.4,12.5,1.2,3.9,3.2,weak event (18 dB)
+199.1066,C,9.0,8.9,11.2,-2.2,-3.9,-6.4,8.0,5.3,5.3,"heard by 1 board(s) only, 11 dB"
+199.2438,AB,10.6,12.2,8.5,-6.8,-7.7,-9.8,6.9,4.6,4.6,"heard by 2 board(s) only, 12 dB"
+199.8718,ABC,20.3,24.3,21.4,-6.7,-6.3,-10.5,9.2,6.3,6.3,weak event (20 dB)
+200.8150,ABC,17.5,13.0,14.9,20.6,22.0,20.3,7.3,7.0,8.9,ringing or echo 155 ms after a tap
+201.1470,AC,14.8,8.9,12.8,21.0,22.7,21.0,6.8,8.3,8.4,ringing or echo 153 ms after a tap
+201.9997,B,14.9,13.3,12.3,21.9,24.1,21.7,6.3,7.7,6.6,ringing or echo 182 ms after a tap
+202.0409,A,11.1,11.0,9.9,20.3,20.8,20.5,5.0,5.3,5.0,ringing or echo 223 ms after a tap
+202.3829,A,15.0,14.7,11.6,22.6,23.9,22.9,6.2,7.2,8.0,ringing or echo 171 ms after a tap
+203.5897,B,11.6,12.8,11.4,20.0,23.3,19.2,4.7,7.7,7.2,ringing or echo 184 ms after a tap
+204.3077,ABC,14.8,14.3,13.1,13.4,17.6,14.9,8.3,7.6,7.4,ringing or echo 156 ms after a tap
+204.6997,ABC,16.4,14.4,16.0,14.4,18.0,15.9,4.1,7.1,6.6,ringing or echo 160 ms after a tap
+205.4929,AC,13.2,12.1,13.1,13.6,16.5,13.3,4.9,4.8,6.8,ringing or echo 171 ms after a tap
+205.8709,A,15.5,15.3,16.5,16.0,17.1,15.2,6.1,5.9,7.2,ringing or echo 151 ms after a tap
+205.9185,C,9.9,9.6,10.1,13.5,13.6,14.0,4.8,5.9,5.6,ringing or echo 199 ms after a tap
+206.6669,A,13.2,10.1,12.3,9.8,7.4,4.5,3.6,1.0,1.7,ringing or echo 153 ms after a tap
+207.0565,ABC,19.0,18.3,17.6,8.3,11.4,7.5,0.3,-2.6,-1.2,ringing or echo 155 ms after a tap
+207.7596,BC,13.8,19.0,17.5,-4.1,-6.2,-8.6,7.5,6.2,4.9,"heard by 2 board(s) only, 19 dB"
+207.8029,A,19.1,18.3,15.9,-7.7,-7.2,-10.7,5.8,5.6,7.0,"heard by 1 board(s) only, 19 dB"
+208.2189,ABC,22.8,20.3,20.9,3.0,-3.9,-4.9,5.3,5.3,7.2,"outside the tapping period (walking, handling)"
+208.5765,ABC,26.7,24.6,25.6,-6.1,-13.9,-16.2,7.6,7.2,8.4,"outside the tapping period (walking, handling)"
+208.7429,AC,16.2,9.6,12.3,-6.8,-9.3,-14.3,4.1,3.3,7.5,"outside the tapping period (walking, handling)"
+208.8976,ABC,22.4,21.6,20.8,-2.0,-7.5,-10.3,5.2,5.0,8.0,"outside the tapping period (walking, handling)"
+209.2809,ABC,18.9,16.2,18.6,7.7,1.3,-0.7,5.4,5.5,8.0,"outside the tapping period (walking, handling)"
+209.4765,C,9.1,8.4,11.2,-4.1,-10.4,-11.4,6.5,6.9,7.0,"outside the tapping period (walking, handling)"
+209.8576,ABC,26.0,27.6,24.5,1.4,-5.1,-7.2,7.6,9.1,7.8,"outside the tapping period (walking, handling)"
+210.2216,ABC,16.0,16.3,17.3,0.7,-3.4,-7.2,9.2,8.7,7.8,"outside the tapping period (walking, handling)"
+210.6156,ABC,18.0,19.6,16.4,-3.0,-6.3,-8.5,8.3,7.4,7.2,"outside the tapping period (walking, handling)"
+210.8405,ABC,15.8,14.5,16.7,-2.0,-5.5,-8.6,4.8,6.0,8.4,"outside the tapping period (walking, handling)"
+211.2776,ABC,24.9,24.9,24.4,-5.4,-4.3,-7.2,8.5,7.3,8.2,"outside the tapping period (walking, handling)"
+211.6649,AB,10.1,10.2,9.0,-0.4,-5.8,-7.7,6.5,7.3,8.8,"outside the tapping period (walking, handling)"
+211.9525,ABC,23.2,21.9,23.2,-2.4,-3.0,-9.0,9.6,7.7,8.2,"outside the tapping period (walking, handling)"
+212.2196,BC,9.7,15.6,14.6,-5.6,-7.8,-11.4,4.2,7.3,6.6,"outside the tapping period (walking, handling)"
+212.4869,ABC,15.1,17.6,16.6,-5.5,-9.6,-12.2,9.8,7.9,6.6,"outside the tapping period (walking, handling)"
+217.1055,BC,9.7,11.4,13.0,-4.3,-5.9,-9.8,6.8,8.6,10.8,"outside the tapping period (walking, handling)"
+217.4444,ABC,13.1,12.6,12.5,-13.4,-18.9,-21.7,7.8,5.3,6.4,"outside the tapping period (walking, handling)"
+218.8129,ABC,14.4,14.3,12.5,-8.9,-13.5,-15.9,8.8,9.5,9.2,"outside the tapping period (walking, handling)"
+232.9108,AB,12.9,12.0,9.6,-11.8,-16.0,-18.0,9.8,8.7,9.6,"outside the tapping period (walking, handling)"
+232.9422,C,12.6,13.1,10.7,-11.8,-16.0,-18.0,9.2,9.1,9.5,"outside the tapping period (walking, handling)"
+241.3911,B,27.4,28.8,24.2,1.0,-1.9,-3.8,7.7,7.0,6.3,"outside the tapping period (walking, handling)"
+241.4561,AC,26.6,24.5,24.3,-0.7,-2.5,-5.4,10.8,8.6,11.1,"outside the tapping period (walking, handling)"
+241.5631,B,12.4,11.1,10.6,-7.2,-12.9,-15.0,9.8,7.1,10.9,"outside the tapping period (walking, handling)"
+243.7787,ABC,28.1,29.9,27.2,1.7,-3.9,-5.6,9.8,11.6,10.2,"outside the tapping period (walking, handling)"
+243.9291,AB,11.3,13.6,7.0,-5.1,-8.1,-15.5,8.8,8.0,9.3,"outside the tapping period (walking, handling)"
+245.2227,ABC,20.8,21.7,20.1,1.6,-3.9,-6.9,11.0,10.0,6.7,"outside the tapping period (walking, handling)"
+246.0027,ABC,21.0,22.1,21.8,-1.1,-0.5,-6.0,9.3,10.3,8.6,"outside the tapping period (walking, handling)"
+246.1750,ABC,29.2,30.6,29.7,-2.6,-5.6,-10.6,8.9,10.6,6.1,"outside the tapping period (walking, handling)"
+246.4767,ABC,24.6,24.3,26.4,-0.4,-8.8,-9.2,8.7,10.0,10.5,"outside the tapping period (walking, handling)"
+247.0261,C,15.6,18.4,17.2,-5.9,-7.9,-10.9,8.2,9.3,9.9,"outside the tapping period (walking, handling)"
+247.0847,AB,19.4,20.8,18.9,-1.0,-5.3,-9.6,10.2,9.4,6.8,"outside the tapping period (walking, handling)"
+247.2161,AC,33.9,34.5,30.9,0.2,-3.3,-5.7,10.5,9.8,9.8,"outside the tapping period (walking, handling)"
+247.2970,B,30.2,27.3,26.3,-1.7,-3.1,-6.8,7.4,9.7,10.3,"outside the tapping period (walking, handling)"
+247.5447,ABC,32.9,32.5,32.0,2.6,0.3,-2.6,8.0,7.7,8.2,"outside the tapping period (walking, handling)"
+247.8650,ABC,33.2,34.5,37.7,1.0,0.2,-6.0,10.5,9.2,10.6,"outside the tapping period (walking, handling)"
+248.0250,ABC,17.1,13.1,13.2,-7.8,-10.1,-13.5,11.0,10.6,11.3,"outside the tapping period (walking, handling)"
+252.2307,ABC,21.2,23.3,23.9,-0.1,-1.1,-5.4,9.2,8.3,5.5,"outside the tapping period (walking, handling)"
+252.4269,ABC,22.3,24.9,23.1,0.5,-3.4,-5.7,6.6,8.2,7.6,"outside the tapping period (walking, handling)"
+253.8949,ABC,19.3,20.0,20.3,0.8,-0.5,-3.9,8.4,9.5,7.5,"outside the tapping period (walking, handling)"
+254.0549,ABC,31.7,32.8,30.0,4.4,-1.5,-4.8,9.0,10.0,10.0,"outside the tapping period (walking, handling)"
+254.2200,C,24.7,24.9,28.1,-0.1,-2.0,-5.8,6.7,9.7,9.5,"outside the tapping period (walking, handling)"
+254.3207,A,26.6,28.8,26.1,-0.3,-5.5,-5.5,9.0,8.0,10.2,"outside the tapping period (walking, handling)"
+254.3720,BC,28.0,30.2,26.8,0.4,-2.9,-4.6,10.9,11.2,10.9,"outside the tapping period (walking, handling)"
+254.4827,A,27.4,31.1,31.4,4.3,-0.5,-0.1,8.8,9.3,8.4,"outside the tapping period (walking, handling)"
+254.5260,C,29.6,31.6,29.2,5.4,-0.5,-0.2,8.8,9.0,10.0,"outside the tapping period (walking, handling)"
+254.7147,ABC,28.1,32.0,31.4,1.2,-0.2,-5.1,10.1,11.6,6.4,"outside the tapping period (walking, handling)"
+254.9109,ABC,20.7,24.5,21.9,2.8,1.8,-2.6,11.1,9.4,10.0,"outside the tapping period (walking, handling)"
+255.0647,ABC,28.8,32.8,34.5,4.1,-0.2,-0.0,9.1,10.0,9.6,"outside the tapping period (walking, handling)"
+255.2560,BC,25.6,27.6,25.2,4.0,-2.2,-2.5,9.6,9.2,9.7,"outside the tapping period (walking, handling)"
+255.4120,AC,30.8,35.3,34.8,4.5,0.4,-0.0,10.8,8.3,8.6,"outside the tapping period (walking, handling)"
+255.6489,ABC,22.3,23.3,22.9,0.0,-1.1,-5.7,9.6,8.2,9.3,"outside the tapping period (walking, handling)"
+255.9009,AB,21.0,23.3,19.0,3.8,0.8,-4.8,7.6,9.2,6.8,"outside the tapping period (walking, handling)"
+255.9740,C,21.7,21.6,21.9,2.0,1.7,-2.0,8.9,7.7,10.2,"outside the tapping period (walking, handling)"
+256.1007,ABC,11.2,13.1,13.1,3.5,-1.8,-1.7,8.6,7.5,8.7,"outside the tapping period (walking, handling)"
+256.2669,ABC,16.1,17.6,16.7,4.3,-1.8,-1.0,8.2,8.4,10.1,"outside the tapping period (walking, handling)"
+258.2848,AB,14.9,15.2,12.7,-8.9,-9.6,-11.9,6.5,7.3,9.2,"outside the tapping period (walking, handling)"
+258.3660,C,13.5,13.6,14.9,-0.1,-0.9,-3.8,10.5,10.2,7.9,"outside the tapping period (walking, handling)"
+258.5267,ABC,13.1,16.0,13.9,-5.9,-9.6,-10.8,11.1,9.6,7.9,"outside the tapping period (walking, handling)"
+258.6920,BC,5.7,10.8,7.4,-5.2,-6.2,-11.3,9.4,9.5,10.8,"outside the tapping period (walking, handling)"
+259.1568,ABC,12.5,14.0,15.4,-10.2,-13.1,-14.4,9.0,9.8,19.0,"outside the tapping period (walking, handling)"
+259.4528,ABC,16.5,18.5,18.3,-7.9,-7.7,-12.2,11.1,7.4,3.6,"outside the tapping period (walking, handling)"
+260.5146,AB,39.7,38.9,,10.7,10.1,,16.7,20.9,,"outside the tapping period (walking, handling)"
+260.8166,AB,37.3,38.4,,5.4,-0.1,,10.0,0.6,,"outside the tapping period (walking, handling)"
+261.0206,AB,27.4,28.7,,4.7,1.9,,7.7,2.7,,"outside the tapping period (walking, handling)"
+261.4448,B,,32.7,,,-1.9,,,14.0,,"outside the tapping period (walking, handling)"
+261.6528,B,,35.2,,,-2.0,,,25.9,,"outside the tapping period (walking, handling)"
+261.9308,B,,17.9,,,-5.0,,,-2.5,,"outside the tapping period (walking, handling)"
+262.1188,B,,53.2,,,8.4,,,21.1,,"outside the tapping period (walking, handling)"
+262.2788,B,,18.8,,,-10.6,,,3.1,,"outside the tapping period (walking, handling)"
+262.4747,B,,21.4,,,1.0,,,26.1,,"outside the tapping period (walking, handling)"
+262.8447,B,,48.8,,,-8.8,,,-3.3,,"outside the tapping period (walking, handling)"
+263.2147,B,,18.6,,,-7.5,,,-3.3,,"outside the tapping period (walking, handling)"
+263.6967,B,,24.8,,,-3.5,,,1.5,,"outside the tapping period (walking, handling)"
+263.8667,B,,16.1,,,,,,,,"outside the tapping period (walking, handling)"

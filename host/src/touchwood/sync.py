@@ -60,6 +60,24 @@ WARN_REJECTED_FRACTION = 0.02  # ... and a fit that rejects more than this share
 SYNC_FIELDS = ("sync_seq", "sync_end_ticks", "sync_frame", "sync_sof_ticks")
 
 
+def lower_envelope_fit(sample_index: np.ndarray, host_time: np.ndarray) -> tuple[float, float, np.ndarray]:
+    """Fit host arrival time to sample index with a lower-envelope line.
+
+    The transfer delay is non-negative. The lower envelope therefore estimates the audio clock
+    without treating callback delay as clock drift. The residual spread is about 0.1 ms for the
+    recorded take. Return slope in seconds per sample, intercept in seconds, and residuals.
+    """
+    sample_index = np.asarray(sample_index, dtype=np.float64)
+    host_time = np.asarray(host_time, dtype=np.float64)
+    keep = np.ones(len(sample_index), dtype=bool)
+    for _ in range(10):
+        slope, intercept = np.polyfit(sample_index[keep], host_time[keep], 1)
+        residual = host_time - (slope * sample_index + intercept)
+        keep = residual <= np.percentile(residual, 5.0)
+    slope, intercept = np.polyfit(sample_index[keep], host_time[keep], 1)
+    return float(slope), float(intercept), host_time - (slope * sample_index + intercept)
+
+
 @dataclass
 class BoardClock:
     """The clock maps of one board in one take.

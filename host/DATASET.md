@@ -216,6 +216,18 @@ raw, zones = merge_points(raw, labels, points=(16, 8), zones=(4, 2))
 inputs = prepare(raw, boards=("A", "C"), use_imu=False)
 ```
 
+`load_recordings` also reads a continuous take when `<label>_labels.csv` is next to its NPZ files.
+The CSV supplies the point label and the refined onset sample for each board. The loader cuts the
+audio window from that onset and returns point labels in the `labels` list. It cuts a 100-sample IMU
+window from the IMU sample nearest the audio onset when all IMU timestamp fields are present.
+`prepare(..., use_imu=True)` uses these windows. A board or take without IMU data has no `imu_<board>`
+field and remains loadable.
+
+The loader uses sync frames for `t_<board>` when they are valid. Without sync frames, it uses the
+lower-envelope fit of `audio_host_time` against sample index. `time_source` gives the source for
+each tap, either `sync_frames`, `host_arrival_time`, or `unavailable` when no clock data exists. Host-time alignment has about 0.1 ms precision
+in the recorded take. IMU and audio timestamp fits align a window to about one IMU sample.
+
 **Board subsets.** `load_recordings(boards=...)` loads the given boards and keeps a tap only if all of them heard it. Configurations worth comparing:
 
 | Boards | Configurations |
@@ -227,7 +239,7 @@ inputs = prepare(raw, boards=("A", "C"), use_imu=False)
 
 **Current limitations of the loader.**
 
-- It loads the audio only. The IMU stays in the files, so use `use_imu=False` until the loader cuts IMU windows.
+- A continuous take needs its labels CSV beside the NPZ files. Other takes use automatic onset detection.
 - It ignores the tap condition. Finger and knuckle taps of one point are in the same class. The condition of each take is in `takes.csv`.
 - Without `boards=`, it requires every board name found under `data/raw`. Move old sessions with other board names (for example the two-board `A`/`B` tests) out of `data/raw`.
 - `notebooks/02_training.ipynb` does not call `merge_points` yet: with point data, it trains one class per point. Add the zone grid and the board subset there before training.
