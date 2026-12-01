@@ -56,27 +56,37 @@ def parse_name(path: Path) -> tuple[str, str, str]:
     return parts[0], "_".join(parts[1:-1]), parts[-1]
 
 
-def load_recordings(root: Path, tol_s: float = 0.03) -> tuple[dict, list[str]]:
+def load_recordings(root: Path, tol_s: float = 0.03, boards: tuple[str, ...] | None = None) -> tuple[dict, list[str]]:
     """Build a raw dataset from `scripts/record.py` outputs (see host/DATASET.md).
 
     Files: <root>/<session>/<board>_<label>_<stamp>.npz. Files of the same take (same session,
-    label and stamp) recorded by several boards at once are paired tap by tap from their
-    onset times (the offset between the two recordings is estimated automatically). Labels
-    starting with `noise` are skipped. Returns (raw, sorted zone labels).
+    label and stamp) recorded by several boards at once are matched tap by tap from their
+    onset times (the offsets between the recordings are estimated automatically). A tap is
+    kept only if every board heard it. Labels starting with `noise` are skipped.
+
+    `boards` selects the boards to load; a take without one of them is skipped, and its other
+    boards are ignored. By default, every board name found under `root` is required.
+    Only the audio is loaded: the IMU stays in the files. Returns (raw, sorted labels of the
+    kept takes).
     """
     takes = defaultdict(dict)
     for path in sorted(Path(root).glob("*/*.npz")):
         board, label, stamp = parse_name(path)
         if not label.startswith("noise"):
             takes[(path.parent.name, label, stamp)][board] = path
-    boards = sorted({b for per_board in takes.values() for b in per_board})
-    labels = sorted({label for _, label, _ in takes})
+    if boards is None:
+        boards = tuple(sorted({b for per_board in takes.values() for b in per_board}))
+    kept = {}
+    for key, per_board in sorted(takes.items()):
+        if set(boards) <= set(per_board):
+            kept[key] = per_board
+        else:
+            session, label, stamp = key
+            print(f"skip {session}/{label}_{stamp}: boards {sorted(per_board)}, needs {list(boards)}")
+    labels = sorted({label for _, label, _ in kept})
     out = defaultdict(list)
-    for (session, label, stamp), per_board in sorted(takes.items()):
-        if set(per_board) != set(boards):
-            print(f"skip {session}/{label}_{stamp}: boards {sorted(per_board)} instead of {boards}")
-            continue
-        audio = {b: np.load(p)["audio"] for b, p in per_board.items()}
+    for (session, label, stamp), per_board in kept.items():
+        audio = {b: np.load(per_board[b])["audio"] for b in boards}
         onsets = {b: detect_onsets(x, FS) for b, x in audio.items()}
         onsets = match_onsets({b: onsets[b] for b in boards}, FS, tol_s)
         # Keep a tap only if its window fits in *every* board's recording, so that the
@@ -98,7 +108,7 @@ def load_recordings(root: Path, tol_s: float = 0.03) -> tuple[dict, list[str]]:
 def point_zone(label: str, points: tuple[int, int], zones: tuple[int, int]) -> int:
     """Zone index of a tap point label `p<column>_<row>` in a coarser grid.
 
-    `points` is the (columns, rows) grid of the recording (12x6 in host/DATASET.md), `zones` the
+    `points` is the (columns, rows) grid of the recording (16x8 in host/DATASET.md), `zones` the
     (columns, rows) grid of the model. Each dimension of `points` must be a multiple of the same
     dimension of `zones`. Zones are numbered row by row from the far left, like the points.
     """
@@ -109,7 +119,9 @@ def point_zone(label: str, points: tuple[int, int], zones: tuple[int, int]) -> i
     return (row // (pr // zr)) * zc + column // (pc // zc)
 
 
-def merge_points(raw: dict, labels: list[str], points: tuple[int, int], zones: tuple[int, int]) -> tuple[dict, list[str]]:
+def merge_points(
+    raw: dict, labels: list[str], points: tuple[int, int], zones: tuple[int, int]
+) -> tuple[dict, list[str]]:
     """Relabel a dataset of tap points (`load_recordings`) into the zones of a coarser grid."""
     zone_of = np.array([point_zone(label, points, zones) for label in labels])
     out = dict(raw)

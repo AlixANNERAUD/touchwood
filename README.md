@@ -10,7 +10,7 @@ Course project for *IA embarquée* (Embedded AI), 2026-2027. Team of 2, about on
 
 ## 1. Idea
 
-No triangulation is needed. Every location on a surface has its own vibro-acoustic **fingerprint**. A small convolutional neural network (CNN) learns to recognise it. A **second board** at the other end of the table adds spatial cues, such as the energy ratio between the boards (see [§3.1](#31-two-board-setup)). We frame the problem as **classification over zones**. The dataset labels each tap with its position on a 10 cm grid, so the zone size is chosen after the recording: 4 × 2 zones of 30 cm for the main model, 6 × 3 and 12 × 6 to measure the resolution ([`host/DATASET.md`](host/DATASET.md) §4). Regression of (x, y) is a stretch goal.
+No triangulation is needed. Every location on a surface has its own vibro-acoustic **fingerprint**. A small convolutional neural network (CNN) learns to recognise it. A **second board** at the other end of the table adds spatial cues, such as the energy ratio between the boards (see [§3.1](#31-two-board-setup)). We frame the problem as **classification over zones**. The dataset labels each tap with its position on a 10 cm grid over the whole table, so we choose the zone size after the recording: 4 × 2 zones of 40 cm for the main model, 8 × 4 and 16 × 8 to measure the resolution ([`host/DATASET.md`](host/DATASET.md) §4). Regression of (x, y) is a stretch goal.
 
 The core of the project is to **fit the model onto the microcontroller**. We apply as many techniques from the course as possible and measure the effect of each one.
 
@@ -82,9 +82,9 @@ flowchart LR
     A <-. "optional GPIO sync wire<br/>(µs alignment, for TDOA)" .-> B
 ```
 
-Put the boards at **opposite ends of the long axis** (or diagonally). The further apart they are, the stronger the cues. Keep each board away from the two centre lines of the table: on a centre line, a board receives the same signal from two mirror-image taps.
+Put the boards far apart: the further apart they are, the stronger the cues. Keep each board away from the two centre lines of the table: on a centre line, a board receives the same signal from two mirror-image taps. The dataset compares pairs along one edge, across the table and on a diagonal, before we fix the layout of the deployed system. In this section, A is the main board and B the secondary board of the deployed system. In the dataset, A to D are names of positions (`host/DATASET.md` §2).
 
-For the dataset, **four boards record every tap at the same time**: one under the middle of the table, one at each end and one on the far edge ([`host/DATASET.md`](host/DATASET.md) §2). Configurations with 1, 2, 3 or 4 boards are then compared on the same taps, without a new recording.
+For the dataset, **four boards record every tap at the same time**: two near the far edge and two near the operator edge, staggered, all 20 cm or more from the centre lines. `host/scripts/board_layout.py` chose these positions with a geometric score ([`host/DATASET.md`](host/DATASET.md) §2). Configurations with 1, 2, 3 or 4 boards are then compared on the same taps, without a new recording.
 
 **What the second board adds, from easiest to hardest:**
 
@@ -152,7 +152,7 @@ flowchart LR
 
 ### 3.3 Datasets
 
-**No public dataset matches**, and none can: the fingerprint depends on the table, the board and where it sits. We collect our own data: 72 points × 15 taps per session (10 with a finger, 5 with a knuckle), about 50 min per session. Related public material:
+**No public dataset matches**, and none can: the fingerprint depends on the table, the board and where it sits. We collect our own data: 128 points × 15 taps per session (10 with a finger, 5 with a knuckle), about 75 min per session. Related public material:
 
 - Low-energy impacts on a thin plastic plate, 4 corner PZT sensors (Univ. of Patras): [paper](https://deepai.org/publication/dataset-impact-events-for-structural-health-monitoring-of-a-plastic-thin-plate), [Zenodo](https://zenodo.org/record/7199346). Useful to prototype the pipeline or pre-train the teacher before our own data exists.
 - Surface-vibration gestures on a desk, 9,000 events including taps and knocks: [arXiv 2605.10110](https://arxiv.org/pdf/2605.10110). Check whether the data is released.
@@ -195,7 +195,7 @@ Checklist:
 - [ ] Classical baseline: Location Template Matching (cross-correlation + k-nearest neighbours, k-NN) versus CNN, comparing both accuracy and cost
 - [ ] Cross-platform benchmark of the same model: Arduino versus Raspberry Pi versus Jetson
 - [ ] Distributed inference over BLE: early versus split (embedding) versus late fusion (§3.1)
-- [ ] Ablations by sensor (board A only / board B only / A+B) and by modality (microphone / IMU)
+- [ ] Ablations by sensor (1, 2, 3 or 4 of the boards A, B, C, D) and by modality (microphone / IMU)
 
 ---
 
@@ -208,7 +208,7 @@ Checklist:
   - ✅ Written, *not yet tested on hardware*: `firmware/acquisition` (continuous microphone) + `host/scripts/record.py`. IMU streaming is still TODO.
   - Alignment on the PC is fine for energy ratios and fingerprints, but **not** for TDOA, because of USB jitter.
   - If we want to test TDOA, add the GPIO synchronisation wire and its firmware support before the first session: it cannot be added to recordings afterwards.
-- [ ] Record Phase 0 of [`host/DATASET.md`](host/DATASET.md): the 72 points × 5 taps, finger only, with the four boards.
+- [ ] Record Phase 0 of [`host/DATASET.md`](host/DATASET.md): the 128 points × 5 taps, finger only, with the four boards.
 - [ ] Plot spectrograms and gyroscope traces per zone. Can we see a difference by eye? (`host/notebooks/01_feasibility.ipynb`)
 - [ ] Quick k-NN / random forest on:
   - one board, two boards and more (energy ratios plus the feature sets of each board);
@@ -220,14 +220,14 @@ Checklist:
 ### Week 2: data and first models
 
 - [ ] Onset detection and windowing (on the PC first, then ported to the firmware).
-- [ ] Dataset v1 ([`host/DATASET.md`](host/DATASET.md), Phase 1): 12 × 6 points, four boards, finger and knuckle, ≥ 4 sessions varying one factor at a time (person who taps, day, objects on the table, boards re-glued). **Stream the IMU first.**
+- [ ] Dataset v1 ([`host/DATASET.md`](host/DATASET.md), Phase 1): 16 × 8 points, four boards, finger and knuckle, ≥ 4 sessions varying one factor at a time (person who taps, day, objects on the table, boards re-glued). **Stream the IMU first.**
 - [ ] Teacher model (large, PC/Jetson) and baseline student.
 - [ ] Deployment pipeline and on-device measurement harness (latency, arena size, energy).
 
 ### Week 3: compression
 
 - [ ] Distillation, then pruning, SVD, clustering and QAT, filling the ablation table.
-- [ ] Per-modality ablation (microphone / IMU / both) and per-board ablation (A / B / A+B).
+- [ ] Per-modality ablation (microphone / IMU / both) and per-board ablation (subsets of A, B, C, D).
 - [ ] Fusion strategies over BLE (raw / embedding / logits): accuracy versus bytes versus energy versus latency.
 - [ ] *(stretch)* Multi-surface dataset and embedding plus on-device calibration.
 

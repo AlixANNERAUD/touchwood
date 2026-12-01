@@ -11,11 +11,12 @@ uv run ruff check .
 | Path | What |
 |---|---|
 | `src/touchwood/protocol.py` | Decoder for the `acquisition` firmware frames (resynchronises on garbage) |
-| `src/touchwood/taps.py` | Energy-based tap onset detection, windowing, and pairing of the same taps seen by two boards |
-| `src/touchwood/dataset.py` | Recordings → tap dataset, synthetic stand-in, and `prepare()`, the input normalisation the firmware must reproduce |
+| `src/touchwood/taps.py` | Energy-based tap onset detection, windowing, and matching of the same taps seen by one to four boards |
+| `src/touchwood/dataset.py` | Recordings → tap dataset (with a board subset), points → zones (`merge_points`), synthetic stand-in, and `prepare()`, the input normalisation the firmware must reproduce |
 | `src/touchwood/model.py` | Shared encoders + fusion head (small int8 operator set), branch dropout, export helpers |
 | `src/touchwood/export.py` | int8 TFLite conversion, operator set check against nanoglia, and a runner on the PC for int8 models |
-| `scripts/record.py` | Guided recording from one or two boards at once: random zone order, tap counting, quality checks, session log (`takes.csv`) |
+| `scripts/record.py` | Guided recording from one to four boards at once: random order of points (`--points`) or zones (`--zones`), tap counting, quality checks, session log (`takes.csv`) |
+| `scripts/board_layout.py` | Geometric score and search of the board positions under the table |
 | `scripts/export_tflite.py` | Keras → int8 `.tflite` checked against nanoglia's operators, written to `firmware/inference/models/` |
 | `scripts/tp5_gesture.py` | TP 5 (practical work session 5 of the course): retrains the TP 2 gesture model from `data/tp2/` (or takes the TP 2 files) + test windows for `firmware/gesture`, with the reference probabilities |
 | `scripts/tflite_ops.py` | List the operators and shapes of `.tflite` files |
@@ -27,8 +28,8 @@ uv run ruff check .
 Follow **[DATASET.md](DATASET.md)**: setup, tapping protocol, session plan, quality checks. In short:
 
 ```sh
-uv run python scripts/record.py --session 20261110_desk1_s1 --ports A=/dev/ttyACM0,B=/dev/ttyACM1 \
-    --zones 9 --taps 25 --condition finger --operator alix
+uv run python scripts/record.py --session 20261210_table1_s1 --operator alix \
+    --ports A=/dev/serial/by-id/...,B=...,C=...,D=... --points 16x8 --taps 10 --condition finger
 ```
 
 ## TensorFlow notes

@@ -3,12 +3,12 @@
 Full procedure: host/DATASET.md. Typical session with four boards and a grid of tap points:
 
     uv run python scripts/record.py --session 20261210_table1_s1 \\
-        --ports C=/dev/serial/by-id/...,L=...,R=...,F=... --points 12x6 --taps 10 --condition finger
+        --ports A=/dev/serial/by-id/...,B=...,C=...,D=... --points 16x8 --taps 10 --condition finger
 
 For each point (or each zone with --zones), in a random order, it asks you to tap, records all
 boards at once, counts the taps, and checks the take (dropped blocks, clipping, agreement between
 boards). You can keep or redo the take. Point labels are p<column>_<row>, from p00_00 (far left)
-to p11_05 (near right) for --points 12x6. Single take, no prompt:
+to p15_07 (near right) for --points 16x8. Single take, no prompt:
 
     uv run python scripts/record.py --session 20261110_desk1_s1 --label noise_speech --seconds 60
 
@@ -162,10 +162,8 @@ def check_take(takes: dict[str, Take], readers: dict, target: int | None) -> tup
             warnings.append(f"board {b}: {len(onsets[b])} taps detected, {target} expected (double taps? too soft?)")
     if len(onsets) >= 2:
         stats["paired"] = len(next(iter(match_onsets(onsets, FS).values())))
-        if stats["paired"] < 0.9 * min(len(o) for o in onsets.values()):
-            warnings.append(
-                f"only {stats['paired']} taps heard by all boards (one board not hearing the taps?)"
-            )
+        if stats["paired"] < 0.9 * max(len(o) for o in onsets.values()):
+            warnings.append(f"only {stats['paired']} taps heard by all boards (one board not hearing the taps?)")
     return stats, warnings
 
 
@@ -256,6 +254,14 @@ def main() -> None:
     if sum(bool(x) for x in (args.zones, args.points, args.label)) != 1:
         ap.error("give one of --zones or --points (guided) or --label (single take)")
     guided = bool(args.zones or args.points)
+    grid = None
+    if args.points:
+        try:
+            grid = tuple(int(n) for n in args.points.lower().split("x"))
+        except ValueError:
+            grid = ()
+        if len(grid) != 2 or not all(1 <= n <= 100 for n in grid):
+            ap.error("--points needs COLUMNSxROWS, each from 1 to 100, for example 12x6")
 
     session_dir = DATA / args.session
     session_dir.mkdir(parents=True, exist_ok=True)
@@ -277,8 +283,8 @@ def main() -> None:
     for b, r in readers.items():
         print(f"board {b} on {r.port}: {r.info or 'no info frame yet (reopen the port if this persists)'}")
 
-    if args.points:
-        columns, rows = (int(n) for n in args.points.lower().split("x"))
+    if grid:
+        columns, rows = grid
         labels = random.sample([f"p{c:02d}_{r:02d}" for r in range(rows) for c in range(columns)], columns * rows)
     elif args.zones:
         labels = random.sample([f"z{i}" for i in range(args.zones)], args.zones)
