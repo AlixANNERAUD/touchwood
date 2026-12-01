@@ -80,6 +80,10 @@ pub fn usb_serial(usbd: Peri<'static, USBD>, product: &'static str) -> (UsbDevic
     let mut config = embassy_usb::Config::new(0x1209, 0x0001);
     config.manufacturer = Some("touchwood");
     config.product = Some(product);
+    // A serial number unique to the chip gives each board its own /dev/serial/by-id/ name, so
+    // several boards on one computer keep their names whatever the order they are plugged in.
+    static SERIAL_NUMBER: StaticCell<[u8; 16]> = StaticCell::new();
+    config.serial_number = core::str::from_utf8(SERIAL_NUMBER.init(hex_u64(device_id()))).ok();
     config.max_power = 100;
     config.max_packet_size_0 = 64;
 
@@ -99,6 +103,23 @@ pub fn usb_serial(usbd: Peri<'static, USBD>, product: &'static str) -> (UsbDevic
     );
     let class = CdcAcmClass::new(&mut builder, STATE.init(State::new()), 64);
     (builder.build(), class)
+}
+
+/// The 64-bit identifier of the chip (`FICR.DEVICEID`), set at the factory and unique per nRF52840.
+pub fn device_id() -> u64 {
+    let low = u64::from(pac::FICR.deviceid(0).read());
+    let high = u64::from(pac::FICR.deviceid(1).read());
+    (high << 32) | low
+}
+
+/// `value` as 16 lowercase hexadecimal digits.
+fn hex_u64(value: u64) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    for (i, digit) in out.iter_mut().enumerate() {
+        let nibble = ((value >> (60 - 4 * i)) & 0xF) as u8;
+        *digit = if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
+    }
+    out
 }
 
 /// Write a buffer of any length as a sequence of 64-byte USB packets.

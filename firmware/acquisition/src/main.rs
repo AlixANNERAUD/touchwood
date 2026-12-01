@@ -225,7 +225,11 @@ async fn send_info(tx: &mut Tx, imu: Imu, imu_ok: bool, fifo_test: Option<[usize
     let mut text = Buf::<192>::new();
     let _ = core::fmt::write(
         &mut text,
-        format_args!("touchwood acquisition v1; fs={SAMPLE_RATE}; block={BLOCK}; imu={}", imu.name()),
+        format_args!(
+            "touchwood acquisition v1; id={:016x}; fs={SAMPLE_RATE}; block={BLOCK}; imu={}",
+            board::device_id(),
+            imu.name()
+        ),
     );
     if imu_ok {
         let [a, b, c] = fifo_test.unwrap_or_default();
