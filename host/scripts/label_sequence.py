@@ -113,6 +113,8 @@ from scipy.ndimage import minimum_filter1d
 from scipy.optimize import least_squares
 from scipy.signal import butter, sosfilt, sosfiltfilt
 
+from touchwood.sync import lower_envelope_fit
+
 FS = 16_000
 BLOCK = 256
 HOP = 32  # samples per energy frame (2 ms)
@@ -141,17 +143,6 @@ SKIP_PENALTY = 25.0  # cost of a grid position without a square (squared standar
 EXTRA_PENALTY = 25.0  # cost of a square without a grid position
 
 
-def lower_envelope_fit(x: np.ndarray, y: np.ndarray, iterations: int = 10, percentile: float = 5.0):
-    """Line fitted to the lower envelope of y(x). Returns (slope, intercept) and the residuals."""
-    keep = np.ones(len(x), bool)
-    for _ in range(iterations):
-        p = np.polyfit(x[keep], y[keep], 1)
-        r = y - np.polyval(p, x)
-        keep = r <= np.percentile(r, percentile)
-    p = np.polyfit(x[keep], y[keep], 1)
-    return p, y - np.polyval(p, x)
-
-
 def energy_db(x: np.ndarray, hop: int = HOP) -> np.ndarray:
     n = len(x) // hop
     return 10 * np.log10((x[: n * hop].reshape(n, hop) ** 2).mean(axis=1) + 1e-9)
@@ -166,14 +157,21 @@ class Board:
         self.position = np.asarray(position, float)
         self.audio = z["audio"].astype(np.float64)
         self.audio -= np.median(self.audio)
-        block_end = (z["seq"].astype(np.int64) - int(z["seq"][0]) + 1) * BLOCK
-        self.host_fit, residual = lower_envelope_fit(block_end.astype(float), z["audio_host_time"])
+        sequence = z["seq"].astype(np.int64)
+        if np.any(np.diff(sequence) != 1):
+            raise ValueError(f"board {name}: sequence gaps are not supported by label_sequence.py")
+        block_end = (sequence - int(sequence[0]) + 1) * BLOCK
+        host_slope, host_intercept, residual = lower_envelope_fit(block_end.astype(float), z["audio_host_time"])
+        self.host_fit = np.array([host_slope, host_intercept])
         self.host_floor_ms = float(np.percentile(residual, 50) * 1e3)
         # Board clock for the IMU: audio and IMU frames carry the board time in microseconds.
         audio_us = np.unwrap(z["audio_timestamp"].astype(np.float64), period=2.0**32)
         self.board_fit = np.polyfit(block_end.astype(float), audio_us, 1)
         frame_us = np.unwrap(z["imu_frame_timestamp"].astype(np.float64), period=2.0**32)
-        frame_end = z["imu_frame_seq"].astype(np.int64) - int(z["imu_frame_seq"][0]) + z["imu_frame_len"]
+        frame_sequence = z["imu_frame_seq"].astype(np.int64)
+        if np.any(np.diff(frame_sequence) != z["imu_frame_len"][:-1]):
+            raise ValueError(f"board {name}: IMU frame gaps are not supported by label_sequence.py")
+        frame_end = frame_sequence - int(frame_sequence[0]) + z["imu_frame_len"]
         self.imu_fit = np.polyfit(frame_end.astype(float), frame_us, 1)  # IMU sample index -> board us
         accel = z["imu"][:, :3].astype(np.float64)
         self.accel = accel - np.median(accel, axis=0)

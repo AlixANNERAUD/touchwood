@@ -69,6 +69,8 @@ def lower_envelope_fit(sample_index: np.ndarray, host_time: np.ndarray) -> tuple
     """
     sample_index = np.asarray(sample_index, dtype=np.float64)
     host_time = np.asarray(host_time, dtype=np.float64)
+    if len(sample_index) < 20 or len(np.unique(sample_index)) < 2:
+        raise ValueError("lower-envelope host-time fit needs at least 20 audio blocks")
     keep = np.ones(len(sample_index), dtype=bool)
     for _ in range(10):
         slope, intercept = np.polyfit(sample_index[keep], host_time[keep], 1)

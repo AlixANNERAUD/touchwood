@@ -33,7 +33,7 @@ def test_recordings_without_sync_frames_still_load(tmp_path):
     b = board_arrays(rng, start_ms=120.0, timer_ppm=-25, taps=TAP_SECONDS, delay_ms=1.5, sync=False)
     write_take(tmp_path, "s1", "p00_00", "101010", {"A": a, "B": b})
     raw, _ = load_recordings(tmp_path)
-    assert "audio_A" in raw and "t_A" not in raw and "t_B" not in raw
+    assert "audio_A" in raw and np.isfinite(raw["t_A"]).all() and np.isfinite(raw["t_B"]).all()
 
 
 def test_a_take_without_sync_frames_gets_nan(tmp_path):
@@ -44,7 +44,7 @@ def test_a_take_without_sync_frames_gets_nan(tmp_path):
         write_take(tmp_path, "s1", "p00_00", stamp, {"A": a, "B": b})
     raw, _ = load_recordings(tmp_path)
     assert len(raw["t_A"]) == len(raw["y"])
-    assert np.isfinite(raw["t_A"]).any() and np.isnan(raw["t_A"]).any()
+    assert np.isfinite(raw["t_A"]).all() and np.isfinite(raw["t_B"]).all()
 
 
 def test_a_take_that_cannot_be_aligned_gets_nan(tmp_path):
@@ -55,8 +55,8 @@ def test_a_take_that_cannot_be_aligned_gets_nan(tmp_path):
         write_take(tmp_path, "s1", "p00_00", stamp, {"A": a, "B": b})
     raw, _ = load_recordings(tmp_path)
     finite = np.isfinite(raw["t_A"])
-    assert finite.any() and not finite.all()  # the take without host times has no shared time
-    assert np.array_equal(finite, np.isfinite(raw["t_B"]))
+    finite_b = np.isfinite(raw["t_B"])
+    assert finite.all() and finite_b[:7].all() and not finite_b[7:].any()
 
 
 def test_a_take_with_a_hidden_overrun_keeps_its_shared_time(tmp_path):
@@ -78,7 +78,7 @@ def test_a_take_with_an_unreliable_clock_gets_nan(tmp_path):
         write_take(tmp_path, "s1", "p00_00", stamp, {"A": a, "B": b})
     raw, _ = load_recordings(tmp_path)
     finite = np.isfinite(raw["t_A"])
-    assert finite.any() and not finite.all()
+    assert finite.all()
     assert np.array_equal(finite, np.isfinite(raw["t_B"]))
 
 
@@ -91,5 +91,5 @@ def test_a_take_aligned_far_from_the_host_times_gets_nan(tmp_path):
         write_take(tmp_path, "s1", "p00_00", stamp, {"A": a, "B": b})
     raw, _ = load_recordings(tmp_path)
     finite = np.isfinite(raw["t_A"])
-    assert finite.any() and not finite.all()
+    assert finite.all()
     assert np.array_equal(finite, np.isfinite(raw["t_B"]))

@@ -219,14 +219,19 @@ inputs = prepare(raw, boards=("A", "C"), use_imu=False)
 `load_recordings` also reads a continuous take when `<label>_labels.csv` is next to its NPZ files.
 The CSV supplies the point label and the refined onset sample for each board. The loader cuts the
 audio window from that onset and returns point labels in the `labels` list. It cuts a 100-sample IMU
-window from the IMU sample nearest the audio onset when all IMU timestamp fields are present.
-`prepare(..., use_imu=True)` uses these windows. A board or take without IMU data has no `imu_<board>`
-field and remains loadable.
+window with a four-sample pre-roll from the IMU sample nearest the audio onset when all IMU
+timestamp fields are present. A tap without a complete IMU window gets a NaN window. A board or
+take without IMU data has no `imu_<board>` field and remains loadable. `prepare(..., use_imu=True)`
+uses these windows. Set `min_confidence="medium"` or `min_confidence="high"` to drop lower-confidence
+labelled taps. The default keeps all taps.
 
 The loader uses sync frames for `t_<board>` when they are valid. Without sync frames, it uses the
 lower-envelope fit of `audio_host_time` against sample index. `time_source` gives the source for
-each tap, either `sync_frames`, `host_arrival_time`, or `unavailable` when no clock data exists. Host-time alignment has about 0.1 ms precision
-in the recorded take. IMU and audio timestamp fits align a window to about one IMU sample.
+each tap, either `sync_frames`, `host_arrival_time`, `mixed`, or `unavailable` when no clock data
+exists.
+Sync data has priority. The host fit has about 0.1 ms local precision, but its residual wanders by
+up to 0.7 ms in this take and reaches about 1.4 ms on the IMU, or about two IMU samples. A take
+with a gap in its audio sequence or IMU frame sequence is rejected with a message.
 
 **Board subsets.** `load_recordings(boards=...)` loads the given boards and keeps a tap only if all of them heard it. Configurations worth comparing:
 

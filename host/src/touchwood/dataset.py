@@ -23,6 +23,8 @@ from .taps import cut_windows, detect_onsets, match_onsets
 
 FS = 16_000
 PRE = 80  # samples kept before the onset (5 ms)
+IMU_PRE = 4  # IMU samples kept before the audio onset
+CONFIDENCE_LEVELS = {"low": 0, "medium": 1, "high": 2, "ungraded": -1}
 LOGE_SCALE = 4.5  # log10(32768) ≈ 4.5, maps the log peak of an int16 window to ~[0, 1]
 
 
@@ -60,19 +62,28 @@ def parse_name(path: Path) -> tuple[str, str, str]:
     return parts[0], "_".join(parts[1:-1]), parts[-1]
 
 
-def load_recordings(root: Path, tol_s: float = 0.03, boards: tuple[str, ...] | None = None) -> tuple[dict, list[str]]:
+def load_recordings(
+    root: Path,
+    tol_s: float = 0.03,
+    boards: tuple[str, ...] | None = None,
+    min_confidence: str | None = None,
+) -> tuple[dict, list[str]]:
     """Build a raw dataset from recording files.
 
     A ``<label>_labels.csv`` file next to a take defines each tap and its per-board onset. This
-    supports continuous takes. Other takes use onset detection and matching. IMU windows start at
-    the IMU sample nearest the audio onset and contain ``IMU_LEN`` samples. The timestamp fits
-    align audio and IMU to about one IMU sample. Boards without IMU fields have no IMU output.
+    supports continuous takes. Other takes use onset detection and matching. IMU windows start
+    ``IMU_PRE`` samples before the audio onset and contain ``IMU_LEN`` samples. A missing window
+    is filled with NaN. The timestamp fits align audio and IMU to about two IMU samples. Boards
+    without IMU fields have no IMU output. Takes with sequence gaps are rejected.
 
     Sync frames have priority for ``t_<board>``. Without sync frames, the lower-envelope fit of
     ``audio_host_time`` against sample index supplies the time. ``time_source`` records
-    ``sync_frames``, ``host_arrival_time``, or ``unavailable`` for each tap. Missing host times
-    produce NaN.
+    ``sync_frames``, ``host_arrival_time``, ``mixed``, or ``unavailable`` for each tap. Missing
+    host times produce NaN. ``min_confidence`` can be ``low``, ``medium``, or ``high`` and filters labelled
+    taps. The default keeps every tap. Per-point takes use ``ungraded``.
     """
+    if min_confidence not in (None, "low", "medium", "high"):
+        raise ValueError("min_confidence must be low, medium, high, or None")
     takes = defaultdict(dict)
     for path in sorted(Path(root).glob("*/*.npz")):
         board, label, stamp = parse_name(path)
@@ -112,7 +123,10 @@ def load_recordings(root: Path, tol_s: float = 0.03, boards: tuple[str, ...] | N
             return None
         sequence = np.asarray(data["seq"], dtype=np.int64)
         sample_index = (sequence - sequence[0] + 1) * BLOCK
-        slope, intercept, _ = lower_envelope_fit(sample_index, data["audio_host_time"])
+        try:
+            slope, intercept, _ = lower_envelope_fit(sample_index, data["audio_host_time"])
+        except ValueError:
+            return None
         return slope, intercept
 
     def cut_imu(data: dict, onset: float) -> np.ndarray | None:
@@ -132,52 +146,92 @@ def load_recordings(root: Path, tol_s: float = 0.03, boards: tuple[str, ...] | N
             imu_maps[key] = (audio_fit, imu_fit)
         audio_fit, imu_fit = imu_maps[key]
         target_time = float(np.polyval(audio_fit, onset))
-        start = round((target_time - imu_fit[1]) / imu_fit[0])
+        start = round((target_time - imu_fit[1]) / imu_fit[0]) - IMU_PRE
         if start < 0 or start + IMU_LEN > len(data["imu"]):
             return None
         return np.asarray(data["imu"])[start : start + IMU_LEN]
 
     for (session, label, stamp), per_board in kept.items():
         files = {board: dict(np.load(per_board[board])) for board in boards}
+        gap_reason = None
+        for board in boards:
+            sequence = np.asarray(files[board].get("seq", []), dtype=np.int64)
+            if len(sequence) > 1 and np.any(np.diff(sequence) != 1):
+                gap_reason = f"board {board} has gaps in seq"
+                break
+            frame_sequence = np.asarray(files[board].get("imu_frame_seq", []), dtype=np.int64)
+            frame_length = np.asarray(files[board].get("imu_frame_len", []), dtype=np.int64)
+            if len(frame_sequence) > 1 and np.any(np.diff(frame_sequence) != frame_length[:-1]):
+                gap_reason = f"board {board} has dropped IMU samples"
+                break
+        if gap_reason:
+            print(f"skip {session}/{label}_{stamp}: {gap_reason}; sequence gaps are unsupported")
+            continue
         audio = {board: files[board]["audio"] for board in boards}
         clocks = {board: fit_take(files[board]) for board in boards}
         rows = label_rows(session, label)
         if rows is not None:
+            missing = [board for board in boards if any(f"onset_{board}" not in row for row in rows)]
+            if missing:
+                raise ValueError(f"{session}/{label}_{stamp}: labels CSV has no onset columns for boards {missing}")
             onsets = {board: np.array([float(row[f"onset_{board}"]) for row in rows]) for board in boards}
             point_labels = np.asarray([row["label"] for row in rows])
+            confidence = np.asarray([row.get("confidence", "ungraded") or "ungraded" for row in rows])
         else:
             detected = {board: detect_onsets(signal, FS) for board, signal in audio.items()}
             onsets = match_onsets(detected, FS, tol_s)
             point_labels = np.full(len(onsets[boards[0]]), label)
+            confidence = np.full(len(point_labels), "ungraded")
+        if min_confidence is not None:
+            confidence_ok = np.array(
+                [CONFIDENCE_LEVELS.get(value, -1) >= CONFIDENCE_LEVELS[min_confidence] for value in confidence]
+            )
+        else:
+            confidence_ok = np.ones(len(confidence), dtype=bool)
         ok = np.ones(len(onsets[boards[0]]), dtype=bool)
+        ok &= confidence_ok
         for board in boards:
             ok &= (onsets[board] - PRE >= 0) & (onsets[board] - PRE + AUDIO_LEN <= len(audio[board]))
-        synced = all(clock is not None for clock in clocks.values())
-        host_fallback = rows is not None and all(clock is None for clock in clocks.values())
-        if synced:
-            reasons = usable(clocks, align(clocks))
-            if reasons:
-                synced = False
-                print(f"{session}/{label}_{stamp}: no shared time: " + "; ".join(reasons))
         host_fits = {board: host_fit(files[board]) for board in boards}
+        sync_residuals = align(clocks) if all(clock is not None for clock in clocks.values()) else {}
+        reasons = usable(clocks, sync_residuals) if sync_residuals else []
+        if reasons:
+            print(f"{session}/{label}_{stamp}: no shared time: " + "; ".join(reasons))
+        use_sync = {
+            board: clocks[board] is not None
+            and clocks[board].reliable
+            and (len(clocks) == 1 or np.isfinite(sync_residuals.get(board, np.nan)))
+            and (abs(sync_residuals.get(board, 0.0)) <= 20.0 if sync_residuals else len(clocks) == 1)
+            for board in boards
+        }
         for board in boards:
             audio_onsets = np.rint(onsets[board][ok]).astype(int)
             out[f"audio_{board}"].append(cut_windows(audio[board], audio_onsets, AUDIO_LEN, PRE))
-            if synced:
+            if use_sync[board]:
                 times = clocks[board].frames(onsets[board][ok])
-            elif host_fallback and host_fits[board] is not None:
+            elif host_fits[board] is not None:
                 slope, intercept = host_fits[board]
                 times = (slope * onsets[board][ok] + intercept) * 1000.0
             else:
                 times = np.full(int(ok.sum()), np.nan)
             out[f"t_{board}"].append(times)
             windows = [cut_imu(files[board], onset) for onset in onsets[board][ok]]
-            if windows and all(window is not None for window in windows):
-                out[f"imu_{board}"].append(np.stack(windows))
+            imu_fields = ("imu", "imu_frame_seq", "imu_frame_len", "imu_frame_timestamp", "audio_timestamp")
+            if windows and all(field in files[board] for field in imu_fields):
+                out[f"imu_{board}"].append(
+                    np.stack(
+                        [window if window is not None else np.full((IMU_LEN, IMU_AXES), np.nan) for window in windows]
+                    )
+                )
         n = int(ok.sum())
         out["y"].append(np.array([labels.index(value) for value in point_labels[ok]]))
+        out["confidence"].append(confidence[ok])
         out["group"].append(np.full(n, session))
-        source = "sync_frames" if synced else "host_arrival_time" if host_fallback else "unavailable"
+        sources = {
+            "sync_frames" if use_sync[board] else "host_arrival_time" if host_fits[board] is not None else "unavailable"
+            for board in boards
+        }
+        source = sources.pop() if len(sources) == 1 else "mixed"
         time_sources.extend([source] * n)
         print(f"{session}/{label}_{stamp}: {n} taps")
     if not out:

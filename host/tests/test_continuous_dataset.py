@@ -50,3 +50,53 @@ def test_take_without_imu_is_loadable_and_prepare_skips_it(tmp_path):
     raw, _ = load_recordings(tmp_path, boards=("A", "B"))
     assert "imu_A" not in raw
     assert "imu_A" not in prepare(raw, ("A", "B"), use_imu=True)
+
+
+def test_confidence_filter_and_sync_priority(tmp_path):
+    rng = np.random.default_rng(44)
+    a = board_arrays(rng, start_ms=0, timer_ppm=0, taps=[1.0, 2.0], delay_ms=0)
+    b = board_arrays(rng, start_ms=30, timer_ppm=0, taps=[1.0, 2.0], delay_ms=1.5)
+    write_take(tmp_path, "s1", "continuous", "2", {"A": a, "B": b})
+    starts_a = [16000, 32000]
+    starts_b = [round((1000 + 1.5 - 30) * 16), round((2000 + 1.5 - 30) * 16)]
+    with (tmp_path / "s1" / "continuous_labels.csv").open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["label", "confidence", "onset_A", "onset_B"])
+        writer.writeheader()
+        writer.writerow({"label": "p00_00", "confidence": "low", "onset_A": starts_a[0], "onset_B": starts_b[0]})
+        writer.writerow({"label": "p00_01", "confidence": "high", "onset_A": starts_a[1], "onset_B": starts_b[1]})
+    raw, _ = load_recordings(tmp_path, boards=("A", "B"), min_confidence="high")
+    assert len(raw["y"]) == 1
+    assert raw["confidence"].tolist() == ["high"]
+    assert raw["time_source"].tolist() == ["sync_frames"]
+
+
+def test_sequence_gap_is_rejected_with_a_clear_error(tmp_path):
+    rng = np.random.default_rng(45)
+    a = board_arrays(rng, start_ms=0, timer_ppm=0, taps=[1.0], delay_ms=0, sync=False)
+    b = board_arrays(rng, start_ms=30, timer_ppm=0, taps=[1.0], delay_ms=0, sync=False)
+    a["seq"] = a["seq"].copy()
+    a["seq"][100:] += 1
+    write_take(tmp_path, "s1", "p00_00", "3", {"A": a, "B": b})
+    with pytest.raises(FileNotFoundError, match="no takes"):
+        load_recordings(tmp_path, boards=("A", "B"))
+
+
+def test_dropped_imu_frame_is_rejected_with_a_clear_error(tmp_path):
+    rng = np.random.default_rng(46)
+    a = _with_imu(board_arrays(rng, start_ms=0, timer_ppm=0, taps=[1.0], delay_ms=0, sync=False), 10000)
+    b = _with_imu(board_arrays(rng, start_ms=30, timer_ppm=0, taps=[1.0], delay_ms=0, sync=False), 10000)
+    a["imu_frame_seq"] = a["imu_frame_seq"].copy()
+    a["imu_frame_seq"][20:] += 1
+    write_take(tmp_path, "s1", "p00_00", "4", {"A": a, "B": b})
+    with pytest.raises(FileNotFoundError, match="no takes"):
+        load_recordings(tmp_path, boards=("A", "B"))
+
+
+def test_missing_label_onset_column_is_clear(tmp_path):
+    rng = np.random.default_rng(47)
+    a = board_arrays(rng, start_ms=0, timer_ppm=0, taps=[1.0], delay_ms=0, sync=False)
+    b = board_arrays(rng, start_ms=30, timer_ppm=0, taps=[1.0], delay_ms=0, sync=False)
+    write_take(tmp_path, "s1", "continuous", "5", {"A": a, "B": b})
+    (tmp_path / "s1" / "continuous_labels.csv").write_text("label,onset_A\np00_00,16000\n")
+    with pytest.raises(ValueError, match="no onset columns"):
+        load_recordings(tmp_path, boards=("A", "B"))
