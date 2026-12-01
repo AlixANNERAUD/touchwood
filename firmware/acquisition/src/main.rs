@@ -5,7 +5,7 @@
 //! | offset | size | field                                                       |
 //! |--------|------|-------------------------------------------------------------|
 //! | 0      | 2    | magic `A5 5A`                                               |
-//! | 2      | 1    | type: `0` = info (ASCII), `1` = audio, `2` = IMU            |
+//! | 2      | 1    | type: `0` = info (ASCII), `1` = audio, `2` = IMU, `3` = sync |
 //! | 3      | 1    | flags: bit 0 = IMU FIFO overrun before this frame           |
 //! | 4      | 4    | sequence number (`u32`), see below                          |
 //! | 8      | 2    | payload length in bytes (`u16`)                             |
@@ -19,6 +19,12 @@
 //! - IMU: `u32` timestamp, then 1 to 32 samples of 6 `i16` (accelerometer X, Y, Z, then
 //!   gyroscope X, Y, Z, raw LSB) at 952 Hz. The sequence number is the index of the first
 //!   sample of the frame.
+//! - sync: sent right after the audio frame of the same block, with the same sequence number.
+//!   The payload is 14 bytes: the block sequence number (`u32`), the ticks of the 16 MHz
+//!   hardware timer when the PDM finished the buffer of the block (`u32`), the USB frame number
+//!   of the latest start-of-frame (SOF) packet (`u16`, 11 bits used), and the ticks of the same
+//!   timer when this packet arrived (`u32`). See `sync.rs`. A block has no sync frame if its
+//!   times are not reliable.
 //!
 //! Timestamps are in microseconds of the board clock (wraps after ~71 minutes). They give the
 //! end of the frame: when the audio block was complete, or when the IMU FIFO level was read
@@ -36,6 +42,8 @@
 #![no_std]
 #![no_main]
 
+mod sync;
+
 use board::lsm9ds1::{self, FifoStatus, Sample, FIFO_DEPTH};
 use board::{Imu, Irqs, UsbDriver};
 use embassy_executor::Spawner;
@@ -49,6 +57,7 @@ use embassy_usb::class::cdc_acm::Sender;
 use embassy_usb::driver::EndpointError;
 use embassy_usb::UsbDevice;
 use panic_halt as _;
+use sync::{SyncClock, SyncPoint};
 
 /// Samples per audio block (16 ms at 16 kHz).
 const BLOCK: usize = 256;
@@ -58,6 +67,9 @@ const TIMESTAMP: usize = 4;
 const TYPE_INFO: u8 = 0;
 const TYPE_AUDIO: u8 = 1;
 const TYPE_IMU: u8 = 2;
+const TYPE_SYNC: u8 = 3;
+/// Sync payload: block sequence number, end ticks, USB frame number, SOF ticks.
+const SYNC_LEN: usize = 4 + 4 + 2 + 4;
 const FLAG_OVERRUN: u8 = 0x01;
 /// IMU FIFO read period. The FIFO fills in ~33 ms, so this leaves a margin for USB stalls.
 const IMU_PERIOD_MS: u64 = 10;
@@ -65,6 +77,7 @@ const IMU_PERIOD_MS: u64 = 10;
 struct AudioBlock {
     seq: u32,
     timestamp: u32,
+    sync: Option<SyncPoint>,
     samples: [i16; BLOCK],
 }
 
@@ -117,14 +130,19 @@ async fn main(spawner: Spawner) {
     };
     let mut pdm = Pdm::new(p.PDM, Irqs, p.P0_26, p.P0_25, config);
 
+    // The timers and the PPI channels start before the microphone, to count its first buffer.
+    let mut clock = SyncClock::new(p.TIMER3, p.TIMER4, p.PPI_CH0, p.PPI_CH1);
     let capture_audio = async {
         let mut bufs = [[0i16; BLOCK]; 2];
         let mut seq: u32 = 0;
         let _ = pdm
             .run_task_sampler(&mut bufs, |buf| {
+                // Read the hardware times first: they must not wait for the copy of the samples.
+                let sync = clock.block(seq);
                 let _ = AUDIO.try_send(AudioBlock {
                     seq,
                     timestamp: now_us(),
+                    sync,
                     samples: *buf,
                 });
                 seq = seq.wrapping_add(1);
@@ -260,6 +278,21 @@ async fn send_audio(tx: &mut Tx, block: &AudioBlock) -> Result<(), EndpointError
     for (out, s) in frame[HEADER + TIMESTAMP..].chunks_exact_mut(2).zip(block.samples.iter()) {
         out.copy_from_slice(&s.to_le_bytes());
     }
+    write_all(tx, &frame).await?;
+    if let Some(point) = block.sync {
+        send_sync(tx, block.seq, &point).await?;
+    }
+    Ok(())
+}
+
+async fn send_sync(tx: &mut Tx, seq: u32, point: &SyncPoint) -> Result<(), EndpointError> {
+    let mut frame = [0u8; HEADER + SYNC_LEN];
+    encode_header(&mut frame, TYPE_SYNC, 0, seq, SYNC_LEN);
+    let payload = &mut frame[HEADER..];
+    payload[0..4].copy_from_slice(&seq.to_le_bytes());
+    payload[4..8].copy_from_slice(&point.end_ticks.to_le_bytes());
+    payload[8..10].copy_from_slice(&point.frame.to_le_bytes());
+    payload[10..14].copy_from_slice(&point.sof_ticks.to_le_bytes());
     write_all(tx, &frame).await
 }
 
