@@ -309,9 +309,11 @@ def load_raw(source: str) -> tuple[dict, list[str]]:
     the label list (`p<column>_<row>`). The keys `imu_<board>` and `t_<board>` are optional.
     A configuration that needs a missing key is reported by `build_grid`.
 
-    Today `touchwood.dataset.load_recordings` returns the microphone windows, and the onset times
-    of the takes that have sync frames. It does not return the IMU windows yet: the sweep reports
-    the IMU configurations as missing until it does. Change only this function when the loader changes.
+    `touchwood.dataset.load_recordings` returns the microphone and IMU windows, and the onset times
+    from the sync frames or, without them, from the host arrival times (NaN, with time_source
+    `unavailable`, when the boards of a take share no usable clock). By default it drops the taps
+    without a valid IMU window, so no IMU row is NaN. A continuous take is labelled through its labels
+    file. Change only this function when the loader changes.
     """
     if source == "synthetic":
         return synthetic_raw()
@@ -328,15 +330,19 @@ def keep_tap_points(raw: dict, labels: list[str]) -> tuple[dict, list[str]]:
 
     A recording folder can also hold takes with other labels, for example a test take
     (`pilot_corners`) or noise takes. The sweep classifies tap points only, so it drops them.
+    Every array whose first axis has one entry per tap is filtered along that axis; the loader
+    returns no other array of that length.
     """
     y = np.asarray(raw["y"])
     kept_labels = [label for label in labels if TAP_POINT.fullmatch(label)]
     if not kept_labels:
         raise ValueError(
-            f"no tap-point labels (p<column>_<row>) in the data, only: {', '.join(labels)}. A continuous take needs "
-            "its labels file and a loader that reads it."
+            f"no tap-point labels (p<column>_<row>) in the data, only: {', '.join(labels)}. A continuous take "
+            "needs its labels file (<label>_labels.csv) with tap-point labels."
         )
     if len(kept_labels) == len(labels):
+        if len(y) == 0:
+            raise ValueError("no taps with a tap-point label are left after the loader filters")
         return raw, labels
     new_index = {labels.index(label): i for i, label in enumerate(kept_labels)}
     keep = np.isin(y, list(new_index))
@@ -345,6 +351,8 @@ def keep_tap_points(raw: dict, labels: list[str]) -> tuple[dict, list[str]]:
         array = np.asarray(value) if not np.isscalar(value) else value
         out[key] = array[keep] if isinstance(array, np.ndarray) and array.ndim >= 1 and len(array) == len(y) else value
     out["y"] = np.asarray([new_index[int(v)] for v in y[keep]], dtype=y.dtype)
+    if len(out["y"]) == 0:
+        raise ValueError("no taps with a tap-point label are left after the loader filters")
     return out, kept_labels
 
 

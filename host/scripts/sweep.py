@@ -150,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"loading {arguments.data}", flush=True)
     try:
         dataset = S.Dataset(*S.load_raw(arguments.data), source=arguments.data)
-    except ValueError as error:  # for example no tap-point labels in the data
+    except (ValueError, FileNotFoundError) as error:  # no tap-point labels, or no usable take
         print(error, file=sys.stderr)
         return 2
     zones = [S.parse_zones(z) for z in arguments.zones.split(",")]

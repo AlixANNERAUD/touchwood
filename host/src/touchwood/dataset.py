@@ -91,7 +91,7 @@ def load_recordings(
 
     Sync frames have priority for ``t_<board>``. Without sync frames, the lower-envelope fit of
     ``audio_host_time`` against sample index supplies the time. ``time_source`` records
-    ``sync_frames``, ``host_arrival_time``, ``mixed``, or ``unavailable`` for each tap. Missing
+    ``sync_frames``, ``host_arrival_time`` or ``unavailable`` for each tap. Missing
     host times produce NaN. ``min_confidence`` can be ``low``, ``medium``, or ``high`` and filters labelled
     taps. The default keeps every tap. Per-point takes use ``ungraded``. A tap whose IMU
     window is missing or rejected (window outside the IMU stream, take without IMU data, or a board

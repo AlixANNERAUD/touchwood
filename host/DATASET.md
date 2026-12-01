@@ -227,8 +227,8 @@ labelled taps. The default keeps all taps.
 
 The loader uses sync frames for `t_<board>` when they are valid. Without sync frames, it uses the
 lower-envelope fit of `audio_host_time` against sample index. `time_source` gives the source for
-each tap, either `sync_frames`, `host_arrival_time`, `mixed`, or `unavailable` when no clock data
-exists.
+each tap: `sync_frames`, `host_arrival_time`, or `unavailable` when the boards of the take share
+no usable clock.
 Sync data has priority. The host fit has about 0.1 ms local precision, but its residual wanders by
 up to 0.7 ms in this take and reaches about 1.4 ms on the IMU, or about 1.3 IMU samples at 952 Hz. A take
 with a gap in its audio sequence or IMU frame sequence is rejected with a message.

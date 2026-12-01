@@ -348,3 +348,14 @@ def test_data_without_tap_points_is_an_error():
 
     with pytest.raises(ValueError, match="no tap-point labels"):
         keep_tap_points({"y": np.array([0, 0])}, ["sequence_all_2taps_rowmajor"])
+
+
+def test_no_taps_left_is_an_error():
+    import pytest
+
+    from touchwood.sweep import keep_tap_points
+
+    with pytest.raises(ValueError, match="no taps"):
+        keep_tap_points({"y": np.array([], dtype=int)}, ["p00_00", "noise_silence"])
+    with pytest.raises(ValueError, match="no taps"):
+        keep_tap_points({"y": np.array([], dtype=int)}, ["p00_00"])
