@@ -17,7 +17,7 @@ Size at the latest build (release; flash is text + data, static RAM is data + bs
 |---|---|---|
 | `acquisition` | ~26 KB | ~12 KB |
 | `inference` | ~117 KB | ~12 KB (8 KB of it is the nanoglia arena) |
-| `gesture` | ~212 KB (80 KB of it is the model) | ~26 KB (18 KB of it is the nanoglia arena) |
+| `gesture` | ~211 KB (80 KB of it is the model) | ~26 KB (18 KB of it is the nanoglia arena) |
 
 The application has 960 KB of flash and 256 KB of RAM available. All three crates fit in these limits.
 
