@@ -8,7 +8,7 @@ Raw dataset format (a dict of numpy arrays, N taps):
     t_<b>      (N,) float                   onset time of board b on one shared clock, in milliseconds
                                             (optional, see `load_recordings`)
     confidence (N,) str                     label confidence or ``ungraded``
-    imu_valid  (N,) bool                    every available IMU window is finite
+    imu_valid  (N,) bool                    the IMU windows of every board with IMU data are finite
 
 `load_recordings` never mixes USB and host clocks within one take. It uses host time for every
 board when every board lacks usable sync data and has host arrival times. Otherwise it returns NaN
@@ -93,8 +93,11 @@ def load_recordings(
     ``audio_host_time`` against sample index supplies the time. ``time_source`` records
     ``sync_frames``, ``host_arrival_time``, ``mixed``, or ``unavailable`` for each tap. Missing
     host times produce NaN. ``min_confidence`` can be ``low``, ``medium``, or ``high`` and filters labelled
-    taps. The default keeps every tap. Per-point takes use ``ungraded``. Invalid IMU taps are
-    dropped by default. Set ``drop_invalid_imu=False`` to keep them for diagnostics.
+    taps. The default keeps every tap. Per-point takes use ``ungraded``. A tap whose IMU
+    window is missing or rejected (window outside the IMU stream, take without IMU data, or a board
+    with an IMU FIFO overrun in that take) has NaN rows and ``imu_valid`` False. Such taps are dropped
+    by default, with every other per-tap array, so their audio goes too. Set
+    ``drop_invalid_imu=False`` to keep them. A board without any finite IMU window (no IMU data, or every window rejected) has no ``imu_<board>`` key.
     """
     if min_confidence not in (None, "low", "medium", "high"):
         raise ValueError("min_confidence must be low, medium, high, or None")
@@ -243,8 +246,7 @@ def load_recordings(
             print(f"{session}/{label}_{stamp}: no shared time: " + "; ".join(reasons))
         all_sync = all(clocks[board] is not None for board in boards) and not reasons
         all_host = all(host_fits[board] is not None for board in boards)
-        tap_imu_valid = np.ones(int(ok.sum()), dtype=bool)
-        out_lengths = {key: len(values) for key, values in out.items()}
+        count = int(ok.sum())
         for board in boards:
             audio_onsets = np.rint(onsets[board][ok]).astype(int)
             out[f"audio_{board}"].append(cut_windows(audio[board], audio_onsets, AUDIO_LEN, PRE))
@@ -261,39 +263,45 @@ def load_recordings(
             overrun = bool(np.any(files[board].get("imu_frame_overrun", np.zeros(0, dtype=bool))))
             if overrun:
                 print(f"{session}/{label}_{stamp}: board {board} has an IMU FIFO overrun; IMU data rejected")
+            # Every take adds one IMU row per tap and board, so that all per-tap arrays keep the same
+            # length. A take without IMU data or with an IMU overrun adds NaN rows; the end of the
+            # function decides which taps are valid.
+            nan_window = np.full((IMU_LEN, IMU_AXES), np.nan)
             if windows and all(field in files[board] for field in imu_fields) and not overrun:
-                tap_imu_valid &= np.array([window is not None for window in windows])
-                out[f"imu_{board}"].append(
-                    np.stack(
-                        [window if window is not None else np.full((IMU_LEN, IMU_AXES), np.nan) for window in windows]
-                    )
-                )
-        keep = tap_imu_valid if drop_invalid_imu else np.ones_like(tap_imu_valid)
-        take_keys = [
-            key
-            for key, values in out.items()
-            if len(values) > out_lengths.get(key, 0) and len(values[-1]) == len(tap_imu_valid)
-        ]
-        for key in take_keys:
-            out[key][-1] = out[key][-1][keep]
-        n = int(keep.sum())
-        out["y"].append(np.array([labels.index(value) for value in point_labels[ok][keep]]))
-        out["confidence"].append(confidence[ok][keep])
-        out["imu_valid"].append(tap_imu_valid[keep])
-        out["group"].append(np.full(n, session))
+                rows = [window if window is not None else nan_window for window in windows]
+            else:
+                rows = [nan_window] * count
+            out[f"imu_{board}"].append(np.stack(rows) if rows else np.empty((0, IMU_LEN, IMU_AXES)))
+        out["y"].append(np.array([labels.index(value) for value in point_labels[ok]], dtype=int))
+        out["confidence"].append(confidence[ok])
+        out["group"].append(np.full(count, session))
         source = "sync_frames" if all_sync else "host_arrival_time" if all_host else "unavailable"
-        time_sources.extend([source] * n)
-        print(f"{session}/{label}_{stamp}: {n} taps")
+        time_sources.extend([source] * count)
+        print(f"{session}/{label}_{stamp}: {count} taps")
     if not out:
         if rejected_gap:
             raise FileNotFoundError("no usable takes: every take was rejected because of sequence gaps")
         raise FileNotFoundError(f"no takes with boards {list(boards)} under {Path(root).resolve()}")
     raw = {key: np.concatenate(value) for key, value in out.items()}
     raw["time_source"] = np.asarray(time_sources)
+    # A board has IMU data if at least one of its windows is finite. A board without any keeps no
+    # imu_<board> key. For the other boards, a tap is valid only if all their windows are finite.
+    finite = {b: np.isfinite(raw[f"imu_{b}"]).all(axis=(1, 2)) for b in boards}
+    imu_boards = [b for b in boards if finite[b].any()]
     for board in boards:
-        key = f"imu_{board}"
-        if key in raw and len(raw[key]) != len(raw["y"]):
-            del raw[key]
+        if board not in imu_boards:
+            del raw[f"imu_{board}"]
+    valid = np.ones(len(raw["y"]), dtype=bool)
+    for board in imu_boards:
+        valid &= finite[board]
+    raw["imu_valid"] = valid
+    if drop_invalid_imu and not valid.all():
+        print(f"dropped {int((~valid).sum())} taps without a valid IMU window (drop_invalid_imu=False keeps them)")
+        per_tap = {"y", "confidence", "group", "time_source", "imu_valid"}
+        raw = {
+            key: value[valid] if key in per_tap or key.startswith(("audio_", "imu_", "t_")) else value
+            for key, value in raw.items()
+        }
     return raw, labels
 
 

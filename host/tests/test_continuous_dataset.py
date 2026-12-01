@@ -159,3 +159,24 @@ def test_loader_rejects_imu_from_recorded_fifo_overrun(tmp_path):
         writer.writerow({"label": "p00_00", "onset_A": 16000, "onset_B": 16000})
     raw, _ = load_recordings(tmp_path, boards=("A", "B"))
     assert len(raw["y"]) == 1 and "imu_A" not in raw
+
+
+def test_an_overrun_take_keeps_the_imu_of_the_other_takes(tmp_path):
+    rng = np.random.default_rng(51)
+    for stamp, overrun in (("8", False), ("9", True)):
+        a = _with_imu(board_arrays(rng, start_ms=0, timer_ppm=0, taps=[1.0], delay_ms=0, sync=False), 10000)
+        b = _with_imu(board_arrays(rng, start_ms=30, timer_ppm=0, taps=[1.0], delay_ms=0, sync=False), 10000)
+        a["imu_frame_overrun"] = np.zeros(len(a["imu_frame_seq"]), dtype=bool)
+        a["imu_frame_overrun"][0] = overrun
+        write_take(tmp_path, "s1", f"continuous{stamp}", stamp, {"A": a, "B": b})
+        with (tmp_path / "s1" / f"continuous{stamp}_labels.csv").open("w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["label", "onset_A", "onset_B"])
+            writer.writeheader()
+            writer.writerow({"label": "p00_00", "onset_A": 16000, "onset_B": 16000})
+    kept, _ = load_recordings(tmp_path, boards=("A", "B"), drop_invalid_imu=False)
+    assert "imu_A" in kept and "imu_B" in kept
+    assert kept["imu_valid"].tolist().count(False) == 1
+    assert all(len(value) == len(kept["y"]) for value in kept.values() if isinstance(value, np.ndarray))
+    raw, _ = load_recordings(tmp_path, boards=("A", "B"))
+    assert len(raw["y"]) == 1 and raw["imu_valid"].all() and np.isfinite(raw["imu_A"]).all()
+    assert all(len(value) == len(raw["y"]) for value in raw.values() if isinstance(value, np.ndarray))

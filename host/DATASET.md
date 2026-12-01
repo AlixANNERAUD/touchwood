@@ -220,8 +220,8 @@ inputs = prepare(raw, boards=("A", "C"), use_imu=False)
 The CSV supplies the point label and the refined onset sample for each board. The loader cuts the
 audio window from that onset and returns point labels in the `labels` list. It cuts a 100-sample IMU
 window with a four-sample pre-roll from the IMU sample nearest the audio onset when all IMU
-timestamp fields are present. A tap without a complete IMU window gets a NaN window. A board or
-take without IMU data has no `imu_<board>` field and remains loadable. `prepare(..., use_imu=True)`
+timestamp fields are present. A tap without a complete IMU window gets a NaN window. A board
+without any IMU data has no `imu_<board>` field and remains loadable. `prepare(..., use_imu=True)`
 uses these windows. Set `min_confidence="medium"` or `min_confidence="high"` to drop lower-confidence
 labelled taps. The default keeps all taps.
 
@@ -230,11 +230,15 @@ lower-envelope fit of `audio_host_time` against sample index. `time_source` give
 each tap, either `sync_frames`, `host_arrival_time`, `mixed`, or `unavailable` when no clock data
 exists.
 Sync data has priority. The host fit has about 0.1 ms local precision, but its residual wanders by
-up to 0.7 ms in this take and reaches about 1.4 ms on the IMU, or about two IMU samples. A take
+up to 0.7 ms in this take and reaches about 1.4 ms on the IMU, or about 1.3 IMU samples at 952 Hz. A take
 with a gap in its audio sequence or IMU frame sequence is rejected with a message.
 Older takes without `sync_block` cannot expose a hidden microphone overrun. Their host-time fit
 uses the contiguous audio sequence and can shift taps after such an overrun.
-The loader rejects IMU windows from takes with a recorded FIFO overrun and keeps their audio taps.
+The loader rejects the IMU windows of a board in a take with a recorded FIFO overrun: these taps
+get NaN IMU rows and `imu_valid` False, and the default `drop_invalid_imu=True` drops them with
+their audio. The other takes keep their IMU data. The same rule applies to a take without IMU data on a board that has IMU
+data in other takes: by default, its taps are dropped. Load such data with `drop_invalid_imu=False`,
+or with a board subset, to keep its audio.
 The IMU timestamp is the newest returned sample time. The FIFO read adds 0 to 1 ms of timing
 uncertainty, so the loader maps it to `imu_frame_seq + imu_frame_len - 1`.
 
@@ -243,14 +247,13 @@ uncertainty, so the loader maps it to `imu_frame_seq + imu_frame_len - 1`.
 | Boards | Configurations |
 |---|---|
 | 1 | each board alone |
-| 2 | along one edge (A + B), across the table (A + C, B + C), or diagonal (A + C) |
+| 2 | along the operator edge (A + B), across the table on the left (A + C), or diagonal (B + C) |
 | 3 | all three boards |
-| 4 | all boards (upper bound) |
 
 **Current limitations of the loader.**
 
 - A continuous take needs its labels CSV beside the NPZ files. Other takes use automatic onset detection.
-- `prepare(..., use_imu=True)` drops rows marked false by `imu_valid` before it returns model inputs.
+- `prepare(..., use_imu=True)` never changes the number of rows: it raises `ValueError` if a row is marked false by `imu_valid` or has a non-finite IMU value. `load_recordings` drops such taps by default.
 - It ignores the tap condition. Finger and knuckle taps of one point are in the same class. The condition of each take is in `takes.csv`.
 - Without `boards=`, it requires every board name found under `data/raw`. Move old sessions with other board names (for example the two-board `A`/`B` tests) out of `data/raw`.
 - `notebooks/02_training.ipynb` does not call `merge_points` yet: with point data, it trains one class per point. Add the zone grid and the board subset there before training.
