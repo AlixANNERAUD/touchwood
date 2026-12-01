@@ -1,0 +1,47 @@
+"""`load_recordings` with and without sync frames."""
+
+import numpy as np
+import pytest
+from simulation import TAP_SECONDS, board_arrays, write_take
+
+from touchwood.dataset import load_recordings
+
+
+def test_onset_times_on_the_shared_clock(tmp_path):
+    rng = np.random.default_rng(0)
+    # Board B hears every tap 1.5 ms after board A.
+    a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0)
+    b = board_arrays(rng, start_ms=120.0, timer_ppm=-25, taps=TAP_SECONDS, delay_ms=1.5)
+    write_take(tmp_path, "s1", "p00_00", "101010", {"A": a, "B": b})
+    raw, labels = load_recordings(tmp_path)
+    assert labels == ["p00_00"]
+    n = len(raw["y"])
+    assert n >= 8
+    difference_ms = raw["t_B"] - raw["t_A"]
+    assert raw["t_A"].shape == (n,)
+    # The detector works on blocks of 2 ms: the difference is right to about that.
+    assert np.median(difference_ms) == pytest.approx(1.5, abs=2.0)
+    assert np.all(np.abs(difference_ms - 1.5) <= 2.5)
+    # The spacing of the taps on the shared clock is the spacing of the taps in the simulation.
+    expected = np.diff(np.sort(TAP_SECONDS)) * 1000.0
+    assert np.diff(raw["t_A"]) == pytest.approx(expected[: n - 1], abs=5.0)
+
+
+def test_recordings_without_sync_frames_still_load(tmp_path):
+    rng = np.random.default_rng(1)
+    a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0, sync=False)
+    b = board_arrays(rng, start_ms=120.0, timer_ppm=-25, taps=TAP_SECONDS, delay_ms=1.5, sync=False)
+    write_take(tmp_path, "s1", "p00_00", "101010", {"A": a, "B": b})
+    raw, _ = load_recordings(tmp_path)
+    assert "audio_A" in raw and "t_A" not in raw and "t_B" not in raw
+
+
+def test_a_take_without_sync_frames_gets_nan(tmp_path):
+    rng = np.random.default_rng(2)
+    for stamp, sync in (("101010", True), ("101111", False)):
+        a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0, sync=sync)
+        b = board_arrays(rng, start_ms=120.0, timer_ppm=-25, taps=TAP_SECONDS, delay_ms=1.5, sync=sync)
+        write_take(tmp_path, "s1", "p00_00", stamp, {"A": a, "B": b})
+    raw, _ = load_recordings(tmp_path)
+    assert len(raw["t_A"]) == len(raw["y"])
+    assert np.isfinite(raw["t_A"]).any() and np.isnan(raw["t_A"]).any()

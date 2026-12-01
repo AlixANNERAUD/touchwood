@@ -5,6 +5,8 @@ Raw dataset format (a dict of numpy arrays, N taps):
     imu_<b>    (N, IMU_LEN, 6) float        IMU window of board b (optional)
     y          (N,) int                     zone index
     group      (N,) str                     recording session (for session-wise splits)
+    t_<b>      (N,) float                   onset time of board b on the shared USB clock, in milliseconds
+                                            (optional, see `load_recordings`)
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from .model import AUDIO_LEN, IMU_AXES, IMU_LEN
+from .sync import align, fit_take
 from .taps import cut_windows, detect_onsets, match_onsets
 
 FS = 16_000
@@ -68,6 +71,13 @@ def load_recordings(root: Path, tol_s: float = 0.03, boards: tuple[str, ...] | N
     boards are ignored. By default, every board name found under `root` is required.
     Only the audio is loaded: the IMU stays in the files. Returns (raw, sorted labels of the
     kept takes).
+
+    If the files hold sync frames (see `touchwood.sync`), the result also has `t_<board>`: for each
+    tap, the time in milliseconds at which that board's onset detector fired, on the clock of the
+    USB start-of-frame packets that all boards of the take share. Only the differences between
+    boards mean something: the origin differs from one take to the next. The detector works on
+    blocks of 32 samples (2 ms), so a difference has that resolution. `touchwood.sync.delay_samples`
+    refines it. A take without sync frames gets NaN. `t_<board>` is absent if no take has them.
     """
     takes = defaultdict(dict)
     for path in sorted(Path(root).glob("*/*.npz")):
@@ -86,7 +96,9 @@ def load_recordings(root: Path, tol_s: float = 0.03, boards: tuple[str, ...] | N
     labels = sorted({label for _, label, _ in kept})
     out = defaultdict(list)
     for (session, label, stamp), per_board in kept.items():
-        audio = {b: np.load(per_board[b])["audio"] for b in boards}
+        files = {b: np.load(per_board[b]) for b in boards}
+        audio = {b: files[b]["audio"] for b in boards}
+        clocks = {b: fit_take(files[b]) for b in boards}
         onsets = {b: detect_onsets(x, FS) for b, x in audio.items()}
         onsets = match_onsets({b: onsets[b] for b in boards}, FS, tol_s)
         # Keep a tap only if its window fits in *every* board's recording, so that the
@@ -94,15 +106,23 @@ def load_recordings(root: Path, tol_s: float = 0.03, boards: tuple[str, ...] | N
         ok = np.ones(len(onsets[boards[0]]), dtype=bool)
         for b in boards:
             ok &= (onsets[b] - PRE >= 0) & (onsets[b] - PRE + AUDIO_LEN <= len(audio[b]))
+        synced = all(clock is not None for clock in clocks.values())
+        if synced:
+            align(clocks)
         for b in boards:
             out[f"audio_{b}"].append(cut_windows(audio[b], onsets[b][ok], AUDIO_LEN, PRE))
+            out[f"t_{b}"].append(clocks[b].frames(onsets[b][ok]) if synced else np.full(int(ok.sum()), np.nan))
         n = int(ok.sum())
         out["y"].append(np.full(n, labels.index(label)))
         out["group"].append(np.full(n, session))
         print(f"{session}/{label}_{stamp}: {n} taps")
     if not out:
         raise FileNotFoundError(f"no takes with boards {list(boards)} under {Path(root).resolve()}")
-    return {k: np.concatenate(v) for k, v in out.items()}, labels
+    raw = {k: np.concatenate(v) for k, v in out.items()}
+    for b in boards:
+        if np.isnan(raw[f"t_{b}"]).all():
+            del raw[f"t_{b}"]
+    return raw, labels
 
 
 def point_zone(label: str, points: tuple[int, int], zones: tuple[int, int]) -> int:
