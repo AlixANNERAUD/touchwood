@@ -20,12 +20,14 @@
 mod test_windows;
 
 use board::{Imu, Line, Serial, UsbDriver};
+use core::ops::ControlFlow;
+use cortex_m::peripheral::DWT;
 use embassy_executor::Spawner;
 use embassy_nrf::twim::Twim;
 use embassy_time::{Duration, Instant, Ticker};
 use embassy_usb::driver::EndpointError;
 use embassy_usb::UsbDevice;
-use nanoglia::{Arena, DataType, Encoding, Graph, Target, TensorDesc};
+use nanoglia::{Arena, DataType, Encoding, Graph, Observer, OpInfo, Target, TensorDesc};
 use panic_halt as _;
 use test_windows::{CLASSES, N_TEST, TEST_LABELS, TEST_WINDOWS, WINDOW};
 
@@ -65,6 +67,10 @@ async fn usb_task(mut device: UsbDevice<'static, UsbDriver>) -> ! {
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = board::init();
+    // The DWT cycle counter times each operator (see `Profiler`).
+    let mut core = cortex_m::Peripherals::take().unwrap();
+    core.DCB.enable_trace();
+    core.DWT.enable_cycle_counter();
     let _power = board::power_up_sensors(p.P0_22, p.P1_00, p.P0_17).await;
     let (device, mut serial) = board::usb_serial(p.USBD, "touchwood gesture");
     spawner.spawn(usb_task(device).unwrap());
@@ -156,6 +162,33 @@ async fn session<A: nanoglia::Allocator, B: nanoglia::Allocator>(
         }
     }
 
+    // Cycles per operator on test window 1, to find where the latency goes.
+    say!(
+        serial,
+        "\r\n-- Cycles per operator (window 1, 64 MHz) --\r\n"
+    )?;
+    let mut profiler = Profiler {
+        start: 0,
+        cycles: [0; MAX_OPERATORS],
+    };
+    match classify_with(ctx, &TEST_WINDOWS[1], &mut profiler) {
+        Ok(_) => {
+            let mut total = 0u64;
+            for i in 0..graph.operator_count().min(MAX_OPERATORS) {
+                let cycles = profiler.cycles[i];
+                total += u64::from(cycles);
+                say!(
+                    serial,
+                    "  {i}: {:28} {cycles:>9} cycles {:>6} us\r\n",
+                    graph.kernel_name(i).unwrap_or("?"),
+                    cycles / 64
+                )?;
+            }
+            say!(serial, "  total {total} cycles {} us\r\n", total / 64)?;
+        }
+        Err(error) => say!(serial, "profiling failed: {error}\r\n")?,
+    }
+
     // 4: real time.
     if !imu_ok {
         say!(
@@ -176,6 +209,10 @@ async fn session<A: nanoglia::Allocator, B: nanoglia::Allocator>(
     loop {
         ticker.next().await;
         board::handle_bootloader_touch(serial);
+        // Writes still succeed after the host closes the port: end the session on DTR instead.
+        if !serial.dtr() {
+            return Err(EndpointError::Disabled);
+        }
         // Like the TP 2 logger: one row per tick, repeating the last measurement until the next one.
         let Ok(rate) = lsm9ds1::read_gyroscope(i2c).await else {
             continue;
@@ -213,6 +250,15 @@ fn classify<A: nanoglia::Allocator, B: nanoglia::Allocator>(
     ctx: &mut nanoglia::ExecutionContext<'_, '_, A, B>,
     values: &[f32],
 ) -> nanoglia::Result<(usize, [f32; N_CLASSES])> {
+    classify_with(ctx, values, &mut ())
+}
+
+/// [`classify`] with an observer called around each operator.
+fn classify_with<A: nanoglia::Allocator, B: nanoglia::Allocator, O: Observer>(
+    ctx: &mut nanoglia::ExecutionContext<'_, '_, A, B>,
+    values: &[f32],
+    observer: &mut O,
+) -> nanoglia::Result<(usize, [f32; N_CLASSES])> {
     // The input is rewritten before every compute: the memory plan reuses it.
     let mut input = ctx.input_mut(0)?;
     if input.dtype() == DataType::F32 {
@@ -224,7 +270,7 @@ fn classify<A: nanoglia::Allocator, B: nanoglia::Allocator>(
             *x = round_half_even(v / scale + zero_point).clamp(-128.0, 127.0) as i8;
         }
     }
-    ctx.compute()?;
+    ctx.compute_with(observer)?;
 
     let output = ctx.output(0)?;
     let mut probs = [0f32; N_CLASSES];
@@ -243,6 +289,29 @@ fn classify<A: nanoglia::Allocator, B: nanoglia::Allocator>(
         }
     }
     Ok((pred, probs))
+}
+
+/// Operators profiled at most.
+const MAX_OPERATORS: usize = 16;
+
+/// Counts the CPU cycles of each operator with the DWT cycle counter.
+struct Profiler {
+    start: u32,
+    cycles: [u32; MAX_OPERATORS],
+}
+
+impl Observer for Profiler {
+    fn before(&mut self, _op: &OpInfo<'_>) -> ControlFlow<()> {
+        self.start = DWT::cycle_count();
+        ControlFlow::Continue(())
+    }
+
+    fn after(&mut self, op: &OpInfo<'_>, _result: &nanoglia::Result<()>) {
+        let cycles = DWT::cycle_count().wrapping_sub(self.start);
+        if let Some(slot) = self.cycles.get_mut(op.index()) {
+            *slot = cycles;
+        }
+    }
 }
 
 /// Round half to even, like `np.round` in the reference code, so the quantized inputs are the
@@ -264,7 +333,11 @@ fn round_half_even(x: f32) -> f32 {
     }
 }
 
-async fn print_tensor(serial: &mut Serial, what: &str, t: &TensorDesc<'_>) -> Result<(), EndpointError> {
+async fn print_tensor(
+    serial: &mut Serial,
+    what: &str,
+    t: &TensorDesc<'_>,
+) -> Result<(), EndpointError> {
     say!(
         serial,
         "{what}: dims {:?} {:?}, scale {} zero point {}\r\n",

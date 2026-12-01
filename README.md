@@ -210,7 +210,7 @@ Checklist:
   - **mic only**, **IMU only** and **both**.
 - **Go** if above ~90 % on 4 zones. **Adopt the two-board setup** if A+B clearly beats a single board. **Otherwise**, try a lighter surface or a piezo, or pivot.
 - [ ] Minimal BLE link (`trouble-host` + `nrf-sdc`): B notifies A with a small payload on each tap. Measure the latency.
-- [ ] nanoglia model running on the board: ✅ compiles with a placeholder model (`firmware/inference`), not yet flashed.
+- [ ] nanoglia model running on the board: ✅ the TP 5 gesture model (`firmware/gesture`) runs on a Rev1 board with outputs identical to TensorFlow Lite, 53.4 ms per inference. `firmware/inference` (placeholder model) is not flashed yet.
 
 ### Week 2: data and first models
 
@@ -280,13 +280,13 @@ The current student was designed for MicroFlow's smaller op set (no Concat, no A
 
 `host/scripts/export_tflite.py` exports int8 models and checks the op set.
 
-**Engine work left, by expected value for this project.** Measure first: time each layer on the board (`compute_with` gives a per-operator hook) with the DWT cycle counter.
+**Engine work left, by expected value for this project.** Measure first: time each layer on the board (`compute_with` gives a per-operator hook) with the DWT cycle counter. `firmware/gesture` does this on each connection.
 
 | Item | Gain | Why it matters here |
 |---|---|---|
-| Validate the CMSIS-NN DSP path on real hardware ([nanoglia issue #2](https://github.com/AlixANNERAUD/nanoglia/issues/2)) | **correctness / latency** | Built in CI but not yet run on a board. The audio encoder costs ~0.77 M MAC per tap (IMU 0.1 M, head 3.7 k, per the TFLite converter) |
+| Time the real models on the board | **latency** | The CMSIS-NN DSP path gives TensorFlow Lite's outputs exactly on a Rev1 board (TP 5 gesture model, [`firmware/gesture/README.md`](firmware/gesture/README.md#on-the-board)). Its speed depends on the layer shape: ~4.4 cycles per MAC for a convolution with 16 input channels, ~34 for one with 1 input channel. The audio encoder costs ~0.77 M MAC per tap (IMU 0.1 M, head 3.7 k, per the TFLite converter) and starts with a 1-channel convolution: time it with random weights |
 | Size the arena for the real models | RAM | 8 KB reserved; the placeholder needs ~4.6 KB (graph 1.3 KB + context 3.3 KB). Grow it when the three exported models are wired in |
-| Flash size | flash | ~113 KB with nanoglia 0.3.0 (~249 KB with 0.2.0, ~34 KB with MicroFlow): only the kernels of the operators enabled with `op-*` features are linked; a new operator in the model means a new feature in `firmware/inference/Cargo.toml`. Still far below the 960 KB available |
+| Flash size | flash | ~117 KB with nanoglia 0.3.0 and CMSIS-NN at `-O2` (~249 KB with 0.2.0, ~34 KB with MicroFlow): only the kernels of the operators enabled with `op-*` features are linked; a new operator in the model means a new feature in `firmware/inference/Cargo.toml`. Still far below the 960 KB available |
 
 MicroFlow history: we found and fixed one bug there (an all-zero Dense bias made the macro panic), [PR #19](https://github.com/matteocarnelos/microflow-rs/pull/19), approved upstream. It no longer affects this project.
 

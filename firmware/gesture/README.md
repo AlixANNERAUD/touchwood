@@ -80,11 +80,14 @@ Open the serial port (any baud rate: it is USB). On each connection the firmware
 1. **§3.1** the model information and `Arena used`;
 2. **§3.2** one line per test window, to compare with the probabilities printed by `tp5_gesture.py`:
    `Window 1 | expected: side | predicted: side | probs: 0.000 0.996 0.000 0.000 | latency: … us`;
-3. **§4** one line per window of 200 rows (~0.47 s): `<class> <prob> | <4 probs> | <latency> us`.
+3. the CPU cycles of each operator on test window 1, measured with the DWT cycle counter;
+4. **§4** one line per window of 200 rows (~0.47 s): `<class> <prob> | <4 probs> | <latency> us`.
+
+The session ends when the host closes the port (DTR cleared), and starts again at the next connection.
 
 A Rev2 board (BMI270 instead of the LSM9DS1) runs parts 1 and 2 only and says so.
 
-## Checked so far (no board yet)
+## Checked on the PC
 
 - Builds (nanoglia 0.3.0, only the model's operators): ~208 KB flash (80 KB of it is the model), ~26 KB static RAM (18 KB of it is the arena).
 - The same `.tflite` and test windows run through nanoglia **on the PC** give exactly the TensorFlow Lite
@@ -100,10 +103,49 @@ window 2 | expected: forward  | 0.000 0.902 0.098 0.000
 window 3 | expected: up_down  | 0.000 0.000 0.000 0.996
 ```
 
-## On the board (to fill in)
+## On the board
 
-- Flash / RAM, `Arena used`, latency per window: …
-- Test windows: same probabilities as the reference? …
+Measured on 1 December 2026 on a Rev1 board (LSM9DS1), 64 MHz.
+
+- Size: ~212 KB flash (80 KB of it is the model), ~26 KB static RAM. `Arena used: 16728 B of 18432 B` (graph
+  2272 B, context 14448 B), the same as on the PC.
+- Test windows: the board gives the reference probabilities above for the 4 windows, to the last printed digit.
+  The output step is 1/256, so the int8 outputs are identical. 7 of the 8 operators run on CMSIS-NN with its DSP
+  code paths (the `smlad` instructions are in the image). This is the first run of nanoglia's CMSIS-NN kernels on
+  a board in this project.
+- Latency per window: **53.4 ms** with CMSIS-NN at `-O2`, **75.4 ms** at `-Os`. The workspace builds CMSIS-NN at
+  `-O2` (`[profile.release.package.nanoglia-cmsis-nn-sys]` in `../Cargo.toml`). The rest of the firmware stays at
+  `opt-level = "s"`.
+
+Cycles per operator (test window 1, model in flash):
+
+| # | Kernel | Work | `-Os` | `-O2` | `-O3` | `-O3`, model in RAM |
+|---|---|---|---:|---:|---:|---:|
+| 0 | `cmsis-nn/conv2d_s8` (1 input channel, 3×1 kernel) | 28.5 k MAC | ~1 254 k | 966 k | 976 k | 951 k |
+| 1 | `cmsis-nn/max_pool2d_s8` | | 183 k | 150 k | 151 k | 150 k |
+| 2 | `cmsis-nn/conv2d_s8` (16 input channels, 3×1 kernel) | 447 k MAC | 2 839 k | 1 955 k | 1 953 k | 1 661 k |
+| 3 | `cmsis-nn/max_pool2d_s8` | | 115 k | 98 k | 100 k | 101 k |
+| 4 | `rust/reshape` | | 4 k | 4 k | 4 k | 3 k |
+| 5 | `cmsis-nn/fully_connected_s8` (2304 → 32) | 73.7 k MAC | 428 k | 241 k | 250 k | 195 k |
+| 6 | `cmsis-nn/fully_connected_s8` (32 → 4) | 128 MAC | 3 k | 2 k | 2 k | 2 k |
+| 7 | `cmsis-nn/softmax_s8` | | 3 k | 3 k | 3 k | 3 k |
+| | **Total** | 550 k MAC | 4 829 k (75.5 ms) | 3 420 k (53.4 ms) | 3 440 k (53.8 ms) | 3 067 k (47.9 ms) |
+| | Image | | 209.3 KB | 215.9 KB | 219.1 KB | 219.1 KB |
+
+The `-Os` value of operator 0 is the total minus the other operators: its line was lost on the serial port.
+
+- `-O2` gives the full gain. `-O3` adds flash and no speed.
+- Reading the weights from RAM instead of flash saves 11 %, mostly in operator 2 and the large fully connected
+  layer. The firmware keeps the model in flash.
+- The flash instruction cache (`NVMC.ICACHECNF`) is already on: the Arduino bootloader leaves it on. Setting it
+  again changes nothing.
+- Operator 0 costs ~34 cycles per MAC, against ~4.4 for operator 2. With 1 input channel and a 3×1 kernel,
+  each output reads only 3 inputs, so CMSIS-NN spends most of the time on im2col and requantization, not on
+  multiplications. The first convolution of the touchwood audio encoder also has 1 input channel (9-tap kernel,
+  stride 2): measure it before choosing its shape.
+
+Live classification:
+
 - (a) Stable predictions when the board does not move? During a gesture? …
 - (b) Accuracy on the board vs. on the test set; most confused classes (expected: `forward` taken for `side`): …
 - (c) Differences with the training data: different sensor than described (gyroscope, not accelerometer),

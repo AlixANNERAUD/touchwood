@@ -9,15 +9,15 @@ Rust firmware for the Arduino Nano 33 BLE Sense (nRF52840), with no Arduino IDE 
 | `inference` | bin | Microphone window → int8 CNN ([nanoglia](https://github.com/AlixANNERAUD/nanoglia)) → zone id over USB serial |
 | `gesture` | bin | TP 5: IMU gestures (idle, side, forward, up_down) with nanoglia, see [`gesture/README.md`](gesture/README.md) |
 
-**Status:** everything builds. `acquisition` is tested on a Rev1 board: audio streams in real time with no dropped blocks, and taps are visible. `inference` and `gesture` are not tested on a board yet.
+**Status:** everything builds. `acquisition` is tested on a Rev1 board: audio streams in real time with no dropped blocks, and taps are visible. `gesture` runs on a Rev1 board and matches the TensorFlow Lite outputs exactly (see [`gesture/README.md`](gesture/README.md#on-the-board)). `inference` is not tested on a board yet.
 
 Size at the latest build (release):
 
 | Crate | Flash | Static RAM |
 |---|---|---|
 | `acquisition` | ~19 KB | ~8.7 KB |
-| `inference` | ~113 KB | ~12 KB (8 KB of it is the nanoglia arena) |
-| `gesture` | ~208 KB (80 KB of it is the model) | ~26 KB (18 KB of it is the nanoglia arena) |
+| `inference` | ~117 KB | ~12 KB (8 KB of it is the nanoglia arena) |
+| `gesture` | ~212 KB (80 KB of it is the model) | ~26 KB (18 KB of it is the nanoglia arena) |
 
 Both are out of 960 KB of flash available to the app and 256 KB of RAM.
 
@@ -123,7 +123,7 @@ TODO: BMI270 support (Rev2 boards), a sync input pin for TDOA, and a check of th
 - The model is embedded with `include_bytes!` and **loaded at run time** by nanoglia (`Graph::load_in`): the weights are read in place from flash, the graph and activations live in a static 8 KB `Arena` (the placeholder needs ~4.6 KB; grow it for the real models) (no heap). Re-exporting the model rebuilds the firmware.
 - Because loading happens at run time, a model could later come over BLE or serial instead of being built in.
 - On connection, the firmware prints `nanoglia: arena <used>/<capacity> B` (use it to shrink the arena), or `model load failed: <reason>` if the model is rejected.
-- Flash: ~113 KB with nanoglia 0.3.0 (~249 KB with 0.2.0, ~34 KB with MicroFlow). Since 0.3.0 each crate enables only the `op-*` features of its model's operators (in its `Cargo.toml`); every other kernel is left out. A model with another operator fails to load with `UnsupportedOp`: add the operators of a new model there (`host/scripts/export_tflite.py` prints the features).
+- Flash: ~117 KB with nanoglia 0.3.0 and CMSIS-NN at `-O2` (~249 KB with 0.2.0, ~34 KB with MicroFlow). The workspace builds CMSIS-NN at `-O2` and everything else at `-Os`: at `-Os` the kernels are ~40 % slower (see [`gesture/README.md`](gesture/README.md#on-the-board)). Since 0.3.0 each crate enables only the `op-*` features of its model's operators (in its `Cargo.toml`); every other kernel is left out. A model with another operator fails to load with `UnsupportedOp`: add the operators of a new model there (`host/scripts/export_tflite.py` prints the features).
 - The op-set constraints are listed in the root README (§7). The export script checks them.
 - Output: one line per window, `zone=<z> conf=<p>% t=<latency>us`.
 

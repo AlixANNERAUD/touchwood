@@ -30,5 +30,10 @@ debug = true      # debug info stays in the ELF, not in flash
 lto = true
 opt-level = "s"
 
+# CMSIS-NN (C) at -O2 instead of -Os: the TP 5 gesture model runs in 53.4 ms instead of 75.4 ms on
+# the board, for 6.6 KB more flash (-O3: 53.8 ms, 9.8 KB more). See gesture/README.md.
+[profile.release.package.nanoglia-cmsis-nn-sys]
+opt-level = 2
+
 [profile.dev]
 opt-level = 1     # inference kernels are unusably slow at opt-level 0
