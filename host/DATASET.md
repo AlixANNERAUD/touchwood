@@ -4,9 +4,9 @@ How to record the touchwood dataset, step by step. Follow it to the letter: most
 
 **Vocabulary**
 
-- **Session**: one physical setup (a surface, the board positions, a day). Its folder is `data/raw/<session>/`. The test set is a *held-out session*, so a session must be internally consistent and is never mixed with another one.
-- **Take**: one continuous recording of one zone (or of noise) by all boards at once. A take is ~25 taps.
-- **Zone**: a grid cell, `z0` … `z8`.
+- **Session**: one physical setup (a surface, the board positions, a day). Its folder is `data/raw/<session>/`. The test set is a *held-out session*, so a session must be internally consistent. A session is never mixed with another one.
+- **Take**: one continuous recording of one zone (or of noise) by all boards at once. A take is about 25 taps.
+- **Zone**: one square of the grid on the surface, `z0` … `z8`.
 
 ```mermaid
 flowchart LR
@@ -21,7 +21,7 @@ flowchart LR
 **Equipment**
 
 - 2× Arduino Nano 33 BLE Sense (A = main, B = secondary), with 2 USB data cables (not charge-only) long enough to reach under the table.
-- Laptop with this repo (`host/` environment synced, `firmware/` builds).
+- Laptop with this repository (`host/` environment synced, `firmware/` builds).
 - Masking tape and a marker, a tape measure, thin double-sided tape or Blu-Tack, and gaffer tape for the cables.
 
 **Flash and identify both boards**
@@ -32,16 +32,16 @@ cargo run --release -p acquisition                       # board A plugged alone
 PORT=/dev/ttyACM0 cargo run --release -p acquisition     # then board B, plugged alone
 ```
 
-- Put a sticker **A** and **B** on the boards. Plug A first, so that it gets `/dev/ttyACM0`. Check with `ls /dev/ttyACM*` each time you plug.
-- Open each port once (for example with `uv run python scripts/record.py --session _check --label noise_check --seconds 3`). The banner shows the IMU, which gives the **board revision** (`LSM9DS1` = Rev1, `BMI270` = Rev2). Write it in the root README §2, then delete `data/raw/_check`.
+- Put a sticker **A** and **B** on the boards. Plug A first, so that it gets `/dev/ttyACM0`. Check with `ls /dev/ttyACM*` every time you plug in a board.
+- Open each port once (for example with `uv run python scripts/record.py --session _check --label noise_check --seconds 3`). The info frame shows the IMU, which gives the **board revision** (`LSM9DS1` = Rev1, `BMI270` = Rev2). Write it in §2 of the README at the repository root, then delete `data/raw/_check`.
 
-> ⚠️ The firmware streams the IMU on Rev1 boards only (LSM9DS1). A Rev2 board (BMI270) records audio only: its banner says `imu_fs=0`.
+> ⚠️ The firmware streams the IMU on Rev1 boards only (LSM9DS1). A Rev2 board (BMI270) records audio only: its info frame says `imu_fs=0`.
 
 ---
 
 ## 2. Setting up a surface
 
-**Grid.** Draw a **3×3 grid** with masking tape, with cells of roughly 20 × 20 cm, centred on the table. Number the zones row by row, as seen by the person tapping, sitting at the long side opposite the boards' cables:
+**Grid.** Draw a **3×3 grid** with masking tape, with zones of roughly 20 × 20 cm, centred on the table. Number the zones row by row, as seen by the person tapping, sitting at the long side opposite the boards' cables:
 
 |  | left | centre | right |
 |---|---|---|---|
@@ -49,16 +49,16 @@ PORT=/dev/ttyACM0 cargo run --release -p acquisition     # then board B, plugged
 | **middle** | z3 | z4 | z5 |
 | **near** | z6 | z7 | z8 |
 
-Write the zone names on the tape. For Phase 0, use only the four corner cells (z0, z2, z6, z8), labelled as such.
+Write the zone names on the tape. For Phase 0, use only the four corner zones (z0, z2, z6, z8), labelled as such.
 
 **Boards.** Fix both boards *under* the table, at **opposite ends of the long axis**, centred, about 5 cm from the edge:
 
 - Fix them **rigidly**: thin double-sided tape or Blu-Tack, pressed hard. Thick foam tape damps the vibrations.
-- Use the **same orientation** for both boards. Phase 0 includes a quick test of component side towards the wood vs. away from it; keep the better one for good.
+- Use the **same orientation** for both boards. Phase 0 includes a quick test of component side towards the wood versus away from it; keep the better one for good.
 - **Draw the outline** of each board with a marker, so it can be put back in the same place.
 - **Tape the USB cables** to the table leg. A cable swinging or rubbing makes noise and shakes the board.
 
-**Measure and write down** (it goes into `--layout`): table size, material and thickness, the position of each board (centre, in cm from the top-left corner seen from the operator), the grid origin and the cell size.
+**Measure and write down** (it goes into `--layout`): table size, material and thickness, the position of each board (centre, in cm from the top-left corner seen from the operator), the grid origin and the zone size.
 
 ---
 
@@ -88,13 +88,13 @@ The script shuffles the zone order. For each zone, it waits for **Enter**, recor
 ### 3.2 How to tap
 
 - **About one tap per second, with irregular intervals.** Irregular intervals let the two boards' recordings be aligned automatically.
-- **Tap anywhere inside the cell**, at least 3 cm from the tape, and vary the spot. The model must learn the zone, not one point.
+- **Tap anywhere inside the zone**, at least 3 cm from the tape, and vary the spot. The model must learn the zone, not one point.
 - Within a take, use **one tap type only**, the one given by `--condition` (`finger` = fingertip, `knuckle` = knuckle). Use a natural, medium force, and vary it a little.
 - **No double taps.** If one happens, finish the take and redo it (`r`).
 - **Hands off the table between taps**, including the other hand. Do not lean on the table, and keep the table empty unless the condition says otherwise.
 - Keep quiet during a take: no talking, no typing on the laptop if it sits on the same table. Put it on another table if possible.
 
-### 3.3 Takes of a session (~30 min)
+### 3.3 Takes of a session (about 30 min)
 
 | # | Command (after the common options) | Takes |
 |---|---|---|
@@ -114,7 +114,7 @@ The `noise_*` takes are not zones. They measure **false triggers** of the tap de
 | Phase | When | Sessions | Content | Purpose |
 |---|---|---|---|---|
 | **0. Feasibility** | week 1 | 1 (`..._p0`) | 2×2 corners × 30 taps, finger only; plus the board-orientation test (one session per orientation) | go / no-go with `01_feasibility.ipynb` |
-| **1. Main** | weeks 2–3 | **≥ 4** on the same surface | the full §3.3 protocol | training and **held-out-session** testing |
+| **1. Main** | weeks 2-3 | **≥ 4** on the same surface | the full §3.3 protocol | training and **held-out-session** testing |
 | 2. Generalisation *(stretch)* | week 3 | 2 per extra surface, ≥ 2 surfaces | the full protocol | the multi-surface embedding and few-shot calibration |
 
 The Phase 1 sessions vary **one thing at a time**, so the robustness study can tell what hurts:
@@ -127,7 +127,7 @@ The Phase 1 sessions vary **one thing at a time**, so the robustness study can t
 | s4 | day 2 | person 2 | objects on the table (a laptop, a cup, books; write them in `--notes`) |
 | s5 | day 3 | either | boards removed and re-glued on their outlines |
 
-That gives ~450 zone taps per session, so ~2,000+ for Phase 1, plus ~4 min of noise per session.
+That gives about 450 zone taps per session, so about 2,000+ for Phase 1, plus about 4 min of noise per session.
 
 ---
 
@@ -141,7 +141,7 @@ That gives ~450 zone taps per session, so ~2,000+ for Phase 1, plus ~4 min of no
 | `taps detected, 25 expected` | double taps, too soft, or a noise counted as a tap | `r` |
 | `dropped blocks` | USB could not keep up | close other apps, use another USB port (not a hub), `r` |
 | `IMU samples dropped` / `IMU FIFO overrun` | USB or firmware could not keep up with the IMU | same as dropped blocks, `r` |
-| `no IMU data received` | the banner announces an IMU but none arrived | reflash `acquisition`, reopen the port |
+| `no IMU data received` | the info frame announces an IMU but none arrived | reflash `acquisition`, reopen the port |
 | `clipping` | the tap is too strong for the microphone | tap softer, `r` |
 | `only N taps paired` | one board barely hears the taps | check how it is fixed, and its cable |
 | `no audio received` | wrong port, firmware not flashed, or a charge-only cable | fix it before going on |
@@ -158,15 +158,15 @@ That gives ~450 zone taps per session, so ~2,000+ for Phase 1, plus ~4 min of no
 
 ## 6. Storage and backup
 
-- `data/raw/` is **git-ignored**: recordings never go into the repo.
-- After each session, copy the session folder to a shared drive (a Nextcloud folder, for example). Each teammate can then point `host/data/raw` to it, or sync it. Recordings are small: ~2 MB per minute and per board.
+- `data/raw/` is **git-ignored**: recordings never go into the repository.
+- After each session, copy the session folder to a shared drive (a Nextcloud folder, for example). Each teammate can then point `host/data/raw` to it, or synchronise it. Recordings are small: about 2 MB per minute and per board.
 - A session folder is **append-only**. Don't edit an old session; record a new one instead.
 
 ---
 
 ## 7. Known limitations
 
-- **No microsecond sync between boards.** Each board's tap window starts at the onset *that board* detected, exactly as each board will do on its own at run time. The energy ratio between boards is kept, but the arrival-time difference (TDOA) is not. For TDOA, add the GPIO sync wire (root README §3.1).
+- **No microsecond synchronisation between boards.** Each board's tap window starts at the onset *that board* detected, exactly as each board will do on its own at run time. The energy ratio between boards is kept, but the arrival-time difference (TDOA) is not. For TDOA, add the GPIO synchronisation wire (§3.1 of the README at the repository root).
 - **IMU on Rev1 boards only** (see §1). The audio/IMU alignment through the board timestamps is not verified with a sharp event yet.
 - Onset detection uses an energy threshold (`touchwood/taps.py`). Very soft taps may be missed. That is acceptable: the board will not see them either.
 
@@ -174,5 +174,5 @@ That gives ~450 zone taps per session, so ~2,000+ for Phase 1, plus ~4 min of no
 
 - **`Permission denied: /dev/ttyACM0`**: add yourself to the `dialout` group (`sudo usermod -aG dialout $USER`), then log out and back in.
 - **The ports swap between A and B**: always plug A first, or use the stable names in `/dev/serial/by-id/`. They are long, but they include the USB serial number.
-- **No info banner**: the firmware sends it when the port opens. Unplug and replug, or reflash.
-- **The board does not reboot into the bootloader when flashing**: double-tap reset (the LED pulses), then flash again.
+- **No info frame**: the firmware sends it when the port opens. Unplug and replug, or reflash.
+- **The board does not reboot into the bootloader when flashing**: double-tap reset (the light-emitting diode (LED) pulses), then flash again.
