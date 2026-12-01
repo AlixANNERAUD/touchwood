@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from .model import AUDIO_LEN, IMU_AXES, IMU_LEN
-from .taps import cut_windows, detect_onsets, pair_onsets
+from .taps import cut_windows, detect_onsets, match_onsets
 
 FS = 16_000
 PRE = 80  # samples kept before the onset (5 ms)
@@ -78,9 +78,7 @@ def load_recordings(root: Path, tol_s: float = 0.03) -> tuple[dict, list[str]]:
             continue
         audio = {b: np.load(p)["audio"] for b, p in per_board.items()}
         onsets = {b: detect_onsets(x, FS) for b, x in audio.items()}
-        if len(boards) == 2:
-            pairs = pair_onsets(onsets[boards[0]], onsets[boards[1]], FS, tol_s)
-            onsets = {boards[0]: pairs[:, 0], boards[1]: pairs[:, 1]}
+        onsets = match_onsets({b: onsets[b] for b in boards}, FS, tol_s)
         # Keep a tap only if its window fits in *every* board's recording, so that the
         # boards stay aligned tap by tap.
         ok = np.ones(len(onsets[boards[0]]), dtype=bool)
@@ -95,6 +93,28 @@ def load_recordings(root: Path, tol_s: float = 0.03) -> tuple[dict, list[str]]:
     if not out:
         raise FileNotFoundError(f"no recordings under {Path(root).resolve()}")
     return {k: np.concatenate(v) for k, v in out.items()}, labels
+
+
+def point_zone(label: str, points: tuple[int, int], zones: tuple[int, int]) -> int:
+    """Zone index of a tap point label `p<column>_<row>` in a coarser grid.
+
+    `points` is the (columns, rows) grid of the recording (12x6 in host/DATASET.md), `zones` the
+    (columns, rows) grid of the model. Each dimension of `points` must be a multiple of the same
+    dimension of `zones`. Zones are numbered row by row from the far left, like the points.
+    """
+    (pc, pr), (zc, zr) = points, zones
+    if pc % zc or pr % zr:
+        raise ValueError(f"a {pc}x{pr} point grid cannot be split into {zc}x{zr} zones")
+    column, row = (int(n) for n in label[1:].split("_"))
+    return (row // (pr // zr)) * zc + column // (pc // zc)
+
+
+def merge_points(raw: dict, labels: list[str], points: tuple[int, int], zones: tuple[int, int]) -> tuple[dict, list[str]]:
+    """Relabel a dataset of tap points (`load_recordings`) into the zones of a coarser grid."""
+    zone_of = np.array([point_zone(label, points, zones) for label in labels])
+    out = dict(raw)
+    out["y"] = zone_of[raw["y"]]
+    return out, [f"z{i}" for i in range(zones[0] * zones[1])]
 
 
 # --------------------------------------------------------------------------- synthetic data

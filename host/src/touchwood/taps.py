@@ -63,3 +63,25 @@ def pair_onsets(a: np.ndarray, b: np.ndarray, fs: int = 16_000, tol_s: float = 0
         if abs(b[j] - (i + best_offset)) <= tol:
             pairs.append((i, b[j]))
     return np.asarray(pairs, dtype=int).reshape(-1, 2)
+
+
+def match_onsets(onsets: dict[str, np.ndarray], fs: int = 16_000, tol_s: float = 0.03) -> dict[str, np.ndarray]:
+    """Match the same taps across any number of boards recorded at the same time.
+
+    The first board is the reference: every other board is paired with it by `pair_onsets`.
+    A tap is kept only if every board heard it. Returns, for each board, the onset indices of
+    the kept taps, in the same order for all boards. With one board, returns its onsets.
+    """
+    boards = list(onsets)
+    ref = boards[0]
+    if len(boards) == 1:
+        return {ref: np.asarray(onsets[ref], dtype=int)}
+    matched = {}
+    for b in boards[1:]:
+        pairs = pair_onsets(onsets[ref], onsets[b], fs, tol_s)
+        matched[b] = {int(i): int(j) for i, j in pairs}
+    common = sorted(set.intersection(*(set(m) for m in matched.values())))
+    out = {ref: np.asarray(common, dtype=int)}
+    for b in boards[1:]:
+        out[b] = np.asarray([matched[b][i] for i in common], dtype=int)
+    return out

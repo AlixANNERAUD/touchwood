@@ -1,13 +1,14 @@
-"""Guided dataset recording from one or two boards running the `acquisition` firmware.
+"""Guided dataset recording from one or more boards running the `acquisition` firmware.
 
-Full procedure: host/DATASET.md. Typical session with two boards:
+Full procedure: host/DATASET.md. Typical session with four boards and a grid of tap points:
 
-    uv run python scripts/record.py --session 20261110_desk1_s1 \\
-        --ports A=/dev/ttyACM0,B=/dev/ttyACM1 --zones 9 --taps 25 --condition finger
+    uv run python scripts/record.py --session 20261210_table1_s1 \\
+        --ports C=/dev/serial/by-id/...,L=...,R=...,F=... --points 12x6 --taps 10 --condition finger
 
-For each zone, in a random order, it asks you to tap, records all boards at once, counts the
-taps, and checks the take (dropped blocks, clipping, A/B agreement). You can keep or redo the
-take. Single take, no prompt:
+For each point (or each zone with --zones), in a random order, it asks you to tap, records all
+boards at once, counts the taps, and checks the take (dropped blocks, clipping, agreement between
+boards). You can keep or redo the take. Point labels are p<column>_<row>, from p00_00 (far left)
+to p11_05 (near right) for --points 12x6. Single take, no prompt:
 
     uv run python scripts/record.py --session 20261110_desk1_s1 --label noise_speech --seconds 60
 
@@ -31,7 +32,7 @@ import numpy as np
 import serial
 
 from touchwood.protocol import FLAG_OVERRUN, IMU_AXES, TYPE_AUDIO, TYPE_IMU, TYPE_INFO, Decoder
-from touchwood.taps import detect_onsets, pair_onsets
+from touchwood.taps import detect_onsets, match_onsets
 
 FS = 16_000
 DATA = Path(__file__).resolve().parents[1] / "data" / "raw"
@@ -159,11 +160,12 @@ def check_take(takes: dict[str, Take], readers: dict, target: int | None) -> tup
             warnings.append(f"board {b}: clipping on {clipped:.2%} of samples (tap softer)")
         if target and abs(len(onsets[b]) - target) > max(2, target // 10):
             warnings.append(f"board {b}: {len(onsets[b])} taps detected, {target} expected (double taps? too soft?)")
-    if len(onsets) == 2:
-        a, b = onsets.values()
-        stats["paired"] = len(pair_onsets(a, b, FS))
-        if stats["paired"] < 0.9 * min(len(a), len(b)):
-            warnings.append(f"only {stats['paired']} taps paired between boards (one board not hearing the taps?)")
+    if len(onsets) >= 2:
+        stats["paired"] = len(next(iter(match_onsets(onsets, FS).values())))
+        if stats["paired"] < 0.9 * min(len(o) for o in onsets.values()):
+            warnings.append(
+                f"only {stats['paired']} taps heard by all boards (one board not hearing the taps?)"
+            )
     return stats, warnings
 
 
@@ -238,6 +240,10 @@ def main() -> None:
     ap.add_argument("--session", required=True, help="<date>_<surface>_<setup>, e.g. 20261110_desk1_s1")
     ap.add_argument("--ports", default="A=/dev/ttyACM0", help="board=port pairs, e.g. A=/dev/ttyACM0,B=/dev/ttyACM1")
     ap.add_argument("--zones", type=int, help="guided mode: record zones z0..z<N-1> in a random order")
+    ap.add_argument(
+        "--points",
+        help="guided mode: record the tap points of a COLUMNSxROWS grid (p<column>_<row>) in a random order",
+    )
     ap.add_argument("--label", help="single take with this label (z3, noise_speech, ...)")
     ap.add_argument("--taps", type=int, default=25, help="taps per take (guided mode stops when reached)")
     ap.add_argument("--seconds", type=float, default=45.0, help="maximum duration of a take")
@@ -247,8 +253,9 @@ def main() -> None:
     ap.add_argument("--surface", default="", help="session.json: surface description (first run)")
     ap.add_argument("--layout", default="", help="session.json: table size, grid, board positions (first run)")
     args = ap.parse_args()
-    if bool(args.zones) == bool(args.label):
-        ap.error("give either --zones (guided) or --label (single take)")
+    if sum(bool(x) for x in (args.zones, args.points, args.label)) != 1:
+        ap.error("give one of --zones or --points (guided) or --label (single take)")
+    guided = bool(args.zones or args.points)
 
     session_dir = DATA / args.session
     session_dir.mkdir(parents=True, exist_ok=True)
@@ -270,18 +277,24 @@ def main() -> None:
     for b, r in readers.items():
         print(f"board {b} on {r.port}: {r.info or 'no info frame yet (reopen the port if this persists)'}")
 
-    labels = [args.label] if args.label else random.sample([f"z{i}" for i in range(args.zones)], args.zones)
-    if args.zones:
-        print("zone order for this session:", " ".join(labels))
+    if args.points:
+        columns, rows = (int(n) for n in args.points.lower().split("x"))
+        labels = random.sample([f"p{c:02d}_{r:02d}" for r in range(rows) for c in range(columns)], columns * rows)
+    elif args.zones:
+        labels = random.sample([f"z{i}" for i in range(args.zones)], args.zones)
+    else:
+        labels = [args.label]
+    if guided:
+        print("order for this session:", " ".join(labels))
     try:
         for label in labels:
             while True:
-                takes = record_one(label, readers, args, prompt=bool(args.zones))
-                stats, warnings = check_take(takes, readers, args.taps if args.zones else None)
+                takes = record_one(label, readers, args, prompt=guided)
+                stats, warnings = check_take(takes, readers, args.taps if guided else None)
                 print("  " + ", ".join(f"{k}={v}" for k, v in stats.items()))
                 for w in warnings:
                     print("  ⚠", w)
-                answer = input("  [k]eep / [r]edo / [s]kip? ").strip().lower() if args.zones else "k"
+                answer = input("  [k]eep / [r]edo / [s]kip? ").strip().lower() if guided else "k"
                 if answer.startswith("r"):
                     continue
                 if not answer.startswith("s"):
