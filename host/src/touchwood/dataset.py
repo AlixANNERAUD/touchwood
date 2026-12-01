@@ -101,7 +101,7 @@ def load_recordings(root: Path, tol_s: float = 0.03, boards: tuple[str, ...] | N
         out["group"].append(np.full(n, session))
         print(f"{session}/{label}_{stamp}: {n} taps")
     if not out:
-        raise FileNotFoundError(f"no recordings under {Path(root).resolve()}")
+        raise FileNotFoundError(f"no takes with boards {list(boards)} under {Path(root).resolve()}")
     return {k: np.concatenate(v) for k, v in out.items()}, labels
 
 

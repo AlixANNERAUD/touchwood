@@ -20,7 +20,7 @@ flowchart LR
 **Design.** We record the dataset once, and we choose the precision and the board configuration afterwards.
 
 - Each tap has the label of its point. The points are the centres of 10 cm squares over the whole table, so they can be merged into zones of 10, 20, 40 or 80 cm (§4).
-- Four boards record every tap at the same time. Any subset of 1, 2 or 3 boards can then be tested without a new recording.
+- Four boards record every tap at the same time. Any subset of 1, 2, 3 or 4 boards can then be tested without a new recording.
 
 ---
 
@@ -29,7 +29,7 @@ flowchart LR
 **Equipment**
 
 - 4× Arduino Nano 33 BLE **Sense**, all of the **same revision** (see "Flash and identify the boards" below). Name them **A**, **B**, **C** and **D**.
-- 4 USB data cables (not charge-only), long enough to reach the near side of the table from the computer. If the computer has fewer than 4 free ports, use a powered USB hub and look for dropped blocks (§5).
+- 4 USB data cables (not charge-only), long enough to reach the near side of the table from the computer. If the computer has fewer than 4 free ports, use a powered USB hub. If blocks are dropped (§5), move one board from the hub to a port of the computer.
 - Laptop with this repository (`host/` environment synced, `firmware/` builds).
 - Masking tape (about 40 m) and a marker, a tape measure, a set square, thin double-sided tape or Blu-Tack, and gaffer tape for the cables.
 
@@ -79,7 +79,7 @@ The table is 80 × 160 cm: 160 cm wide and 80 cm deep, as seen by the operator, 
 | C | (110, 70) | near edge, right |
 | D | (50, 70) | near edge, left |
 
-To scale, 1 character = 5 cm (`.` = tap point, `x` = centre of the table, seen from above):
+Approximately to scale, 1 character = about 5 cm (`.` = tap point, `x` = centre of the table, seen from above):
 
 ```
 +-------------------------------+
@@ -105,12 +105,12 @@ To scale, 1 character = 5 cm (`.` = tap point, `x` = centre of the table, seen f
 **Why this layout.** `scripts/board_layout.py` scores candidate layouts with a geometric model, and this layout has the best score. The model has three parts:
 
 - **One board.** The table is symmetric about its two centre lines, x = 80 and y = 40. A board on a centre line receives the same signal from two mirror-image taps. Each board is 20 cm or more from both lines.
-- **Two boards.** Timing and energy give the distance from each board to the tap. Two distances give two positions, mirror images across the line through the two boards. So a pair is ambiguous where its mirror images fall on the table. Here, 36 % of the table on average, against 73 % for a centre board with three boards at the edge midpoints.
-- **Three or four boards.** Three distances give one position. Two neighbouring points (10 cm apart) are on average 8.8 cm apart in distance space with three boards, and 10.9 cm with four. Corner boards give 7.0 cm and 8.9 cm.
+- **Two boards.** The model assumes that timing and energy give the distance from each board to the tap. The timing needs the synchronisation below; a model with energy only was not checked. Two distances give two positions, mirror images across the line through the two boards. So a pair is ambiguous where its mirror images fall on the table. Here, 36 % of the table on average, against 73 % for a centre board with three boards at the edge midpoints.
+- **Three or four boards.** Three distances give one position. The resolution score is the 10th percentile of the separation in distance space of two neighbouring points (10 cm apart), averaged over the board subsets. It is 8.8 cm with three boards and 10.9 cm with four. Corner boards give 7.0 cm and 8.9 cm.
 
-The model ignores the vibration modes of the table, the legs and the attenuation in the wood. It ranks layouts; it does not predict accuracy.
+The model ignores the vibration modes of the table, the legs and the attenuation in the wood. It ranks layouts. It does not predict accuracy. The search is random: with its default 8 restarts it finds this layout.
 
-- **Legs and frame.** Keep each board 10 to 15 cm away from a leg or a crossbar: they damp the vibrations. If a position is too close, move the board to the next free crossing, and write the new position down.
+- **Legs and frame.** Keep each board 10 to 15 cm away from a leg or a crossbar: they damp the vibrations. If a position is too close, move the board to the next free crossing, and write the new position down. The layout then differs from the scored one: run `scripts/board_layout.py` with the new positions to compare.
 - Fix the boards **rigidly**: thin double-sided tape or Blu-Tack, pressed hard. Thick foam tape damps the vibrations.
 - Use the **same orientation** for all boards (§1).
 - **Draw the outline** of each board with a marker, so it can be put back in the same place.
@@ -120,7 +120,7 @@ The 4 points around each board are 7 cm from it. Their taps can be very loud: `r
 
 **Measure and write down** (it goes into `--layout`): the material and thickness of the table, the position of each board, and the position of the legs.
 
-**Synchronisation.** The time difference of arrival (TDOA) between boards needs clocks aligned to tens of microseconds. USB data arrives with a jitter of about one millisecond. A synchronisation from the USB start-of-frame packets, which all boards on one computer receive at the same time, is planned in the firmware. It needs no extra hardware. Until it exists, recordings have no TDOA.
+**Synchronisation.** The time difference of arrival (TDOA) between boards needs clocks aligned to tens of microseconds. USB data arrives with a jitter of about one millisecond. A synchronisation from the USB start-of-frame packets is planned in the firmware. All devices on one USB host controller receive these packets at the same time, so it needs no extra hardware. Boards on two different controllers are not synchronised: plug the four boards into ports of the same controller (or into one hub). Until this synchronisation exists, recordings have no TDOA.
 
 ---
 
@@ -241,7 +241,7 @@ That gives 1920 taps per session (1280 finger, 640 knuckle), recorded by each of
 |---|---|---|
 | `imu_A=… imu_dropped_A=0, taps_A=10 … paired=10` | all good | `k` |
 | `taps detected, 10 expected` | double taps, too soft, or a noise counted as a tap | `r` |
-| `dropped blocks` | USB could not keep up | close other apps, use another USB port (not a hub), `r` |
+| `dropped blocks` | USB could not keep up | close other apps, move the board from the hub to a port of the computer, `r` |
 | `IMU samples dropped` / `IMU FIFO overrun` | USB or firmware could not keep up with the IMU | same as dropped blocks, `r` |
 | `no IMU data received` | the info frame announces an IMU but none arrived | reflash `acquisition`, reopen the port |
 | `clipping` | the tap is too strong for the microphone | tap softer, `r` |
@@ -270,7 +270,7 @@ That gives 1920 taps per session (1280 finger, 640 knuckle), recorded by each of
 
 - **No microsecond synchronisation between boards.** Each board's tap window starts at the onset *that board* detected, exactly as each board will do on its own at run time. The energy ratio between boards is kept, but the time difference of arrival (TDOA) is not. TDOA needs the synchronisation from the USB start-of-frame packets (§2), which is not in the firmware yet.
 - **IMU on Rev1 boards only** (see §1). The audio/IMU alignment through the board timestamps is not verified with a sharp event yet.
-- `load_recordings` keeps a tap only if every board heard it. A tap that one board missed is lost for all board subsets.
+- `load_recordings` keeps a tap only if every loaded board heard it. A tap that one loaded board missed is dropped from that load.
 - Onset detection uses an energy threshold (`touchwood/taps.py`). Very soft taps may be missed. That is acceptable: the board will not see them either.
 
 ## 8. Troubleshooting

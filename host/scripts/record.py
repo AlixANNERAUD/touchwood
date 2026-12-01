@@ -261,7 +261,7 @@ def main() -> None:
         except ValueError:
             grid = ()
         if len(grid) != 2 or not all(1 <= n <= 100 for n in grid):
-            ap.error("--points needs COLUMNSxROWS, each from 1 to 100, for example 12x6")
+            ap.error("--points needs COLUMNSxROWS, each from 1 to 100, for example 16x8")
 
     session_dir = DATA / args.session
     session_dir.mkdir(parents=True, exist_ok=True)

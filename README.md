@@ -82,7 +82,7 @@ flowchart LR
     A <-. "optional GPIO sync wire<br/>(µs alignment, for TDOA)" .-> B
 ```
 
-Put the boards far apart: the further apart they are, the stronger the cues. Keep each board away from the two centre lines of the table: on a centre line, a board receives the same signal from two mirror-image taps. The dataset compares pairs along one edge, across the table and on a diagonal, before we fix the layout of the deployed system. In this section, A is the main board and B the secondary board of the deployed system. In the dataset, A to D are names of positions (`host/DATASET.md` §2).
+Put the boards far apart: the further apart they are, the stronger the cues. Keep each board away from the two centre lines of the table: on a centre line, a board receives the same signal from two mirror-image taps. The dataset compares pairs along one edge, across the table and on a diagonal, before we fix the layout of the deployed system. In this section, A is the main board and B the secondary board of the deployed system. In the dataset, A to D are the names of the four boards, after their positions (`host/DATASET.md` §2).
 
 For the dataset, **four boards record every tap at the same time**: two near the far edge and two near the operator edge, staggered, all 20 cm or more from the centre lines. `host/scripts/board_layout.py` chose these positions with a geometric score ([`host/DATASET.md`](host/DATASET.md) §2). Configurations with 1, 2, 3 or 4 boards are then compared on the same taps, without a new recording.
 
@@ -173,7 +173,7 @@ The deliverable is a **cumulative ablation table**: the same model, step by step
 
 | Step | Accuracy | Parameters | Flash | RAM (arena) | On-device latency | Energy / inference |
 |---|---|---|---|---|---|---|
-| Teacher (float32, PC/Jetson) | | | ❌ doesn't fit | | | |
+| Teacher (float32, PC/Jetson) | | | ❌ does not fit | | | |
 | Student, trained from scratch | | | | | | |
 | Student + knowledge distillation | | | | | | |
 | + structured pruning / low-rank (SVD) | | | | | | |
@@ -207,7 +207,7 @@ Checklist:
 - [ ] Data logger: firmware that streams raw samples, plus a Python script that saves labelled taps from **all boards at once** (all on USB).
   - ✅ Written, *not yet tested on hardware*: `firmware/acquisition` (continuous microphone) + `host/scripts/record.py`. IMU streaming is still TODO.
   - Alignment on the PC is fine for energy ratios and fingerprints, but **not** for TDOA, because of USB jitter.
-  - If we want to test TDOA, add the GPIO synchronisation wire and its firmware support before the first session: it cannot be added to recordings afterwards.
+  - For TDOA, the boards need a common time base before the first session: it cannot be added to recordings afterwards. The plan is a synchronisation from the USB start-of-frame packets, with no extra hardware ([`host/DATASET.md`](host/DATASET.md) §2). A GPIO synchronisation wire is the fallback.
 - [ ] Record Phase 0 of [`host/DATASET.md`](host/DATASET.md): the 128 points × 5 taps, finger only, with the four boards.
 - [ ] Plot spectrograms and gyroscope traces per zone. Can we see a difference by eye? (`host/notebooks/01_feasibility.ipynb`)
 - [ ] Quick k-NN / random forest on:
@@ -253,7 +253,7 @@ Swap and review each other's work regularly.
 | IMU signal too weak for direction | Lighter surface, knuckle taps, piezo plan B, accept a microphone-only model |
 | Fingerprint drift (objects on table, board moved) | Varied data, augmentation, few-shot calibration (stretch) |
 | Microphone / IMU synchronisation (different rates, I²C latency) | Align both windows on the detected onset; use the IMU FIFO (first in, first out) buffer |
-| Synchronisation between boards too poor for TDOA (BLE jitter ~ms) | Rely on energy ratio and fingerprints, which only need coarse synchronisation; a GPIO synchronisation wire; radio timestamping as a stretch goal |
+| Synchronisation between boards too poor for TDOA (BLE jitter ~ms) | Rely on energy ratio and fingerprints, which only need coarse synchronisation; for the dataset, a synchronisation from the USB start-of-frame packets (a GPIO wire as fallback); radio timestamping as a stretch goal |
 | BLE link adds latency or drops packets | Late fusion fallback (A decides alone if B's message is late); measure the end-to-end latency |
 | Model already tiny, so little left to compress | Start from a deliberately large teacher; report the full trade-off curve |
 | Rust toolchain eats the schedule | Workspace already builds (acquisition + inference). Fallback: Arduino C++ / TFLite Micro for whatever blocks |

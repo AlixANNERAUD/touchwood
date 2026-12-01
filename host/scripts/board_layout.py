@@ -85,7 +85,7 @@ def mirror_ambiguity(a, b):
 
 
 def collinear_pair(B):
-    """For 3 boards nearly on one line, the two outer boards (else None)."""
+    """For 3 boards less than 5 cm from one line, two of them, which define that line (else None)."""
     for i, j in itertools.combinations(range(len(B)), 2):
         k = 3 - i - j if len(B) == 3 else None
         if k is None:
@@ -157,7 +157,7 @@ def search(family, seed, iters=3000):
         cand[k] += rng.normal(0, step, 2)
         cand = snap(cand)
         if family == "centre+edges" and k > 0:
-            # keep edge boards within 12 cm of an edge
+            # keep edge boards within 10 cm of an edge
             x, y = cand[k]
             if min(x, W - x, y, D - y) > 10:
                 continue
