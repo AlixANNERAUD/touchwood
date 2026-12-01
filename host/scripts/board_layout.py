@@ -1,4 +1,4 @@
-"""Score and search the positions of N boards (4 by default) under an 80 x 160 cm table (host/DATASET.md §2).
+"""Score and search the positions of N boards (3 by default) under an 80 x 160 cm table (host/DATASET.md §2).
 
 Geometric model only: no vibration modes, legs or attenuation. It ranks layouts; it does not
 predict accuracy.
@@ -188,11 +188,11 @@ def report(name, B):
         )
 
 
-LAYOUT_4 = {"A": (30, 10), "B": (130, 10), "C": (110, 70), "D": (50, 70)}  # host/DATASET.md
+LAYOUT = {"A": (30, 70), "B": (140, 60), "C": (50, 10)}  # session 20261201_table1_s1 (as glued)
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Score and search the positions of N boards under the table.")
-    ap.add_argument("--boards", type=int, default=4, help="number of boards, 2 to 4 (default 4)")
+    ap.add_argument("--boards", type=int, default=3, help="number of boards, 2 to 4 (default 3)")
     ap.add_argument("--restarts", type=int, default=8, help="random restarts per family (default 8)")
     args = ap.parse_args()
     n = args.boards
@@ -200,16 +200,14 @@ if __name__ == "__main__":
         ap.error("--boards must be 2, 3 or 4 (the centre+edges family uses one table side per edge board)")
     if args.restarts < 1:
         ap.error("--restarts must be 1 or more")
-    if n == 4:
+    if n == 3:
+        report("three corners", [(10, 10), (150, 10), (10, 70)])
+        report("centre + 2 midpoints", [(80, 40), (10, 40), (150, 40)])
+        report("all on the far edge", [(10, 10), (80, 10), (150, 10)])
+        report("A, B, C (as glued)", list(LAYOUT.values()))
+    elif n == 4:
         report("corners", [(10, 10), (150, 10), (150, 70), (10, 70)])
         report("centre + 3 midpoints", [(80, 40), (10, 40), (150, 40), (80, 10)])
-        report("all on the far edge", [(10, 10), (60, 10), (100, 10), (150, 10)])
-        report("A, B, C, D (DATASET.md)", list(LAYOUT_4.values()))
-    else:
-        # The best subset of the four-board layout: the layout to use if a board is missing.
-        subsets = [(layout_score([LAYOUT_4[x] for x in names]), names) for names in itertools.combinations(LAYOUT_4, n)]
-        names = max(subsets)[1]
-        report(f"best {n} of A-D: {''.join(names)}", [LAYOUT_4[x] for x in names])
     for family in ("centre+edges", "free"):
         results = sorted((search(family, s, n) for s in range(args.restarts)), key=lambda r: -r[0])
         report(f"best {family}", results[0][1])
