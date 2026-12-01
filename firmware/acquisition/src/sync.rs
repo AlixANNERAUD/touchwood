@@ -14,10 +14,16 @@
 //!   the fork endpoint, to `TIMER4.TASKS_COUNT`. The register `CC[1]` always holds the time of
 //!   the latest end of a PDM buffer. `TIMER4` counts these events, to detect a missed block.
 //!
-//! The PDM driver of `embassy-nrf` does not use the PPI. It does not clear `EVENTS_SOF` and it
-//! does not enable the SOF interrupt, so the PPI path is independent from the driver. Do not
-//! enable the SOF interrupt: the USB interrupt handler of `embassy-nrf` does not clear this
-//! event, so the interrupt would fire again at once, forever.
+//! The PDM driver of `embassy-nrf` does not use the PPI. The USB driver of `embassy-nrf` does
+//! not clear `EVENTS_SOF` and does not enable the SOF interrupt, so the PPI path is independent
+//! from both drivers. Do not enable the SOF interrupt: the USB interrupt handler does not clear
+//! this event, so the interrupt would fire again at once, forever.
+//!
+//! Two end events can occur before the PDM driver polls (the callback runs 16 ms late). The
+//! driver then calls the callback once, and the PDM overwrites the previous buffer. One block
+//! of audio is lost, and the sequence number of the next block does not show it. `TIMER4`
+//! counts all end events, so the firmware knows the hardware index of each block. It sends this
+//! index in the sync frame, and the host finds the lost block from it.
 use core::ptr::NonNull;
 
 use embassy_nrf::peripherals::{PPI_CH0, PPI_CH1, TIMER3, TIMER4};
@@ -25,18 +31,27 @@ use embassy_nrf::ppi::{Event, Ppi};
 use embassy_nrf::timer::{Frequency, Timer};
 use embassy_nrf::{pac, Peri};
 
+/// Timer ticks in one USB frame (1 ms).
+const TICKS_PER_FRAME: u32 = 16_000;
 /// A SOF packet newer than this many timer ticks (10 us) may not be in `FRAMECNTR` yet.
+/// ASSUMPTION: the data sheet does not give the delay between `EVENTS_SOF` and the update of
+/// `FRAMECNTR`, nor their order. The value is a margin that nobody measured on a board.
 const MIN_SOF_AGE: u32 = 160;
-/// A SOF packet older than this many timer ticks (1.25 ms) means that the host sends no SOF.
-const MAX_SOF_AGE: u32 = 20_000;
+/// A SOF packet older than this is too close to the next one: the next packet may arrive between
+/// the two reads, with the same unknown order. The firmware waits for the next packet instead.
+const MAX_SOF_AGE: u32 = TICKS_PER_FRAME - MIN_SOF_AGE;
 /// Attempts to read a SOF packet and its frame number without a new SOF packet in between.
-const SOF_ATTEMPTS: usize = 4;
+/// Without any SOF packet (bus suspended), all attempts fail and the block has no sync frame.
+const SOF_ATTEMPTS: usize = 6;
 /// Processor cycles of the wait before a new attempt (about 10 us at 64 MHz).
 const RETRY_CYCLES: u32 = 640;
 
 /// Times that belong to one audio block.
 #[derive(Clone, Copy)]
 pub struct SyncPoint {
+    /// Index of the block counted by the hardware: the number of end events before this one.
+    /// It equals the block sequence number, plus the blocks that an overrun lost.
+    pub block: u32,
     /// Timer ticks when the PDM finished the buffer of the block.
     pub end_ticks: u32,
     /// USB frame number (11 bit) of the latest SOF packet.
@@ -95,7 +110,8 @@ impl SyncClock {
 
     /// Times of the audio block `seq`, if they are reliable. Call it once per block, from the PDM
     /// callback. It returns `None` when the callback ran after a second end of buffer (the
-    /// capture register then holds the time of the newer buffer), or when no SOF packet arrived.
+    /// capture register then holds the time of the newer buffer, and the data of this block is
+    /// not known), or when no SOF packet was found.
     pub fn block(&mut self, seq: u32) -> Option<SyncPoint> {
         let before = self.counter.cc(0).capture();
         let end_ticks = self.timer.cc(1).read();
@@ -108,6 +124,7 @@ impl SyncClock {
         }
         let (frame, sof_ticks) = self.sof()?;
         Some(SyncPoint {
+            block: seq.wrapping_add(self.missed),
             end_ticks,
             frame,
             sof_ticks,
@@ -118,7 +135,8 @@ impl SyncClock {
     ///
     /// `FRAMECNTR` and `CC[0]` are two separate reads. They belong together if no SOF packet
     /// arrived between the two reads of `FRAMECNTR`, and if the SOF packet is older than the
-    /// delay between the SOF event and the update of `FRAMECNTR`.
+    /// delay between the SOF event and the update of `FRAMECNTR` (not documented: see
+    /// `MIN_SOF_AGE`) and younger than one frame minus that delay.
     fn sof(&self) -> Option<(u16, u32)> {
         for _ in 0..SOF_ATTEMPTS {
             let first = pac::USBD.framecntr().read().framecntr();
@@ -126,9 +144,10 @@ impl SyncClock {
             let now = self.timer.cc(2).capture();
             let second = pac::USBD.framecntr().read().framecntr();
             let age = now.wrapping_sub(ticks);
-            if age < MIN_SOF_AGE {
+            if !(MIN_SOF_AGE..=MAX_SOF_AGE).contains(&age) {
+                // Too new or too old: the next packet is about to arrive. Wait for it.
                 cortex_m::asm::delay(RETRY_CYCLES);
-            } else if age <= MAX_SOF_AGE && first == second {
+            } else if first == second {
                 return Some((second, ticks));
             }
         }

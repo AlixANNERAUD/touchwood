@@ -20,11 +20,13 @@
 //!   gyroscope X, Y, Z, raw LSB) at 952 Hz. The sequence number is the index of the first
 //!   sample of the frame.
 //! - sync: sent right after the audio frame of the same block, with the same sequence number.
-//!   The payload is 14 bytes: the block sequence number (`u32`), the ticks of the 16 MHz
+//!   The payload is 14 bytes: the hardware block index (`u32`), the ticks of the 16 MHz
 //!   hardware timer when the PDM finished the buffer of the block (`u32`), the USB frame number
 //!   of the latest start-of-frame (SOF) packet (`u16`, 11 bits used), and the ticks of the same
-//!   timer when this packet arrived (`u32`). See `sync.rs`. A block has no sync frame if its
-//!   times are not reliable.
+//!   timer when this packet arrived (`u32`). The hardware block index is the number of buffers
+//!   that the PDM finished before this one. It equals the sequence number of the frame, plus
+//!   the buffers that a PDM overrun lost without a gap in the sequence numbers. See `sync.rs`.
+//!   A block has no sync frame if its times are not reliable.
 //!
 //! Timestamps are in microseconds of the board clock (wraps after ~71 minutes). They give the
 //! end of the frame: when the audio block was complete, or when the IMU FIFO level was read
@@ -68,7 +70,7 @@ const TYPE_INFO: u8 = 0;
 const TYPE_AUDIO: u8 = 1;
 const TYPE_IMU: u8 = 2;
 const TYPE_SYNC: u8 = 3;
-/// Sync payload: block sequence number, end ticks, USB frame number, SOF ticks.
+/// Sync payload: hardware block index, end ticks, USB frame number, SOF ticks.
 const SYNC_LEN: usize = 4 + 4 + 2 + 4;
 const FLAG_OVERRUN: u8 = 0x01;
 /// IMU FIFO read period. The FIFO fills in ~33 ms, so this leaves a margin for USB stalls.
@@ -289,7 +291,7 @@ async fn send_sync(tx: &mut Tx, seq: u32, point: &SyncPoint) -> Result<(), Endpo
     let mut frame = [0u8; HEADER + SYNC_LEN];
     encode_header(&mut frame, TYPE_SYNC, 0, seq, SYNC_LEN);
     let payload = &mut frame[HEADER..];
-    payload[0..4].copy_from_slice(&seq.to_le_bytes());
+    payload[0..4].copy_from_slice(&point.block.to_le_bytes());
     payload[4..8].copy_from_slice(&point.end_ticks.to_le_bytes());
     payload[8..10].copy_from_slice(&point.frame.to_le_bytes());
     payload[10..14].copy_from_slice(&point.sof_ticks.to_le_bytes());
