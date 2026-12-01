@@ -36,7 +36,17 @@ def test_recordings_without_sync_frames_still_load(tmp_path):
     assert "audio_A" in raw and np.isfinite(raw["t_A"]).all() and np.isfinite(raw["t_B"]).all()
 
 
-def test_a_take_without_sync_frames_gets_nan(tmp_path):
+def test_mixed_sync_and_host_time_does_not_mix_clocks(tmp_path):
+    rng = np.random.default_rng(11)
+    a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0, sync=True)
+    b = board_arrays(rng, start_ms=120.0, timer_ppm=-25, taps=TAP_SECONDS, delay_ms=1.5, sync=False)
+    write_take(tmp_path, "s1", "p00_00", "101010", {"A": a, "B": b})
+    raw, _ = load_recordings(tmp_path)
+    assert np.isfinite(raw["t_A"]).all() and np.isfinite(raw["t_B"]).all()
+    assert np.all(raw["time_source"] == "host_arrival_time")
+
+
+def test_a_take_without_sync_frames_uses_host_time(tmp_path):
     rng = np.random.default_rng(2)
     for stamp, sync in (("101010", True), ("101111", False)):
         a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0, sync=sync)
@@ -47,7 +57,7 @@ def test_a_take_without_sync_frames_gets_nan(tmp_path):
     assert np.isfinite(raw["t_A"]).all() and np.isfinite(raw["t_B"]).all()
 
 
-def test_a_take_that_cannot_be_aligned_gets_nan(tmp_path):
+def test_a_take_that_cannot_be_aligned_uses_available_host_time(tmp_path):
     rng = np.random.default_rng(3)
     for stamp, host_time in (("101010", True), ("101111", False)):
         a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0, host_time=host_time)
@@ -55,8 +65,7 @@ def test_a_take_that_cannot_be_aligned_gets_nan(tmp_path):
         write_take(tmp_path, "s1", "p00_00", stamp, {"A": a, "B": b})
     raw, _ = load_recordings(tmp_path)
     finite = np.isfinite(raw["t_A"])
-    finite_b = np.isfinite(raw["t_B"])
-    assert finite.all() and finite_b[:7].all() and not finite_b[7:].any()
+    assert finite[:7].all() and not finite[7:].any()
 
 
 def test_a_take_with_a_hidden_overrun_keeps_its_shared_time(tmp_path):
@@ -68,7 +77,7 @@ def test_a_take_with_a_hidden_overrun_keeps_its_shared_time(tmp_path):
     assert np.all(np.abs(raw["t_B"] - raw["t_A"] - 1.5) <= 2.5)
 
 
-def test_a_take_with_an_unreliable_clock_gets_nan(tmp_path):
+def test_a_take_with_an_unreliable_clock_uses_host_time(tmp_path):
     rng = np.random.default_rng(5)
     for stamp, index in (("101010", True), ("101111", False)):
         a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0)
@@ -82,7 +91,7 @@ def test_a_take_with_an_unreliable_clock_gets_nan(tmp_path):
     assert np.array_equal(finite, np.isfinite(raw["t_B"]))
 
 
-def test_a_take_aligned_far_from_the_host_times_gets_nan(tmp_path):
+def test_a_take_aligned_far_from_the_host_times_uses_host_time(tmp_path):
     rng = np.random.default_rng(6)
     for stamp, shift_s in (("101010", 0.0), ("101111", 0.05)):
         a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0)

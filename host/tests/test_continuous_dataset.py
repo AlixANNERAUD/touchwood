@@ -25,6 +25,7 @@ def test_continuous_labels_host_time_and_imu(tmp_path):
     rng = np.random.default_rng(42)
     a = _with_imu(board_arrays(rng, start_ms=0, timer_ppm=0, taps=[1.0, 2.0], delay_ms=0, sync=False), 10000)
     b = _with_imu(board_arrays(rng, start_ms=30, timer_ppm=0, taps=[1.0, 2.0], delay_ms=1.5, sync=False), 10000)
+    a["imu"][1084, 0] = 1000
     write_take(tmp_path, "s1", "continuous", "1", {"A": a, "B": b})
     starts_a = [round((seconds * 1000 - 0) * 16) for seconds in (1.0, 2.0)]
     starts_b = [round((seconds * 1000 + 1.5 - 30) * 16) for seconds in (1.0, 2.0)]
@@ -37,6 +38,7 @@ def test_continuous_labels_host_time_and_imu(tmp_path):
     assert labels == ["p00_01", "p00_02"]
     assert raw["audio_A"].shape == (2, 800)
     assert raw["imu_A"].shape == (2, IMU_LEN, 6)
+    assert int(np.nanargmax(np.abs(raw["imu_A"][0, :, 0]))) == 4
     assert np.all(raw["time_source"] == "host_arrival_time")
     assert np.median(raw["t_B"] - raw["t_A"]) == pytest.approx(1.5, abs=0.2)
     assert prepare(raw, ("A", "B"), use_imu=True)["imu_A"].shape == (2, 1, IMU_LEN, 6)
@@ -77,7 +79,7 @@ def test_sequence_gap_is_rejected_with_a_clear_error(tmp_path):
     a["seq"] = a["seq"].copy()
     a["seq"][100:] += 1
     write_take(tmp_path, "s1", "p00_00", "3", {"A": a, "B": b})
-    with pytest.raises(FileNotFoundError, match="no takes"):
+    with pytest.raises(FileNotFoundError, match="no usable takes"):
         load_recordings(tmp_path, boards=("A", "B"))
 
 
@@ -88,7 +90,7 @@ def test_dropped_imu_frame_is_rejected_with_a_clear_error(tmp_path):
     a["imu_frame_seq"] = a["imu_frame_seq"].copy()
     a["imu_frame_seq"][20:] += 1
     write_take(tmp_path, "s1", "p00_00", "4", {"A": a, "B": b})
-    with pytest.raises(FileNotFoundError, match="no takes"):
+    with pytest.raises(FileNotFoundError, match="no usable takes"):
         load_recordings(tmp_path, boards=("A", "B"))
 
 
@@ -100,3 +102,38 @@ def test_missing_label_onset_column_is_clear(tmp_path):
     (tmp_path / "s1" / "continuous_labels.csv").write_text("label,onset_A\np00_00,16000\n")
     with pytest.raises(ValueError, match="no onset columns"):
         load_recordings(tmp_path, boards=("A", "B"))
+
+
+def test_nan_imu_rows_are_removed_before_prepare(tmp_path):
+    rng = np.random.default_rng(48)
+    a = _with_imu(board_arrays(rng, start_ms=0, timer_ppm=0, taps=[1.0, 2.0], delay_ms=0, sync=False), 10000)
+    b = _with_imu(board_arrays(rng, start_ms=30, timer_ppm=0, taps=[1.0, 2.0], delay_ms=0, sync=False), 10000)
+    write_take(tmp_path, "s1", "continuous", "6", {"A": a, "B": b})
+    with (tmp_path / "s1" / "continuous_labels.csv").open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["label", "onset_A", "onset_B"])
+        writer.writeheader()
+        writer.writerow({"label": "p00_00", "onset_A": 16000, "onset_B": 16000})
+        writer.writerow({"label": "p00_01", "onset_A": 32000, "onset_B": 32000})
+    raw, _ = load_recordings(tmp_path, boards=("A", "B"))
+    raw["imu_A"] = raw["imu_A"].astype(float)
+    raw["imu_A"][1, 0, 0] = np.nan
+    prepared = prepare(raw, ("A", "B"), use_imu=True)
+    assert prepared["audio_A"].shape[0] == 1
+
+
+def test_host_time_uses_sync_block_after_hidden_audio_overrun(tmp_path):
+    rng = np.random.default_rng(49)
+    a = board_arrays(rng, start_ms=0, timer_ppm=0, taps=[1.0, 2.5], delay_ms=0, lost=(100,))
+    b = board_arrays(rng, start_ms=30, timer_ppm=0, taps=[1.0, 2.5], delay_ms=0)
+    for field in ("sync_end_ticks", "sync_frame", "sync_sof_ticks"):
+        del a[field]
+    write_take(tmp_path, "s1", "continuous", "7", {"A": a, "B": b})
+    onset_a = [16000, 40000 - 256]
+    onset_b = [15520, 39520]
+    with (tmp_path / "s1" / "continuous_labels.csv").open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["label", "onset_A", "onset_B"])
+        writer.writeheader()
+        for index in range(2):
+            writer.writerow({"label": f"p00_0{index}", "onset_A": onset_a[index], "onset_B": onset_b[index]})
+    raw, _ = load_recordings(tmp_path, boards=("A", "B"))
+    assert raw["t_A"][1] - raw["t_A"][0] == pytest.approx(1500, abs=3)

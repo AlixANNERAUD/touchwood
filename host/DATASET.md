@@ -232,6 +232,8 @@ exists.
 Sync data has priority. The host fit has about 0.1 ms local precision, but its residual wanders by
 up to 0.7 ms in this take and reaches about 1.4 ms on the IMU, or about two IMU samples. A take
 with a gap in its audio sequence or IMU frame sequence is rejected with a message.
+Older takes without `sync_block` cannot expose a hidden microphone overrun. Their host-time fit
+uses the contiguous audio sequence and can shift taps after such an overrun.
 
 **Board subsets.** `load_recordings(boards=...)` loads the given boards and keeps a tap only if all of them heard it. Configurations worth comparing:
 
@@ -245,6 +247,7 @@ with a gap in its audio sequence or IMU frame sequence is rejected with a messag
 **Current limitations of the loader.**
 
 - A continuous take needs its labels CSV beside the NPZ files. Other takes use automatic onset detection.
+- `prepare(..., use_imu=True)` drops rows marked false by `imu_valid` before it returns model inputs.
 - It ignores the tap condition. Finger and knuckle taps of one point are in the same class. The condition of each take is in `takes.csv`.
 - Without `boards=`, it requires every board name found under `data/raw`. Move old sessions with other board names (for example the two-board `A`/`B` tests) out of `data/raw`.
 - `notebooks/02_training.ipynb` does not call `merge_points` yet: with point data, it trains one class per point. Add the zone grid and the board subset there before training.
