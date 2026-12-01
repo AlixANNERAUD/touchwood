@@ -68,9 +68,9 @@ async fn usb_task(mut device: UsbDevice<'static, UsbDriver>) -> ! {
 async fn main(spawner: Spawner) {
     let p = board::init();
     // The DWT cycle counter times each operator (see `Profiler`).
-    let mut core = cortex_m::Peripherals::take().unwrap();
-    core.DCB.enable_trace();
-    core.DWT.enable_cycle_counter();
+    let mut cp = cortex_m::Peripherals::take().unwrap();
+    cp.DCB.enable_trace();
+    cp.DWT.enable_cycle_counter();
     let _power = board::power_up_sensors(p.P0_22, p.P1_00, p.P0_17).await;
     let (device, mut serial) = board::usb_serial(p.USBD, "touchwood gesture");
     spawner.spawn(usb_task(device).unwrap());
@@ -89,6 +89,12 @@ async fn main(spawner: Spawner) {
 
     loop {
         serial.wait_connection().await;
+        // `wait_connection` returns as soon as the USB device is configured, also after the host
+        // closed the port: wait for DTR, which a program sets when it opens the port.
+        while !serial.dtr() {
+            board::handle_bootloader_touch(&serial);
+            embassy_time::Timer::after_millis(50).await;
+        }
         board::handle_bootloader_touch(&serial);
         let (graph, ctx) = match (&graph, &mut ctx) {
             (Ok(graph), Ok(ctx)) => (graph, ctx),
@@ -174,6 +180,13 @@ async fn session<A: nanoglia::Allocator, B: nanoglia::Allocator>(
     match classify_with(ctx, &TEST_WINDOWS[1], &mut profiler) {
         Ok(_) => {
             let mut total = 0u64;
+            if graph.operator_count() > MAX_OPERATORS {
+                say!(
+                    serial,
+                    "  only the first {MAX_OPERATORS} of {} operators are timed\r\n",
+                    graph.operator_count()
+                )?;
+            }
             for i in 0..graph.operator_count().min(MAX_OPERATORS) {
                 let cycles = profiler.cycles[i];
                 total += u64::from(cycles);

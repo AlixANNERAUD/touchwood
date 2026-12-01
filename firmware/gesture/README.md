@@ -13,7 +13,7 @@ whole Rust stack on a real model.
 | `ModelInit` | `Graph::load_in` + `init_execution_context_in` |
 | `ModelPrint*` | printed on connection: operators and kernels, input / output dims, type, scale, zero point, arena used |
 | `ModelSetInput(x, i)` | `classify()`: quantizes the float window with the input scale and zero point (rounding like `np.round`) |
-| `ModelRunInference` | `ctx.compute()` |
+| `ModelRunInference` | `ctx.compute_with()` in `classify_with()` (the observer of `classify()` does nothing) |
 | `ModelGetOutput(j)` | `classify()`: dequantized probabilities |
 | `Arduino_LSM9DS1` | `mod lsm9ds1`: gyroscope set up like `IMU.begin()` (119 Hz, ±2000 dps), values in dps |
 | `micros()` sampling loop | `Ticker`, one row every 2.37 ms (see below) |
@@ -89,7 +89,7 @@ A Rev2 board (BMI270 instead of the LSM9DS1) runs parts 1 and 2 only and says so
 
 ## Checked on the PC
 
-- Builds (nanoglia 0.3.0, only the model's operators): ~208 KB flash (80 KB of it is the model), ~26 KB static RAM (18 KB of it is the arena).
+- Builds (nanoglia 0.3.0, only the model's operators): ~208 KB flash with CMSIS-NN at `-Os` (80 KB of it is the model), ~26 KB static RAM (18 KB of it is the arena).
 - The same `.tflite` and test windows run through nanoglia **on the PC** give exactly the TensorFlow Lite
   probabilities: 7 of the 8 operators on CMSIS-NN (`conv2d_s8`, `max_pool2d_s8`, `fully_connected_s8`,
   `softmax_s8`), the reshape in Rust; graph 2.3 KB + context 14.4 KB.
@@ -107,13 +107,13 @@ window 3 | expected: up_down  | 0.000 0.000 0.000 0.996
 
 Measured on 1 December 2026 on a Rev1 board (LSM9DS1), 64 MHz.
 
-- Size: ~212 KB flash (80 KB of it is the model), ~26 KB static RAM. `Arena used: 16728 B of 18432 B` (graph
-  2272 B, context 14448 B), the same as on the PC.
+- Size: ~211 KB flash (80 KB of it is the model), ~26 KB static RAM (1 KB = 1024 bytes). `Arena used: 16728 B of
+  18432 B` (graph 2272 B, context 14448 B, and 8 B more that the arena reports), the same as on the PC.
 - Test windows: the board gives the reference probabilities above for the 4 windows, to the last printed digit.
   The output step is 1/256, so the int8 outputs are identical. 7 of the 8 operators run on CMSIS-NN with its DSP
   code paths (the `smlad` instructions are in the image). This is the first run of nanoglia's CMSIS-NN kernels on
   a board in this project.
-- Latency per window: **53.4 ms** with CMSIS-NN at `-O2`, **75.4 ms** at `-Os`. The workspace builds CMSIS-NN at
+- Latency per window: **53.4 ms** with CMSIS-NN at `-O2`, **75.5 ms** at `-Os` (41 % slower). The workspace builds CMSIS-NN at
   `-O2` (`[profile.release.package.nanoglia-cmsis-nn-sys]` in `../Cargo.toml`). The rest of the firmware stays at
   `opt-level = "s"`.
 
@@ -130,16 +130,16 @@ Cycles per operator (test window 1, model in flash):
 | 6 | `cmsis-nn/fully_connected_s8` (32 → 4) | 128 MAC | 3 k | 2 k | 2 k | 2 k |
 | 7 | `cmsis-nn/softmax_s8` | | 3 k | 3 k | 3 k | 3 k |
 | | **Total** | 550 k MAC | 4 829 k (75.5 ms) | 3 420 k (53.4 ms) | 3 440 k (53.8 ms) | 3 067 k (47.9 ms) |
-| | Image | | 209.3 KB | 215.9 KB | 219.1 KB | 219.1 KB |
+| | Image (`.bin`, 1 KB = 1024 bytes) | | 204.4 KB | 210.9 KB | 214.0 KB | 214.0 KB |
 
 The `-Os` value of operator 0 is the total minus the other operators: its line was lost on the serial port.
 
 - `-O2` gives the full gain. `-O3` adds flash and no speed.
-- Reading the weights from RAM instead of flash saves 11 %, mostly in operator 2 and the large fully connected
+- At `-O3`, reading the weights from RAM instead of flash saves 11 %, mostly in operator 2 and the large fully connected
   layer. The firmware keeps the model in flash.
 - The flash instruction cache (`NVMC.ICACHECNF`) is already on: the Arduino bootloader leaves it on. Setting it
   again changes nothing.
-- Operator 0 costs ~34 cycles per MAC, against ~4.4 for operator 2. With 1 input channel and a 3×1 kernel,
+- With CMSIS-NN at `-O2`, operator 0 costs ~34 cycles per MAC (~44 at `-Os`), against ~4.4 for operator 2. With 1 input channel and a 3×1 kernel,
   each output reads only 3 inputs, so CMSIS-NN spends most of the time on im2col and requantization, not on
   multiplications. The first convolution of the touchwood audio encoder also has 1 input channel (9-tap kernel,
   stride 2): measure it before choosing its shape.
