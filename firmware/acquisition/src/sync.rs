@@ -110,8 +110,8 @@ impl SyncClock {
 
     /// Times of the audio block `seq`, if they are reliable. Call it once per block, from the PDM
     /// callback. It returns `None` when the callback ran after a second end of buffer (the
-    /// capture register then holds the time of the newer buffer, and the data of this block is
-    /// not known), or when no SOF packet was found.
+    /// capture register then holds the time of the newer buffer, so the end time of this block
+    /// is not known; its audio data is intact), or when no SOF packet was found.
     pub fn block(&mut self, seq: u32) -> Option<SyncPoint> {
         let before = self.counter.cc(0).capture();
         let end_ticks = self.timer.cc(1).read();

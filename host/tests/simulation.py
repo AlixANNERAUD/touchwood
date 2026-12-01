@@ -65,9 +65,12 @@ def simulate(
     `audio_ppm` defaults to `timer_ppm`, as on the board where both clocks come from the same
     crystal. `dropped` lists block sequence numbers that never reach the host.
 
-    `lost` lists hardware block indices lost to a microphone overrun: the driver calls the
-    callback once for two buffer ends, so the sequence numbers stay contiguous, and the callback
-    that follows the loss has no sync frame (the firmware does not trust its times).
+    `lost` lists hardware block indices lost to a microphone overrun: when two buffer ends come
+    before the driver polls, a single callback delivers block L - 1 (its data is intact) and the
+    PDM overwrites block L. The sequence numbers stay contiguous, and block L - 1 has no sync
+    frame, because the capture register already holds the time of the newer buffer. For
+    consecutive losses, only the block before the first loss loses its sync frame. A loss at
+    block 0 removes no sync frame (out of scope: the firmware cannot lose its first block).
     """
     audio_ppm = timer_ppm if audio_ppm is None else audio_ppm
     timer_rate = TICKS_PER_MS * (1 + timer_ppm * 1e-6)
@@ -79,11 +82,11 @@ def simulate(
     seqs, hardware = [], []
     sync = {"seq": [], "block": [], "end": [], "frame": [], "sof": []}
     arrival = []
-    lost_before, after_loss = 0, False
+    no_sync = {L - 1 for L in lost}
+    lost_before = 0
     for hb in range(blocks):
         if hb in lost:
             lost_before += 1
-            after_loss = True
             continue
         s = hb - lost_before
         if s in dropped:
@@ -93,8 +96,7 @@ def simulate(
         end_ms = start_ms + BLOCK * (hb + 1) * sample_ms
         callback_ms = end_ms + rng.uniform(0.02, 0.4)  # the callback runs after the buffer end
         arrival.append(host_offset_s + (callback_ms + 0.3 + rng.normal(0, 0.2)) * 1e-3)
-        if after_loss:
-            after_loss = False
+        if hb in no_sync:
             continue
         n = int(np.floor(callback_ms))  # latest SOF packet
         if callback_ms - n < 0.01:

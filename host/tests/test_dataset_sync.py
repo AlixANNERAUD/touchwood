@@ -66,3 +66,30 @@ def test_a_take_with_a_hidden_overrun_keeps_its_shared_time(tmp_path):
     write_take(tmp_path, "s1", "p00_00", "101010", {"A": a, "B": b})
     raw, _ = load_recordings(tmp_path)
     assert np.all(np.abs(raw["t_B"] - raw["t_A"] - 1.5) <= 2.5)
+
+
+def test_a_take_with_an_unreliable_clock_gets_nan(tmp_path):
+    rng = np.random.default_rng(5)
+    for stamp, index in (("101010", True), ("101111", False)):
+        a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0)
+        b = board_arrays(rng, start_ms=120.0, timer_ppm=-25, taps=TAP_SECONDS, delay_ms=1.5, lost=(100,))
+        if not index:
+            del b["sync_block"]  # the index does not show the overrun: the fit of board B is not reliable
+        write_take(tmp_path, "s1", "p00_00", stamp, {"A": a, "B": b})
+    raw, _ = load_recordings(tmp_path)
+    finite = np.isfinite(raw["t_A"])
+    assert finite.any() and not finite.all()
+    assert np.array_equal(finite, np.isfinite(raw["t_B"]))
+
+
+def test_a_take_aligned_far_from_the_host_times_gets_nan(tmp_path):
+    rng = np.random.default_rng(6)
+    for stamp, shift_s in (("101010", 0.0), ("101111", 0.05)):
+        a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0)
+        b = board_arrays(rng, start_ms=120.0, timer_ppm=-25, taps=TAP_SECONDS, delay_ms=1.5)
+        b["audio_host_time"] = b["audio_host_time"] + shift_s  # 50 ms: above the alignment tolerance
+        write_take(tmp_path, "s1", "p00_00", stamp, {"A": a, "B": b})
+    raw, _ = load_recordings(tmp_path)
+    finite = np.isfinite(raw["t_A"])
+    assert finite.any() and not finite.all()
+    assert np.array_equal(finite, np.isfinite(raw["t_B"]))

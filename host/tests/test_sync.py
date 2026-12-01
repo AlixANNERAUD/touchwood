@@ -105,6 +105,7 @@ def test_hidden_overrun_does_not_shift_the_time():
     align(clocks)
     assert clocks["B"].hidden_lost == 1
     assert clocks["B"].reliable and clocks["B"].rejected == 0
+    assert np.array_equal(clocks["B"].audio_block, b.block)  # every block gets its true hardware index
     assert any("overrun" in w for w in clocks["B"].warnings)
     taps = [1500.0, 9000.7, 9650.0, 12000.123, 14000.9]  # before and after the overrun
     assert worst_difference_us(a, b, clocks["A"], clocks["B"], taps) < TOLERANCE_US
