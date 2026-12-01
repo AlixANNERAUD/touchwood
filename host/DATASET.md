@@ -165,6 +165,10 @@ uv run python scripts/record.py --session $SESSION --ports $PORTS --operator ali
 
 The script shuffles the order of the 128 points. For each point, it waits for **Enter**, records until it has heard 10 taps (or 45 s at most), prints a quality line, and asks **[k]eep / [r]edo / [s]kip**. A continuous take can be labelled offline with `host/scripts/label_sequence.py`, as in session 1. Use `host/scripts/recover_take.py` after a crash. Record noise takes in each new session.
 
+Each board writes a `.partial` journal while a take runs. The journal stores complete decoded serial frames with their host arrival time. The writer flushes and synchronises the file about every 0.25 seconds, so a sudden power loss can lose at most the current short interval. A normal save writes the `.npz` files before it removes the journals.
+
+The first Ctrl-C stops the take and saves it. Guided mode shows the quality line and the keep, redo or skip prompt, then asks whether to continue the session. A second Ctrl-C exits without saving the take. Its `.partial` journals remain for recovery. Run `uv run python scripts/recover_take.py --session <name>` after the process has stopped. Recovery refuses journals with a live lock or an existing output file unless `--force` is given.
+
 ### 3.2 How to tap
 
 - **Tap on the centre of the square**, within about 1 cm. The point label is the position: a tap elsewhere has a wrong label.

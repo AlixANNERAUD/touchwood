@@ -156,7 +156,7 @@ flowchart LR
 
 - Low-energy impacts on a thin plastic plate, 4 corner PZT sensors (Univ. of Patras): [paper](https://deepai.org/publication/dataset-impact-events-for-structural-health-monitoring-of-a-plastic-thin-plate), [Zenodo](https://zenodo.org/record/7199346). Useful to prototype the pipeline or pre-train the teacher before our own data exists.
 - Surface-vibration gestures on a desk, 9,000 events including taps and knocks: [arXiv 2605.10110](https://arxiv.org/pdf/2605.10110). Check whether the data is released.
-- Background noise for augmentation and a "not a tap" class: ESC-50, FSD50K, MUSANEMAND.
+- Background noise for augmentation and a "not a tap" class: ESC-50, FSD50K, MUSAN, DEMAND.
 - Method references without public data: [Knock&Tap](https://dl.acm.org/doi/fullHtml/10.1145/3461615.3485428), and [SurfaceVibe](https://dl.acm.org/doi/10.1145/3055031.3055077), which models dispersion and reflections on surfaces.
 
 ### 3.4 Generalising to a new table (stretch goal)
@@ -176,7 +176,7 @@ The deliverable is a **cumulative ablation table**: the same model, step by step
 | Teacher (float32, PC/Jetson) | | | ❌ does not fit | | | |
 | Student, trained from scratch | | | | | | |
 | Student + knowledge distillation | | | | | | |
-| + structured pruning / low-rank (SVC) | | | | | | |
+| + structured pruning / low-rank (SVD) | | | | | | |
 | + weight clustering | | | | | | |
 | + QAT int8 | | | ✅ | | | |
 
@@ -185,7 +185,7 @@ Checklist:
 - [ ] Efficient architecture (1D CNN, depthwise-separable convolutions)
 - [ ] Knowledge distillation (from a large teacher to a small student; temperature, α sweep)
 - [ ] Pruning: unstructured (magnitude) **versus** structured (channels). Show that only structured pruning reduces latency and RAM under TFLite Micro.
-- [ ] Low-rank factorisation (singular value decomposition, SVC) of dense / convolution layers
+- [ ] Low-rank factorisation (singular value decomposition, SVD) of dense / convolution layers
 - [ ] Weight sharing / clustering, plus compression (zip / Huffman)
 - [ ] Activation sparsity (ReLU threshold, L1-norm penalty on activations)
 - [ ] Quantization: post-training quantization (PTQ: dynamic range, float16, full int8) **versus** quantization-aware training (QAT)
@@ -267,14 +267,14 @@ Lives in [`firmware/`](firmware/), a Cargo workspace with three crates: `board` 
 
 - **Stack:** Embassy (`embassy-nrf` 0.11, async), `embassy-usb` (CDC-ACM serial), nanoglia (`.tflite` loaded at run time, CMSIS-NN kernels). For BLE later: `trouble-host` + `nrf-sdc`.
 - **Flashing without the Arduino IDE (integrated development environment):** `cargo run --release -p <crate>` converts the ELF (executable and linkable format) file to a `.bin`, does a "1200 baud touch" to reboot into the Arduino bootloader, and flashes with Arduino's fork of `bossac` (the mainline one does not work). The app is linked at `0x10000`, after the bootloader.
-- **No debug probe** on the board, so logs go over USB serial. A serial wire debug (SWC) probe (a Pi Pico running *debugprobe*) would enable `probe-rs` + `defmt`.
+- **No debug probe** on the board, so logs go over USB serial. A serial wire debug (SWD) probe (a Pi Pico running *debugprobe*) would enable `probe-rs` + `defmt`.
 - **What the Arduino core does silently**, now done in `board`: sensor rail P0.22 (high drive), I²C pull-ups P1.00, microphone power P0.17.
 
 **Inference engine: [nanoglia](https://github.com/AlixANNERAUD/nanoglia)** (0.3.0, `cmsis-nn` + `kernels`, int8 only, only the `op-*` features of each model's operators). It loads the `.tflite` at run time from flash, runs it bit-exact with TensorFlow Lite, uses the CMSIS-NN kernels (Cortex-M4 DSP) where they apply, and takes all its memory from a static arena. It replaced MicroFlow, which compiled the model into Rust at build time. MicroFlow had a much smaller operator set and no hardware kernels.
 
 **Model constraints:**
 
-- **59 operators run on int8** with the backends we enable (list in `host/src/touchwood/export.py`, from nanoglia's [supported operators](https://github.com/AlixANNERAUD/nanoglia/blob/v0.3.0/documentation/reference/supported-operators.md)): convolutions (including depthwise and transposed)ense, average / max pooling, `MEAN`, `SOFTMAX`, `ADD` / `SUB` / `MUL`, `CONCATENATION`, `PAD`, layout ops, activations. Concat, Add (residuals), MaxPool and global average pooling are therefore available.
+- **59 operators run on int8** with the backends we enable (list in `host/src/touchwood/export.py`, from nanoglia's [supported operators](https://github.com/AlixANNERAUD/nanoglia/blob/v0.3.0/documentation/reference/supported-operators.md)): convolutions (including depthwise and transposed), Dense, average / max pooling, `MEAN`, `SOFTMAX`, `ADD` / `SUB` / `MUL`, `CONCATENATION`, `PAD`, layout ops, activations. Concat, Add (residuals), MaxPool and global average pooling are therefore available.
 - Since 0.2.0, `EXPAND_DIMS` / `SQUEEZE` too: Keras `Conv1D` exports as is (Conv2D with a `(1, k)` kernel still works).
 - Not on int8 without the `float` feature: `DIV`, `EXP`, `LOG`, `NEG`, `SQRT`.
 - Static batch size 1, otherwise `Flatten` emits `SHAPE` / `PACK`.
@@ -352,7 +352,7 @@ Not in the plan, kept here for reference.
 
 - **BLE "radar" with the Nano's radio.** Not viable.
   - Range resolution is c / 2B: about 75 m for one 2 MHz BLE channel, about 1.9 m across the whole 80 MHz band.
-  - The nRF52840 only reports the RSSI (received signal strength indicator). It supports neither angle of arrival (AoA) nor angle of departure (AoC) direction finding, nor BLE 6.0 Channel Sounding. Those features are on the nRF52833 / nRF5340 and nRF54L series.
+  - The nRF52840 only reports the RSSI (received signal strength indicator). It supports neither angle of arrival (AoA) nor angle of departure (AoD) direction finding, nor BLE 6.0 Channel Sounding. Those features are on the nRF52833 / nRF5340 and nRF54L series.
   - A multi-channel RSSI fingerprint of the *arm* position might separate left from right. That would be a possible negative-result experiment at most.
 - **Wi-Fi CSI (channel state information) with ESP32 boards** (Nano ESP32 / ESP32-S3).
   - CSI gives about 52 subcarriers (amplitude + phase) per packet, which is far richer than the RSSI. It senses the *hand / arm position*, not the tap itself. It therefore complements the vibration sensing: vibrations tell *when* the tap happened, CSI tells *where* the hand is.

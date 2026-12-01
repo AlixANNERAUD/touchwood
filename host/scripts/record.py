@@ -32,8 +32,8 @@ from pathlib import Path
 import numpy as np
 import serial
 
-from touchwood.protocol import TYPE_INFO, Decoder
-from touchwood.recording import Take, consume_frame, write_journal_record
+from touchwood.protocol import TYPE_INFO, Decoder, encode
+from touchwood.recording import Take, consume_frame, write_journal_header, write_journal_record
 from touchwood.sync import ALIGN_TOLERANCE_MS, align, fit_clock, usable
 from touchwood.taps import detect_onsets, match_onsets
 
@@ -63,49 +63,58 @@ class BoardReader(threading.Thread):
         self._live_processed = 0
 
     def run(self) -> None:
-        while self.alive:
-            # Read what has arrived (at least 1 byte): a large read would wait for the timeout and blur the arrival time.
-            try:
+        try:
+            while self.alive:
+                # Read what has arrived (at least 1 byte): a large read would wait for the timeout and blur the arrival time.
                 data = self.serial.read(self.serial.in_waiting or 1)
-            except serial.SerialException as exc:
-                self.error = exc
-                self.alive = False
-                return
-            # One host clock for all boards (threads of one process): used to align the board clocks offline.
-            arrival_ns = time.monotonic_ns()
-            arrival = arrival_ns / 1e9
-            with self.lock:
-                journal = self.journal if self.recording else None
-            if journal is not None and data:
-                write_journal_record(journal, data, arrival_ns)
-                now = time.monotonic()
-                if now - self._journal_sync >= 1.0:
-                    journal.flush()
-                    os.fsync(journal.fileno())
-                    self._journal_sync = now
-            for frame in self.decoder.feed(data):
-                # The decoder checks the payload length of each type, so the parsing below cannot fail.
-                if frame.kind == TYPE_INFO:
-                    self.info = frame.text()
-                    continue
                 with self.lock:
-                    if not self.recording:
-                        continue
-                    take = self.take
-                    consume_frame(take, frame, arrival)
+                    # One host clock for all boards (threads of one process): used to align the board clocks offline.
+                    arrival_ns = time.monotonic_ns()
+                    arrival = arrival_ns / 1e9
+                    for frame in self.decoder.feed(data):
+                        # The decoder checks the payload length of each type, so the parsing below cannot fail.
+                        if frame.kind == TYPE_INFO:
+                            self.info = frame.text()
+                            continue
+                        if not self.recording:
+                            continue
+                        if self.journal is not None:
+                            write_journal_record(
+                                self.journal, encode(frame.kind, frame.seq, frame.payload, frame.flags), arrival_ns
+                            )
+                            now = time.monotonic()
+                            if now - self._journal_sync >= 0.25:
+                                self.journal.flush()
+                                os.fsync(self.journal.fileno())
+                                self._journal_sync = now
+                        consume_frame(self.take, frame, arrival)
+        except Exception as exc:  # noqa: BLE001 - a reader thread must report every failure.
+            self.error = exc
+            self.alive = False
 
     def start_take(self) -> None:
         self.start_take_with_journal(None)
 
     def start_take_with_journal(self, path: Path | None) -> None:
         with self.lock:
-            self.take = Take()
-            self.recording = True
-            self.error = None
+            if not self.alive:
+                raise RuntimeError(f"board {self.name} reader is not running")
+            take = Take(t0=time.time())
             self._live_onsets = np.empty(0, dtype=int)
             self._live_processed = 0
             self.journal_path = path
+            if path is not None:
+                lock_path = path.with_name(path.name + ".lock")
+                if lock_path.exists():
+                    raise RuntimeError(f"journal is already locked: {path}")
+                lock_path.write_text(f"{os.getpid()}\n")
             self.journal = path.open("wb") if path else None
+            if self.journal is not None:
+                write_journal_header(self.journal, self.name, self.info, take.t0)
+                self.journal.flush()
+                os.fsync(self.journal.fileno())
+            self.take = take
+            self.recording = True
 
     def stop_take(self) -> Take:
         with self.lock:
@@ -224,6 +233,7 @@ def save_take(
     stamp: str | None = None,
     notes: str | None = None,
     journals: dict[str, Path] | None = None,
+    force: bool = False,
 ) -> str:
     """Fields of the .npz file:
 
@@ -244,29 +254,41 @@ def save_take(
     sync_end_ticks       (points,)      uint32, ticks of the 16 MHz board timer when the microphone finished that block
     sync_frame           (points,)      uint16, USB frame number (11 bits) of the latest start-of-frame packet
     sync_sof_ticks       (points,)      uint32, ticks of the same timer when that packet arrived
-    fs, info, t0                        audio rate, info frame of the board, wall-clock time (time.time) of the first block
+    fs, info, t0                        audio rate, info frame of the board, wall-clock time (time.time) when the take started
     """
     stamp = stamp or datetime.now().strftime("%H%M%S")
+    output_paths = {b: session_dir / f"{b}_{label}_{stamp}.npz" for b in takes}
+    if not force:
+        existing = [path for path in output_paths.values() if path.exists()]
+        if existing:
+            raise FileExistsError(f"take output already exists: {existing[0]}")
     for b, take in takes.items():
-        np.savez_compressed(
-            session_dir / f"{b}_{label}_{stamp}.npz",
-            audio=take.audio,
-            seq=take.seq,
-            audio_timestamp=take.audio_timestamp,
-            audio_host_time=take.audio_host_time,
-            imu=take.imu,
-            imu_frame_seq=take.imu_frame_seq,
-            imu_frame_len=take.imu_frame_len,
-            imu_frame_timestamp=take.imu_frame_timestamp,
-            sync_seq=take.sync_seq,
-            sync_block=take.sync_block,
-            sync_end_ticks=take.sync_end_ticks,
-            sync_frame=take.sync_frame,
-            sync_sof_ticks=take.sync_sof_ticks,
-            fs=FS,
-            info=readers[b].info,
-            t0=np.nan if take.t0 is None else take.t0,
-        )
+        output = output_paths[b]
+        temporary = output.with_name(f".{output.name}.tmp")
+        with temporary.open("wb") as file:
+            np.savez_compressed(
+                file,
+                audio=take.audio,
+                seq=take.seq,
+                audio_timestamp=take.audio_timestamp,
+                audio_host_time=take.audio_host_time,
+                imu=take.imu,
+                imu_frame_seq=take.imu_frame_seq,
+                imu_frame_len=take.imu_frame_len,
+                imu_frame_timestamp=take.imu_frame_timestamp,
+                sync_seq=take.sync_seq,
+                sync_block=take.sync_block,
+                sync_end_ticks=take.sync_end_ticks,
+                sync_frame=take.sync_frame,
+                sync_sof_ticks=take.sync_sof_ticks,
+                fs=FS,
+                info=readers[b].info,
+                t0=np.nan if take.t0 is None else take.t0,
+            )
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, output)
+    _sync_directory(session_dir)
     log = session_dir / "takes.csv"
     row = {
         "stamp": stamp,
@@ -279,20 +301,42 @@ def save_take(
         "notes": args.notes if notes is None else notes,
     }
     new = not log.exists()
+    if new:
+        fieldnames = list(row)
+        existing_rows = []
+    else:
+        with log.open(newline="") as existing_file:
+            fieldnames = next(csv.reader(existing_file), list(row))
+            existing_file.seek(0)
+            existing_rows = list(csv.DictReader(existing_file))
     with log.open("a", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(row))
+        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
         if new:
             writer.writeheader()
-        writer.writerow(row)
+        if not any(item.get("stamp") == stamp and item.get("label") == label for item in existing_rows):
+            writer.writerow(row)
+            f.flush()
+            os.fsync(f.fileno())
+    _sync_directory(session_dir)
     if journals:
         for path in journals.values():
             path.unlink(missing_ok=True)
+            path.with_name(path.name + ".lock").unlink(missing_ok=True)
     return stamp
+
+
+def _sync_directory(path: Path) -> None:
+    """Flush directory metadata after an atomic rename."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def record_one(
     label: str, readers: dict, args, prompt: bool, session_dir: Path
-) -> tuple[dict[str, Take], bool, str, dict[str, Path]]:
+) -> tuple[dict[str, Take], bool, str, dict[str, Path], str]:
     """Record one take on all boards. Stops after --seconds, or once --taps taps are heard."""
     if prompt:
         input(f"\n▶ {label}: press Enter, then tap {args.taps} times (≈1 per second, irregular)... ")
@@ -303,13 +347,14 @@ def record_one(
     t_end = time.monotonic() + args.seconds
     first = next(iter(readers.values()))
     interrupted = False
+    take_note = ""
     try:
         while time.monotonic() < t_end:
             time.sleep(0.25)
             errors = [(b, r.error) for b, r in readers.items() if r.error is not None]
             if errors:
                 print(f"\n  WARNING board {errors[0][0]} disconnected: {errors[0][1]}")
-                args.notes = (args.notes + "; " if args.notes else "") + f"board {errors[0][0]} disconnected"
+                take_note = f"board {errors[0][0]} disconnected"
                 break
             n = first.live_taps()
             print(f"\r  recording {label}: {n} taps, {t_end - time.monotonic():4.1f} s left ", end="", flush=True)
@@ -319,7 +364,9 @@ def record_one(
     except KeyboardInterrupt:
         interrupted = True
     print()
-    return {b: r.stop_take() for b, r in readers.items()}, interrupted, stamp, journals
+    if interrupted:
+        take_note = (take_note + "; " if take_note else "") + "interrupted"
+    return {b: r.stop_take() for b, r in readers.items()}, interrupted, stamp, journals, take_note
 
 
 def main() -> None:
@@ -413,7 +460,10 @@ def main() -> None:
     try:
         for label in labels:
             while True:
-                takes, _interrupted, stamp, journals = record_one(
+                dead = [b for b, reader in readers.items() if not reader.alive]
+                if dead:
+                    raise RuntimeError(f"board reader stopped: {', '.join(dead)}")
+                takes, interrupted, stamp, journals, take_note = record_one(
                     label, readers, args, prompt=guided, session_dir=session_dir
                 )
                 stats, warnings = check_take(takes, readers, args.taps if guided else None)
@@ -424,13 +474,24 @@ def main() -> None:
                 if answer.startswith("r"):
                     for path in journals.values():
                         path.unlink(missing_ok=True)
+                        path.with_name(path.name + ".lock").unlink(missing_ok=True)
                     continue
                 if not answer.startswith("s"):
-                    stamp = save_take(session_dir, label, takes, readers, stats, args, stamp=stamp, journals=journals)
+                    notes = "; ".join(item for item in (args.notes, take_note) if item)
+                    stamp = save_take(
+                        session_dir, label, takes, readers, stats, args, stamp=stamp, notes=notes, journals=journals
+                    )
                     print(f"  saved {label}_{stamp} -> {session_dir}")
                 else:
                     for path in journals.values():
                         path.unlink(missing_ok=True)
+                        path.with_name(path.name + ".lock").unlink(missing_ok=True)
+                if interrupted and guided:
+                    try:
+                        if not input("  continue with the next label? [y/N] ").strip().lower().startswith("y"):
+                            return
+                    except KeyboardInterrupt:
+                        return
                 break
     finally:
         for r in readers.values():

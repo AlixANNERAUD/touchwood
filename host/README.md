@@ -33,7 +33,7 @@ Follow **[DATASET.md](DATASET.md)**: setup, tapping protocol, session plan, qual
 
 ```sh
 uv run python scripts/record.py --session 20261210_table1_s1 --operator alix \
-    --ports A=/dev/serial/by-id/...,B=...,C=..., --points 16x8 --taps 10 --condition finger
+    --ports A=/dev/serial/by-id/...,B=...,C=... --points 16x8 --taps 10 --condition finger
 ```
 
 ## TensorFlow notes

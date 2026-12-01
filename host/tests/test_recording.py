@@ -1,10 +1,16 @@
 import struct
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
 from touchwood.protocol import SYNC, TYPE_AUDIO, TYPE_SYNC, Decoder, encode
-from touchwood.recording import Take, consume_frame, read_journal, write_journal_record
+from touchwood.recording import Take, consume_frame, read_journal, write_journal_header, write_journal_record
 from touchwood.taps import pair_onsets
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+import record
 
 
 def old_pair_onsets(a, b, tol=480):
@@ -36,6 +42,7 @@ def test_journal_replay_preserves_take_fields(tmp_path):
     raw += encode(TYPE_SYNC, 4, SYNC.pack(4, 1000, 3, 2000))
     path = tmp_path / "A_tap_010203.partial"
     with path.open("wb") as file:
+        write_journal_header(file, "A", "info=test", 12.5)
         write_journal_record(file, raw, 1_000_000_000)
 
     take = Take()
@@ -53,3 +60,87 @@ def test_journal_replay_preserves_take_fields(tmp_path):
     np.testing.assert_array_equal(take.sync_frame, [3])
     np.testing.assert_array_equal(take.sync_sof_ticks, [2000])
     np.testing.assert_array_equal(take.audio_host_time, [1.0])
+
+
+def test_journal_metadata_preserves_info_and_start_time(tmp_path):
+    path = tmp_path / "A_tap_010203.partial"
+    with path.open("wb") as file:
+        write_journal_header(file, "A", "id=chip; imu_fs=119", 12.5)
+    from touchwood.recording import read_journal_header
+
+    assert read_journal_header(path) == {"board": "A", "info": "id=chip; imu_fs=119", "t0": 12.5}
+
+
+def test_save_take_is_atomic_and_refuses_duplicate_output(tmp_path):
+    take = Take()
+    take.finish()
+    arguments = SimpleNamespace(condition="", operator="", notes="")
+    readers = {"A": SimpleNamespace(info="")}
+    record.save_take(tmp_path, "tap", {"A": take}, readers, {}, arguments, stamp="010203")
+    assert (tmp_path / "A_tap_010203.npz").exists()
+    assert not list(tmp_path.glob("*.tmp"))
+    try:
+        record.save_take(tmp_path, "tap", {"A": take}, readers, {}, arguments, stamp="010203")
+    except FileExistsError:
+        pass
+    else:
+        raise AssertionError("duplicate output was overwritten")
+
+
+def test_save_take_handles_an_existing_different_csv_header(tmp_path):
+    (tmp_path / "takes.csv").write_text("stamp,label,notes\nold,old,recovered\n")
+    take = Take()
+    take.finish()
+    arguments = SimpleNamespace(condition="", operator="", notes="")
+    record.save_take(
+        tmp_path,
+        "tap",
+        {"A": take},
+        {"A": SimpleNamespace(info="")},
+        {},
+        arguments,
+        stamp="010204",
+    )
+    assert "010204,tap," in (tmp_path / "takes.csv").read_text()
+
+
+def test_reader_reports_unplug_errors_and_refuses_restart(monkeypatch, tmp_path):
+    class BrokenSerial:
+        @property
+        def in_waiting(self):
+            raise OSError("device removed")
+
+        def read(self, _count):
+            return b""
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record.serial, "Serial", lambda *args, **kwargs: BrokenSerial())
+    reader = record.BoardReader("A", "fake")
+    reader.run()
+    assert isinstance(reader.error, OSError)
+    assert not reader.alive
+    try:
+        reader.start_take_with_journal(tmp_path / "A_tap_010203.partial")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("dead reader accepted a new take")
+
+
+def test_reader_refuses_a_live_journal_lock(monkeypatch, tmp_path):
+    class IdleSerial:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record.serial, "Serial", lambda *args, **kwargs: IdleSerial())
+    reader = record.BoardReader("A", "fake")
+    path = tmp_path / "A_tap_010203.partial"
+    path.with_name(path.name + ".lock").write_text("live\n")
+    try:
+        reader.start_take_with_journal(path)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("live journal lock was ignored")

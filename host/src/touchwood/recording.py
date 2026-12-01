@@ -1,11 +1,12 @@
 """Shared take decoding and crash journal support.
 
 Each journal record is little-endian ``u64 host_time_ns, u32 byte_length,
-raw serial bytes``. Records are replayed by ``recover_take.py``.
+serial frame bytes``. Records are replayed by ``recover_take.py``.
 """
 
 from __future__ import annotations
 
+import json
 import struct
 import time
 from dataclasses import dataclass, field
@@ -15,7 +16,9 @@ import numpy as np
 
 from touchwood.protocol import FLAG_OVERRUN, IMU_AXES, TYPE_AUDIO, TYPE_IMU, TYPE_INFO, TYPE_SYNC
 
+JOURNAL_MAGIC = b"TWJ1"
 JOURNAL_HEADER = struct.Struct("<QI")
+JOURNAL_META_HEADER = struct.Struct("<4sI")
 
 
 @dataclass
@@ -84,6 +87,24 @@ def consume_frame(take: Take, frame, host_time: float) -> str | None:
     return None
 
 
+def write_journal_header(file, board: str, info: str, t0: float) -> None:
+    """Write journal metadata before its frame records."""
+    metadata = json.dumps({"board": board, "info": info, "t0": t0}, separators=(",", ":")).encode()
+    file.write(JOURNAL_META_HEADER.pack(JOURNAL_MAGIC, len(metadata)))
+    file.write(metadata)
+
+
+def read_journal_header(path: Path) -> dict:
+    """Read journal metadata without consuming its frame records."""
+    with path.open("rb") as file:
+        header = file.read(JOURNAL_META_HEADER.size)
+        magic, length = JOURNAL_META_HEADER.unpack(header)
+        if magic != JOURNAL_MAGIC:
+            raise ValueError(f"unsupported journal format: {path}")
+        metadata = file.read(length)
+    return json.loads(metadata)
+
+
 def write_journal_record(file, data: bytes, host_time_ns: int) -> None:
     """Write one host-time and raw serial-read record."""
     file.write(JOURNAL_HEADER.pack(host_time_ns, len(data)))
@@ -93,6 +114,14 @@ def write_journal_record(file, data: bytes, host_time_ns: int) -> None:
 def read_journal(path: Path):
     """Yield ``(host_time_seconds, raw_serial_bytes)`` records from a journal."""
     with path.open("rb") as file:
+        header = file.read(JOURNAL_META_HEADER.size)
+        if len(header) != JOURNAL_META_HEADER.size:
+            raise ValueError(f"truncated journal header: {path}")
+        magic, metadata_length = JOURNAL_META_HEADER.unpack(header)
+        if magic != JOURNAL_MAGIC:
+            raise ValueError(f"unsupported journal format: {path}")
+        if len(file.read(metadata_length)) != metadata_length:
+            raise ValueError(f"truncated journal metadata: {path}")
         while True:
             header = file.read(JOURNAL_HEADER.size)
             if not header:
