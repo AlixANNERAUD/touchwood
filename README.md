@@ -37,15 +37,15 @@ Working assumption: **the microphone carries most of the information and the IMU
 
 | Device | Role |
 |---|---|
-| 4× Arduino Nano 33 BLE **Sense** (nRF52840, Cortex-M4F @ 64 MHz, **1 MB flash / 256 KB RAM**) ✅ confirmed | Target: always-on sensing and inference. One board is the *main* board, the other is a *secondary* board. |
+| 3× Arduino Nano 33 BLE **Sense** (nRF52840, Cortex-M4F @ 64 MHz, **1 MB flash / 256 KB RAM**) ✅ confirmed | Target: always-on sensing and inference. One board is the *main* board, the other is a *secondary* board. |
 | Other Arduino Nano boards (exact model **to be determined**) | If it is a Nano ESP32, it could be used for Wi-Fi CSI (channel state information), see [§11](#11-parked-ideas) |
 | Raspberry Pi | Runs the demo (receives zone events); cross-platform benchmark |
 | Jetson Nano | Teacher training / inference, TensorRT benchmark |
 | *(optional)* piezo disc(s) on an analog pin | Plan B contact microphone; two of them would allow real time-difference-of-arrival (TDOA) |
 
-The dataset design records with the **four** Sense boards at the same time ([`host/DATASET.md`](host/DATASET.md) §1). They must all be of the same revision.
+The dataset design records with the **three** Sense boards at the same time ([`host/DATASET.md`](host/DATASET.md) §1).
 
-Board revision: the `acquisition` firmware detects it from the IMU and prints it when the port opens. Three boards checked on 1 December 2026 are **Rev1** (LSM9DS1), among them chip identifiers `13623e9c24daa05e` and `2c793daf48495e48`. **TODO:** check the fourth board: the four boards must be of the same revision.
+Board revision: the `acquisition` firmware detects it from the IMU and prints it when the port opens. The three boards checked on 1 December 2026 are **Rev1** (LSM9DS1), with chip identifiers `969305309bfdddb5`, `13623e9c24daa05e` and `2c793daf48495e48`.
 
 - **Rev1**: LSM9DS1 IMU. The Arduino library defaults to about 119 Hz. It can go to 952 Hz by setting registers.
 - **Rev2**: BMI270 + BMM150. The accelerometer goes up to about 1.6 kHz and the gyroscope higher.
@@ -82,9 +82,9 @@ flowchart LR
     A <-. "optional GPIO sync wire<br/>(µs alignment, for TDOA)" .-> B
 ```
 
-Put the boards far apart: the further apart they are, the stronger the cues. Keep each board away from the two centre lines of the table: on a centre line, a board receives the same signal from two mirror-image taps. The dataset compares pairs along one edge, across the table and on a diagonal, before we fix the layout of the deployed system. In this section, A is the main board and B the secondary board of the deployed system. In the dataset, A to D are the names of the four boards, after their positions (`host/DATASET.md` §2).
+Put the boards far apart: the further apart they are, the stronger the cues. Keep each board away from the two centre lines of the table: on a centre line, a board receives the same signal from two mirror-image taps. The deployed layout uses A (30,70), B (140,60), C (50,10) cm on an 80 x 160 cm table. In this section, A is the main board and B the secondary board of the deployed system. In the dataset, A, B and C are the names of the three boards, after their positions (`host/DATASET.md` §2).
 
-For the dataset, **four boards record every tap at the same time**: two near the far edge and two near the operator edge, staggered, all 20 cm or more from the centre lines. `host/scripts/board_layout.py` chose these positions with a geometric score ([`host/DATASET.md`](host/DATASET.md) §2). Configurations with 1, 2, 3 or 4 boards are then compared on the same taps, without a new recording.
+For the dataset, **three boards record every tap at the same time** at the documented positions. `host/scripts/board_layout.py` chose these positions with a geometric score ([`host/DATASET.md`](host/DATASET.md) §2). Configurations with 1, 2 or 3 boards are then compared on the same taps, without a new recording.
 
 **What the second board adds, from easiest to hardest:**
 
@@ -110,7 +110,7 @@ For the dataset, **four boards record every tap at the same time**: two near the
 
 To measure for each strategy: accuracy, bytes on air, radio energy, end-to-end latency (tap → decision on A), and flash / RAM on each board.
 
-A third board would make 2D TDOA possible. That is a stretch goal, not the baseline.
+The three-board layout supports 2D spatial cues. USB start-of-frame synchronisation is merged but not yet validated on hardware. Session 1 has no sync data and uses host arrival time, about 0.1 ms.
 
 ### 3.2 Model architecture
 
@@ -156,7 +156,7 @@ flowchart LR
 
 - Low-energy impacts on a thin plastic plate, 4 corner PZT sensors (Univ. of Patras): [paper](https://deepai.org/publication/dataset-impact-events-for-structural-health-monitoring-of-a-plastic-thin-plate), [Zenodo](https://zenodo.org/record/7199346). Useful to prototype the pipeline or pre-train the teacher before our own data exists.
 - Surface-vibration gestures on a desk, 9,000 events including taps and knocks: [arXiv 2605.10110](https://arxiv.org/pdf/2605.10110). Check whether the data is released.
-- Background noise for augmentation and a "not a tap" class: ESC-50, FSD50K, MUSAN, DEMAND.
+- Background noise for augmentation and a "not a tap" class: ESC-50, FSD50K, MUSANEMAND.
 - Method references without public data: [Knock&Tap](https://dl.acm.org/doi/fullHtml/10.1145/3461615.3485428), and [SurfaceVibe](https://dl.acm.org/doi/10.1145/3055031.3055077), which models dispersion and reflections on surfaces.
 
 ### 3.4 Generalising to a new table (stretch goal)
@@ -176,7 +176,7 @@ The deliverable is a **cumulative ablation table**: the same model, step by step
 | Teacher (float32, PC/Jetson) | | | ❌ does not fit | | | |
 | Student, trained from scratch | | | | | | |
 | Student + knowledge distillation | | | | | | |
-| + structured pruning / low-rank (SVD) | | | | | | |
+| + structured pruning / low-rank (SVC) | | | | | | |
 | + weight clustering | | | | | | |
 | + QAT int8 | | | ✅ | | | |
 
@@ -185,7 +185,7 @@ Checklist:
 - [ ] Efficient architecture (1D CNN, depthwise-separable convolutions)
 - [ ] Knowledge distillation (from a large teacher to a small student; temperature, α sweep)
 - [ ] Pruning: unstructured (magnitude) **versus** structured (channels). Show that only structured pruning reduces latency and RAM under TFLite Micro.
-- [ ] Low-rank factorisation (singular value decomposition, SVD) of dense / convolution layers
+- [ ] Low-rank factorisation (singular value decomposition, SVC) of dense / convolution layers
 - [ ] Weight sharing / clustering, plus compression (zip / Huffman)
 - [ ] Activation sparsity (ReLU threshold, L1-norm penalty on activations)
 - [ ] Quantization: post-training quantization (PTQ: dynamic range, float16, full int8) **versus** quantization-aware training (QAT)
@@ -195,7 +195,7 @@ Checklist:
 - [ ] Classical baseline: Location Template Matching (cross-correlation + k-nearest neighbours, k-NN) versus CNN, comparing both accuracy and cost
 - [ ] Cross-platform benchmark of the same model: Arduino versus Raspberry Pi versus Jetson
 - [ ] Distributed inference over BLE: early versus split (embedding) versus late fusion (§3.1)
-- [ ] Ablations by sensor (1, 2, 3 or 4 of the boards A, B, C, D) and by modality (microphone / IMU)
+- [ ] Ablations by sensor (1, 2 or 3 of the boards A, B and C) and by modality (microphone / IMU)
 
 ---
 
@@ -203,12 +203,12 @@ Checklist:
 
 ### Week 1: feasibility (go / no-go)
 
-- [ ] Identify the board revision (Rev1 / Rev2) of the four Sense boards (the `acquisition` firmware reports it, with the chip identifier). Get the microphone and the IMU streaming over serial at the highest usable rates.
+- [ ] Identify the board revision (Rev1 / Rev2) of the three Sense boards (the `acquisition` firmware reports it, with the chip identifier). Get the microphone and the IMU streaming over serial at the highest usable rates.
 - [ ] Data logger: firmware that streams raw samples, plus a Python script that saves labelled taps from **all boards at once** (all on USB).
   - ✅ Written, *not yet tested on hardware*: `firmware/acquisition` (continuous microphone) + `host/scripts/record.py`. IMU streaming is still TODO.
   - Alignment on the PC is fine for energy ratios and fingerprints, but **not** for TDOA, because of USB jitter.
   - For TDOA, the boards need a common time base before the first session: it cannot be added to recordings afterwards. The `acquisition` firmware records the USB start-of-frame packets with a hardware timer, with no extra hardware ([`host/DATASET.md`](host/DATASET.md) §2). It is not validated on boards yet. A GPIO synchronisation wire is the fallback.
-- [ ] Record Phase 0 of [`host/DATASET.md`](host/DATASET.md): the 128 points × 5 taps, finger only, with the four boards.
+- [ ] Record Phase 0 of [`host/DATASET.md`](host/DATASET.md): the 128 points × 5 taps, finger only, with the three boards. Use guided recording, or the continuous mode with offline labels used in session 1. Record noise takes and use `host/scripts/recover_take.py` after a crash.
 - [ ] Plot spectrograms and gyroscope traces per zone. Can we see a difference by eye? (`host/notebooks/01_feasibility.ipynb`)
 - [ ] Quick k-NN / random forest on:
   - one board, two boards and more (energy ratios plus the feature sets of each board);
@@ -220,14 +220,14 @@ Checklist:
 ### Week 2: data and first models
 
 - [ ] Onset detection and windowing (on the PC first, then ported to the firmware).
-- [ ] Dataset v1 ([`host/DATASET.md`](host/DATASET.md), Phase 1): 16 × 8 points, four boards, finger and knuckle, ≥ 4 sessions varying one factor at a time (person who taps, day, objects on the table, boards re-glued). **Stream the IMU first.**
+- [ ] Dataset v1 ([`host/DATASET.md`](host/DATASET.md), Phase 1): 16 × 8 points, three boards, finger and knuckle, ≥ 4 sessions varying one factor at a time (person who taps, day, objects on the table, boards re-glued). **Stream the IMU first.**
 - [ ] Teacher model (large, PC/Jetson) and baseline student.
 - [ ] Deployment pipeline and on-device measurement harness (latency, arena size, energy).
 
 ### Week 3: compression
 
 - [ ] Distillation, then pruning, SVD, clustering and QAT, filling the ablation table.
-- [ ] Per-modality ablation (microphone / IMU / both) and per-board ablation (subsets of A, B, C, D).
+- [ ] Per-modality ablation (microphone / IMU / both) and per-board ablation (subsets of A, B and C).
 - [ ] Fusion strategies over BLE (raw / embedding / logits): accuracy versus bytes versus energy versus latency.
 - [ ] *(stretch)* Multi-surface dataset and embedding plus on-device calibration.
 
@@ -267,14 +267,14 @@ Lives in [`firmware/`](firmware/), a Cargo workspace with three crates: `board` 
 
 - **Stack:** Embassy (`embassy-nrf` 0.11, async), `embassy-usb` (CDC-ACM serial), nanoglia (`.tflite` loaded at run time, CMSIS-NN kernels). For BLE later: `trouble-host` + `nrf-sdc`.
 - **Flashing without the Arduino IDE (integrated development environment):** `cargo run --release -p <crate>` converts the ELF (executable and linkable format) file to a `.bin`, does a "1200 baud touch" to reboot into the Arduino bootloader, and flashes with Arduino's fork of `bossac` (the mainline one does not work). The app is linked at `0x10000`, after the bootloader.
-- **No debug probe** on the board, so logs go over USB serial. A serial wire debug (SWD) probe (a Pi Pico running *debugprobe*) would enable `probe-rs` + `defmt`.
+- **No debug probe** on the board, so logs go over USB serial. A serial wire debug (SWC) probe (a Pi Pico running *debugprobe*) would enable `probe-rs` + `defmt`.
 - **What the Arduino core does silently**, now done in `board`: sensor rail P0.22 (high drive), I²C pull-ups P1.00, microphone power P0.17.
 
 **Inference engine: [nanoglia](https://github.com/AlixANNERAUD/nanoglia)** (0.3.0, `cmsis-nn` + `kernels`, int8 only, only the `op-*` features of each model's operators). It loads the `.tflite` at run time from flash, runs it bit-exact with TensorFlow Lite, uses the CMSIS-NN kernels (Cortex-M4 DSP) where they apply, and takes all its memory from a static arena. It replaced MicroFlow, which compiled the model into Rust at build time. MicroFlow had a much smaller operator set and no hardware kernels.
 
 **Model constraints:**
 
-- **59 operators run on int8** with the backends we enable (list in `host/src/touchwood/export.py`, from nanoglia's [supported operators](https://github.com/AlixANNERAUD/nanoglia/blob/v0.3.0/documentation/reference/supported-operators.md)): convolutions (including depthwise and transposed), Dense, average / max pooling, `MEAN`, `SOFTMAX`, `ADD` / `SUB` / `MUL`, `CONCATENATION`, `PAD`, layout ops, activations. Concat, Add (residuals), MaxPool and global average pooling are therefore available.
+- **59 operators run on int8** with the backends we enable (list in `host/src/touchwood/export.py`, from nanoglia's [supported operators](https://github.com/AlixANNERAUD/nanoglia/blob/v0.3.0/documentation/reference/supported-operators.md)): convolutions (including depthwise and transposed)ense, average / max pooling, `MEAN`, `SOFTMAX`, `ADD` / `SUB` / `MUL`, `CONCATENATION`, `PAD`, layout ops, activations. Concat, Add (residuals), MaxPool and global average pooling are therefore available.
 - Since 0.2.0, `EXPAND_DIMS` / `SQUEEZE` too: Keras `Conv1D` exports as is (Conv2D with a `(1, k)` kernel still works).
 - Not on int8 without the `float` feature: `DIV`, `EXP`, `LOG`, `NEG`, `SQRT`.
 - Static batch size 1, otherwise `Flatten` emits `SHAPE` / `PACK`.
@@ -352,7 +352,7 @@ Not in the plan, kept here for reference.
 
 - **BLE "radar" with the Nano's radio.** Not viable.
   - Range resolution is c / 2B: about 75 m for one 2 MHz BLE channel, about 1.9 m across the whole 80 MHz band.
-  - The nRF52840 only reports the RSSI (received signal strength indicator). It supports neither angle of arrival (AoA) nor angle of departure (AoD) direction finding, nor BLE 6.0 Channel Sounding. Those features are on the nRF52833 / nRF5340 and nRF54L series.
+  - The nRF52840 only reports the RSSI (received signal strength indicator). It supports neither angle of arrival (AoA) nor angle of departure (AoC) direction finding, nor BLE 6.0 Channel Sounding. Those features are on the nRF52833 / nRF5340 and nRF54L series.
   - A multi-channel RSSI fingerprint of the *arm* position might separate left from right. That would be a possible negative-result experiment at most.
 - **Wi-Fi CSI (channel state information) with ESP32 boards** (Nano ESP32 / ESP32-S3).
   - CSI gives about 52 subcarriers (amplitude + phase) per packet, which is far richer than the RSSI. It senses the *hand / arm position*, not the tap itself. It therefore complements the vibration sensing: vibrations tell *when* the tap happened, CSI tells *where* the hand is.

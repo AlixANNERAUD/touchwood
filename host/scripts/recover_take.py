@@ -1,0 +1,67 @@
+"""Recover takes left in a session after a process crash."""
+
+from __future__ import annotations
+
+import argparse
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import record
+
+from touchwood.protocol import Decoder
+from touchwood.recording import Take, consume_frame, read_journal
+
+
+def recover_journal(path: Path) -> tuple[Take, str]:
+    """Decode one journal with the same frame decoder as record.py."""
+    decoder = Decoder(wait_for_info=False)
+    take = Take()
+    info = ""
+    for host_time, data in read_journal(path):
+        for frame in decoder.feed(data):
+            value = consume_frame(take, frame, host_time)
+            if value is not None:
+                info = value
+    return take.finish(), info
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--session", required=True, help="session name under host/data/raw")
+    parser.add_argument("--data", type=Path, default=record.DATA, help="raw data directory")
+    args = parser.parse_args()
+    session_dir = args.data / args.session
+    journals = sorted(session_dir.glob("*.partial"))
+    if not journals:
+        parser.error(f"no journal files in {session_dir}")
+    groups: dict[tuple[str, str], dict[str, Path]] = {}
+    for path in journals:
+        match = re.fullmatch(r"([^_]+)_(.+)_([0-9]{6})\.partial", path.name)
+        if not match:
+            print(f"skip unrecognised journal name {path.name}")
+            continue
+        board, label, stamp = match.groups()
+        groups.setdefault((label, stamp), {})[board] = path
+    recovered = 0
+    for (label, stamp), paths in groups.items():
+        takes = {}
+        readers = {}
+        for board, path in paths.items():
+            take, info = recover_journal(path)
+            takes[board] = take
+            readers[board] = SimpleNamespace(info=info)
+        stats, warnings = record.check_take(takes, readers, None)
+        notes = "recovered"
+        if warnings:
+            notes += "; " + "; ".join(warnings)
+        save_args = SimpleNamespace(condition="", operator="", notes=notes)
+        record.save_take(session_dir, label, takes, readers, stats, save_args, stamp=stamp, notes=notes, journals=paths)
+        print(f"recovered {label}_{stamp} ({', '.join(sorted(paths))})")
+        recovered += 1
+    if not recovered:
+        parser.error("no recognisable journal files")
+
+
+if __name__ == "__main__":
+    main()

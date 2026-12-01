@@ -1,9 +1,9 @@
 """Guided dataset recording from one or more boards running the `acquisition` firmware.
 
-Full procedure: host/DATASET.md. Typical session with four boards and a grid of tap points:
+Full procedure: host/DATASET.md. Typical session with three boards and a grid of tap points:
 
     uv run python scripts/record.py --session 20261210_table1_s1 \\
-        --ports A=/dev/serial/by-id/...,B=...,C=...,D=... --points 16x8 --taps 10 --condition finger
+        --ports A=/dev/serial/by-id/...,B=...,C=... --points 16x8 --taps 10 --condition finger
 
 For each point (or each zone with --zones), in a random order, it asks you to tap, records all
 boards at once, counts the taps, and checks the take (dropped blocks, clipping, agreement between
@@ -21,61 +21,25 @@ Output, one file per board and take, in data/raw/<session>/:
 import argparse
 import csv
 import json
+import os
 import random
+import signal
 import threading
 import time
-from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import serial
 
-from touchwood.protocol import FLAG_OVERRUN, IMU_AXES, TYPE_AUDIO, TYPE_IMU, TYPE_INFO, TYPE_SYNC, Decoder
+from touchwood.protocol import TYPE_INFO, Decoder
+from touchwood.recording import Take, consume_frame, write_journal_record
 from touchwood.sync import ALIGN_TOLERANCE_MS, align, fit_clock, usable
 from touchwood.taps import detect_onsets, match_onsets
 
 FS = 16_000
 SYNC_RMS_WARN_US = 50.0  # a spread of the SOF times above this is not a USB host controller clock
 DATA = Path(__file__).resolve().parents[1] / "data" / "raw"
-
-
-@dataclass
-class Take:
-    """Everything one board sent during one take. Per-frame lists until `finish()`."""
-
-    audio: list = field(default_factory=list)
-    seq: list = field(default_factory=list)
-    audio_timestamp: list = field(default_factory=list)
-    audio_host_time: list = field(default_factory=list)
-    imu: list = field(default_factory=list)
-    imu_frame_seq: list = field(default_factory=list)
-    imu_frame_len: list = field(default_factory=list)
-    imu_frame_timestamp: list = field(default_factory=list)
-    imu_overruns: int = 0
-    sync_seq: list = field(default_factory=list)
-    sync_block: list = field(default_factory=list)
-    sync_end_ticks: list = field(default_factory=list)
-    sync_frame: list = field(default_factory=list)
-    sync_sof_ticks: list = field(default_factory=list)
-    t0: float | None = None
-
-    def finish(self) -> "Take":
-        """Lists of frames -> arrays."""
-        self.audio = np.concatenate(self.audio) if self.audio else np.empty(0, np.int16)
-        self.imu = np.concatenate(self.imu) if self.imu else np.empty((0, IMU_AXES), np.int16)
-        for name in ("seq", "audio_timestamp", "imu_frame_seq", "imu_frame_len", "imu_frame_timestamp"):
-            setattr(self, name, np.asarray(getattr(self, name), dtype=np.uint32))
-        self.audio_host_time = np.asarray(self.audio_host_time, dtype=np.float64)
-        for name, dtype in (
-            ("sync_seq", np.uint32),
-            ("sync_block", np.uint32),
-            ("sync_end_ticks", np.uint32),
-            ("sync_frame", np.uint16),
-            ("sync_sof_ticks", np.uint32),
-        ):
-            setattr(self, name, np.asarray(getattr(self, name), dtype=dtype))
-        return self
 
 
 class BoardReader(threading.Thread):
@@ -91,13 +55,34 @@ class BoardReader(threading.Thread):
         self.recording = False
         self.take = Take()
         self.alive = True
+        self.error: Exception | None = None
+        self.journal = None
+        self.journal_path: Path | None = None
+        self._journal_sync = 0.0
+        self._live_onsets = np.empty(0, dtype=int)
+        self._live_processed = 0
 
     def run(self) -> None:
         while self.alive:
             # Read what has arrived (at least 1 byte): a large read would wait for the timeout and blur the arrival time.
-            data = self.serial.read(self.serial.in_waiting or 1)
+            try:
+                data = self.serial.read(self.serial.in_waiting or 1)
+            except serial.SerialException as exc:
+                self.error = exc
+                self.alive = False
+                return
             # One host clock for all boards (threads of one process): used to align the board clocks offline.
-            arrival = time.monotonic()
+            arrival_ns = time.monotonic_ns()
+            arrival = arrival_ns / 1e9
+            with self.lock:
+                journal = self.journal if self.recording else None
+            if journal is not None and data:
+                write_journal_record(journal, data, arrival_ns)
+                now = time.monotonic()
+                if now - self._journal_sync >= 1.0:
+                    journal.flush()
+                    os.fsync(journal.fileno())
+                    self._journal_sync = now
             for frame in self.decoder.feed(data):
                 # The decoder checks the payload length of each type, so the parsing below cannot fail.
                 if frame.kind == TYPE_INFO:
@@ -107,47 +92,54 @@ class BoardReader(threading.Thread):
                     if not self.recording:
                         continue
                     take = self.take
-                    if frame.kind == TYPE_AUDIO:
-                        if take.t0 is None:
-                            take.t0 = time.time()
-                        take.audio.append(frame.audio())
-                        take.seq.append(frame.seq)
-                        take.audio_timestamp.append(frame.timestamp())
-                        take.audio_host_time.append(arrival)
-                    elif frame.kind == TYPE_IMU:
-                        samples = frame.imu()
-                        take.imu.append(samples)
-                        take.imu_frame_seq.append(frame.seq)
-                        take.imu_frame_len.append(len(samples))
-                        take.imu_frame_timestamp.append(frame.timestamp())
-                        take.imu_overruns += bool(frame.flags & FLAG_OVERRUN)
-                    elif frame.kind == TYPE_SYNC:
-                        block, end_ticks, usb_frame, sof_ticks = frame.sync()
-                        take.sync_seq.append(frame.seq)
-                        take.sync_block.append(block)
-                        take.sync_end_ticks.append(end_ticks)
-                        take.sync_frame.append(usb_frame)
-                        take.sync_sof_ticks.append(sof_ticks)
+                    consume_frame(take, frame, arrival)
 
     def start_take(self) -> None:
+        self.start_take_with_journal(None)
+
+    def start_take_with_journal(self, path: Path | None) -> None:
         with self.lock:
             self.take = Take()
             self.recording = True
+            self.error = None
+            self._live_onsets = np.empty(0, dtype=int)
+            self._live_processed = 0
+            self.journal_path = path
+            self.journal = path.open("wb") if path else None
 
     def stop_take(self) -> Take:
         with self.lock:
             self.recording = False
+            if self.journal is not None:
+                self.journal.flush()
+                os.fsync(self.journal.fileno())
+                self.journal.close()
+                self.journal = None
             return self.take.finish()
 
     def live_taps(self) -> int:
         with self.lock:
             blocks = list(self.take.audio)
         audio = np.concatenate(blocks) if blocks else np.empty(0, np.int16)
-        return len(detect_onsets(audio, FS)) if len(audio) > FS // 2 else 0
+        if len(audio) <= self._live_processed:
+            return len(self._live_onsets)
+        if self._live_processed < FS // 2 and len(audio) > FS // 2:
+            self._live_onsets = detect_onsets(audio, FS)
+            self._live_processed = len(audio)
+            return len(self._live_onsets)
+        start = max(0, self._live_processed - FS)
+        recent = detect_onsets(audio[start:], FS) + start
+        new = recent[recent >= self._live_processed]
+        self._live_onsets = np.concatenate((self._live_onsets, new))
+        self._live_processed = len(audio)
+        return len(self._live_onsets)
 
     def close(self) -> None:
         self.alive = False
         self.join(timeout=1)
+        if self.journal is not None:
+            self.journal.close()
+            self.journal = None
         self.serial.close()
 
 
@@ -222,7 +214,17 @@ def check_take(takes: dict[str, Take], readers: dict, target: int | None) -> tup
     return stats, warnings
 
 
-def save_take(session_dir: Path, label: str, takes: dict[str, Take], readers: dict, stats: dict, args) -> str:
+def save_take(
+    session_dir: Path,
+    label: str,
+    takes: dict[str, Take],
+    readers: dict,
+    stats: dict,
+    args,
+    stamp: str | None = None,
+    notes: str | None = None,
+    journals: dict[str, Path] | None = None,
+) -> str:
     """Fields of the .npz file:
 
     audio                (n,) int16     microphone samples at `fs`
@@ -244,7 +246,7 @@ def save_take(session_dir: Path, label: str, takes: dict[str, Take], readers: di
     sync_sof_ticks       (points,)      uint32, ticks of the same timer when that packet arrived
     fs, info, t0                        audio rate, info frame of the board, wall-clock time (time.time) of the first block
     """
-    stamp = datetime.now().strftime("%H%M%S")
+    stamp = stamp or datetime.now().strftime("%H%M%S")
     for b, take in takes.items():
         np.savez_compressed(
             session_dir / f"{b}_{label}_{stamp}.npz",
@@ -274,7 +276,7 @@ def save_take(session_dir: Path, label: str, takes: dict[str, Take], readers: di
         "boards": "+".join(takes),
         "seconds": round(max(len(t.audio) for t in takes.values()) / FS, 1),
         **stats,
-        "notes": args.notes,
+        "notes": args.notes if notes is None else notes,
     }
     new = not log.exists()
     with log.open("a", newline="") as f:
@@ -282,26 +284,42 @@ def save_take(session_dir: Path, label: str, takes: dict[str, Take], readers: di
         if new:
             writer.writeheader()
         writer.writerow(row)
+    if journals:
+        for path in journals.values():
+            path.unlink(missing_ok=True)
     return stamp
 
 
-def record_one(label: str, readers: dict, args, prompt: bool) -> dict:
+def record_one(
+    label: str, readers: dict, args, prompt: bool, session_dir: Path
+) -> tuple[dict[str, Take], bool, str, dict[str, Path]]:
     """Record one take on all boards. Stops after --seconds, or once --taps taps are heard."""
     if prompt:
         input(f"\n▶ {label}: press Enter, then tap {args.taps} times (≈1 per second, irregular)... ")
-    for r in readers.values():
-        r.start_take()
+    stamp = datetime.now().strftime("%H%M%S")
+    journals = {b: session_dir / f"{b}_{label}_{stamp}.partial" for b in readers}
+    for b, r in readers.items():
+        r.start_take_with_journal(journals[b])
     t_end = time.monotonic() + args.seconds
     first = next(iter(readers.values()))
-    while time.monotonic() < t_end:
-        time.sleep(0.25)
-        n = first.live_taps()
-        print(f"\r  recording {label}: {n} taps, {t_end - time.monotonic():4.1f} s left ", end="", flush=True)
-        if prompt and args.taps and n >= args.taps:
-            time.sleep(1.0)  # let the last tap ring out
-            break
+    interrupted = False
+    try:
+        while time.monotonic() < t_end:
+            time.sleep(0.25)
+            errors = [(b, r.error) for b, r in readers.items() if r.error is not None]
+            if errors:
+                print(f"\n  WARNING board {errors[0][0]} disconnected: {errors[0][1]}")
+                args.notes = (args.notes + "; " if args.notes else "") + f"board {errors[0][0]} disconnected"
+                break
+            n = first.live_taps()
+            print(f"\r  recording {label}: {n} taps, {t_end - time.monotonic():4.1f} s left ", end="", flush=True)
+            if prompt and args.taps and n >= args.taps:
+                time.sleep(1.0)
+                break
+    except KeyboardInterrupt:
+        interrupted = True
     print()
-    return {b: r.stop_take() for b, r in readers.items()}
+    return {b: r.stop_take() for b, r in readers.items()}, interrupted, stamp, journals
 
 
 def main() -> None:
@@ -333,6 +351,11 @@ def main() -> None:
     ap.add_argument("--surface", default="", help="session.json: surface description (first run)")
     ap.add_argument("--layout", default="", help="session.json: table size, grid, board positions (first run)")
     args = ap.parse_args()
+
+    def stop_signal(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop_signal)
     if sum(bool(x) for x in (args.zones, args.points, args.label)) != 1:
         ap.error("give one of --zones or --points (guided) or --label (single take)")
     if (args.step != 1 or args.offset != "0,0") and not args.points:
@@ -390,17 +413,24 @@ def main() -> None:
     try:
         for label in labels:
             while True:
-                takes = record_one(label, readers, args, prompt=guided)
+                takes, _interrupted, stamp, journals = record_one(
+                    label, readers, args, prompt=guided, session_dir=session_dir
+                )
                 stats, warnings = check_take(takes, readers, args.taps if guided else None)
                 print("  " + ", ".join(f"{k}={v}" for k, v in stats.items()))
                 for w in warnings:
                     print("  ⚠", w)
                 answer = input("  [k]eep / [r]edo / [s]kip? ").strip().lower() if guided else "k"
                 if answer.startswith("r"):
+                    for path in journals.values():
+                        path.unlink(missing_ok=True)
                     continue
                 if not answer.startswith("s"):
-                    stamp = save_take(session_dir, label, takes, readers, stats, args)
+                    stamp = save_take(session_dir, label, takes, readers, stats, args, stamp=stamp, journals=journals)
                     print(f"  saved {label}_{stamp} -> {session_dir}")
+                else:
+                    for path in journals.values():
+                        path.unlink(missing_ok=True)
                 break
     finally:
         for r in readers.values():

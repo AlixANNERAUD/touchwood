@@ -20,7 +20,7 @@ flowchart LR
 **Design.** We record the dataset once, and we choose the precision and the board configuration afterwards.
 
 - Each tap has the label of its point. The points are the centres of 10 cm squares over the whole table, so they can be merged into zones of 10, 20, 40 or 80 cm (§4).
-- Four boards record every tap at the same time. Any subset of 1, 2, 3 or 4 boards can then be tested without a new recording.
+- Three boards record every tap at the same time. Any subset of 1, 2 or 3 boards can then be tested without a new recording.
 
 ---
 
@@ -28,8 +28,8 @@ flowchart LR
 
 **Equipment**
 
-- 4× Arduino Nano 33 BLE **Sense**, all of the **same revision** (see "Flash and identify the boards" below). Name them **A**, **B**, **C** and **D**.
-- 4 USB data cables (not charge-only), long enough to reach the near side of the table from the computer. If the computer has fewer than 4 free ports, use a powered USB hub. If blocks are dropped (§5), move one board from the hub to a port of the computer.
+- 3× Arduino Nano 33 BLE **Sense**, all Rev1 (LSM9DS1). Name them **A**, **B** and **C**.
+- 3 USB data cables (not charge-only), long enough to reach the near side of the table from the computer. Use a powered USB hub when needed.
 - Laptop with this repository (`host/` environment synced, `firmware/` builds).
 - Masking tape (about 40 m) and a marker, a tape measure, a set square, thin double-sided tape or Blu-Tack, and gaffer tape for the cables.
 
@@ -45,10 +45,10 @@ uv run python scripts/record.py --session _check --label noise_check --seconds 3
 ```
 
 - The firmware gives each board a USB name with its chip identifier, for example `/dev/serial/by-id/usb-touchwood_touchwood_acquisition_969305309bfdddb5-if00`. This name does not change with the order of plugging.
-- Put a sticker **A**, **B**, **C** or **D** on the board. Write its `by-id` name in the session notes. Use these names in `--ports`, never `/dev/ttyACM*` (§3.1).
+- Put a sticker **A**, **B** or **C** on the board. Write its `by-id` name in the session notes. Use these names in `--ports`, never `/dev/ttyACM*` (§3.1).
 - The `record.py` command prints the info frame. It shows `id=` and the IMU, which gives the **board revision** (`LSM9DS1` = Rev1, `BMI270` = Rev2). Write the revision in §2 of the README at the repository root. Then delete `data/raw/_check`.
 
-> ⚠️ The firmware streams the IMU on Rev1 boards only (LSM9DS1). A Rev2 board (BMI270) records audio only: its info frame says `imu_fs=0`. Use four boards of the same revision. If you mix revisions, the comparison of board subsets mixes two sensors.
+> ⚠️ The firmware streams the IMU on Rev1 boards only (LSM9DS1). A Rev2 board (BMI270) records audio only: its info frame says `imu_fs=0`. Use the three Rev1 boards for every session.
 
 **Choose the board orientation** (once, with one board). Fix the board under the table. Record 10 taps around it with the components towards the wood, then 10 taps with the components away from it:
 
@@ -63,6 +63,8 @@ Keep the orientation with the larger and cleaner taps, and use it for all boards
 
 ## 2. Setting up the table
 
+The first session was `20261201_table1_s1`. Board identifiers were A `969305309bfdddb5`, B `13623e9c24daa05e`, and C `2c793daf48495e48`. All three boards were Rev1 (LSM9DS1).
+
 The table is 80 × 160 cm: 160 cm wide and 80 cm deep, as seen by the operator, who sits at a long side. Coordinates are in cm from the **far left corner**: x goes to the right, y goes towards the operator.
 
 **Tap points.** Divide the whole table into 10 cm squares: 16 columns and 8 rows. The point `p<column>_<row>` is the centre of a square, at x = 5 + 10 × column and y = 5 + 10 × row.
@@ -71,14 +73,13 @@ The table is 80 × 160 cm: 160 cm wide and 80 cm deep, as seen by the operator, 
 2. Write the column numbers (`00` to `15`) along the far edge and the row numbers (`00` to `07`) along the left edge.
 3. Do not tape over the centre of a square: the operator taps there.
 
-**Boards.** Fix the four boards *under* the table, each centred under a crossing of two tape lines:
+**Boards.** Fix the three boards under the table at these positions:
 
 | Board | Position (x, y) | Where |
 |---|---|---|
-| A | (30, 10) | far edge, left |
-| B | (130, 10) | far edge, right |
-| C | (110, 70) | near edge, right |
-| D | (50, 70) | near edge, left |
+| A | (30, 70) | operator side, left |
+| B | (140, 60) | operator side, right |
+| C | (50, 10) | far side, left |
 
 Approximately to scale, 1 character = about 5 cm (`.` = tap point, `x` = centre of the table, seen from above):
 
@@ -97,17 +98,17 @@ Approximately to scale, 1 character = about 5 cm (`.` = tap point, `x` = centre 
 |. . . . . . . . . . . . . . . .|
 |                               |
 |. . . . . . . . . . . . . . . .|
-|         D           C         |
+|     A                   C     |
 |. . . . . . . . . . . . . . . .|
 +-------------------------------+
                 (operator side)
 ```
 
-**Why this layout.** `scripts/board_layout.py` scores candidate layouts with a geometric model, and this layout has the best score. The model has three parts:
+**Why this layout.** The model chose A (30,10), B (140,20), C (50,70). The boards were glued as the mirror across y = 40, at A (30,70), B (140,60), C (50,10). This mirror has the same scores because the geometric model is symmetric.
 
 - **One board.** The table is symmetric about its two centre lines, x = 80 and y = 40. A board on a centre line receives the same signal from two mirror-image taps. Each board is 20 cm or more from both lines.
 - **Two boards.** The model assumes that timing and energy give the distance from each board to the tap. The timing needs the synchronisation below; a model with energy only was not checked. Two distances give two positions, mirror images across the line through the two boards. So a pair is ambiguous where its mirror images fall on the table. Here, 36 % of the table on average, against 73 % for a centre board with three boards at the edge midpoints.
-- **Three or four boards.** Three distances give one position. The resolution score is the 10th percentile of the separation in distance space of two neighbouring points (10 cm apart), averaged over the board subsets. It is 8.8 cm with three boards and 10.9 cm with four. Corner boards give 7.0 cm and 8.9 cm.
+- **Three boards.** Three distances give one position. The resolution score is the 10th percentile of the separation in distance space of neighbouring points.
 
 The model ignores the vibration modes of the table, the legs and the attenuation in the wood. It ranks layouts. It does not predict accuracy. The search is random: with its default 8 restarts it finds this layout.
 
@@ -118,7 +119,7 @@ The model ignores the vibration modes of the table, the legs and the attenuation
 - **Draw the outline** of each board with a marker, so it can be put back in the same place.
 - **Tape the USB cables** along the underside of the table to a leg. A cable swinging or rubbing makes noise and shakes the board.
 
-**With three boards.** If only three boards are available, use **A, B and D** and leave the position of C empty. Among the subsets of A-D, A, B, D has the best score: 2.23 out of 3. `scripts/board_layout.py --boards 3 --restarts 12` finds one free layout with a slightly higher score, 2.26: (30, 10), (150, 10), (100, 70). The model gives no error bound, so a 1 % difference does not show that this layout is better. A, B, D keeps the four-board layout: a fourth board can go to C later, on the same crossing of tape lines. Three boards give 3 single boards, 3 pairs and 1 triple, against 4, 6, 4 and 1 group of four with four boards: the dataset then cannot show if a fourth board improves the accuracy.
+Three boards give 3 single boards, 3 pairs and 1 triple.
 
 The 4 points around each board are 7 cm from it. Their taps can be very loud: `record.py` reports clipping (§5).
 
@@ -127,7 +128,7 @@ The 4 points around each board are 7 cm from it. Their taps can be very loud: `r
 **Synchronisation.** The time difference of arrival (TDOA) between boards needs clocks aligned to tens of microseconds. USB data arrives with a jitter of about one millisecond, so the firmware does not use the arrival time. All devices on one USB bus receive the same start-of-frame (SOF) packet every millisecond, with the same 11-bit frame number. A hardware timer in each board records when each SOF packet and each audio block end happen, and the firmware sends both times in a sync frame (`sync_*` fields of the `.npz` files). `touchwood/sync.py` fits the clock of each board with them and gives the time of any sample on the shared clock of the host, in milliseconds. It needs no extra hardware. Rules and limits:
 
 - Plug all the boards into the **same USB bus**: the bus that `lsusb -t` shows under one root hub. Two buses have two frame counters. On a host with an EHCI controller, the full-speed devices on its root ports go to companion controllers, and each companion controller has its own frame counter: check in `lsusb -t` that all the boards are under the same one. With a hub, plug all the boards into the same hub, or all into ports of the computer. A hub can add a delay and a jitter. They should be the same for the boards on that hub, and different from a board on another port. This was not measured (a hub with one transaction translator per port can have one delay per port): check it with the procedure below.
-- The boards must run the `acquisition` firmware with the sync frame. A recording without sync fields loads as before, with no shared time.
+- The USB start-of-frame sync is merged but not yet validated on hardware. Session 1 has no sync data and uses host arrival time, with about 0.1 ms accuracy.
 - Precision: the timer step is 62.5 ns. The jitter of the SOF packets of the host controller sets the rest. The fit uses 62.5 sync frames per second, so a take of 30 seconds averages about 1900 of them. `record.py` prints a warning if the spread of the SOF times is above 50 us, if the fit rejects more than 2 % of the sync frames, or if a microphone overrun lost audio blocks. `load_recordings` sets `t_<board>` to NaN for a take whose fit is not reliable or whose boards are not aligned. The unit tests recover the time difference to 5 us on simulated boards.
 - `load_recordings` returns `t_<board>`, the time of each tap on the shared clock, in milliseconds (origin different for each take: use differences between boards). The onset detector works in blocks of 2 ms, so `t_<board>` has that resolution. `scripts/sync_check.py` refines a difference by cross-correlation of the waveforms.
 
@@ -146,10 +147,10 @@ The 4 points around each board are 7 cm from it. Their taps can be very loud: `r
 
 ```sh
 cd host
-ls -l /dev/serial/by-id/                                 # the four boards must be listed
+ls -l /dev/serial/by-id/                                 # the three boards must be listed
 SESSION=20261210_table1_s1                               # <date>_<surface>_<setup>
 ID=/dev/serial/by-id/usb-touchwood_touchwood_acquisition
-PORTS=A=${ID}_<id of A>-if00,B=${ID}_<id of B>-if00,C=${ID}_<id of C>-if00,D=${ID}_<id of D>-if00
+PORTS=A=${ID}_969305309bfdddb5-if00,B=${ID}_13623e9c24daa05e-if00,C=${ID}_2c793daf48495e48-if00
 ```
 
 - Use a new `SESSION` name whenever the setup changes: another day, boards re-glued, another surface.
@@ -159,10 +160,10 @@ PORTS=A=${ID}_<id of A>-if00,B=${ID}_<id of B>-if00,C=${ID}_<id of C>-if00,D=${I
 uv run python scripts/record.py --session $SESSION --ports $PORTS --operator alix \
     --points 16x8 --taps 10 --condition finger \
     --surface "table 80x160 cm, <material>, <thickness> mm" \
-    --layout "A (30,10), B (130,10), C (110,70), D (50,70); points 16x8, pitch 10 cm, first point (5,5); legs at ..."
+    --layout "A (30,70), B (140,60), C (50,10); table 80x160 cm; points 16x8, pitch 10 cm, first point (5,5); legs at ..."
 ```
 
-The script shuffles the order of the 128 points. For each point, it waits for **Enter**, records until it has heard 10 taps (or 45 s at most), prints a quality line, and asks **[k]eep / [r]edo / [s]kip**.
+The script shuffles the order of the 128 points. For each point, it waits for **Enter**, records until it has heard 10 taps (or 45 s at most), prints a quality line, and asks **[k]eep / [r]edo / [s]kip**. A continuous take can be labelled offline with `host/scripts/label_sequence.py`, as in session 1. Use `host/scripts/recover_take.py` after a crash. Record noise takes in each new session.
 
 ### 3.2 How to tap
 

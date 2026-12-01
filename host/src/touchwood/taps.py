@@ -52,11 +52,35 @@ def pair_onsets(a: np.ndarray, b: np.ndarray, fs: int = 16_000, tol_s: float = 0
     if len(a) == 0 or len(b) == 0:
         return np.empty((0, 2), dtype=int)
     tol = tol_s * fs
-    best, best_offset = -1, 0
-    for offset in np.unique((b[None, :] - a[:, None]).ravel()):
-        hits = np.sum(np.min(np.abs(b[None, :] - (a[:, None] + offset)), axis=1) <= tol)
-        if hits > best:
-            best, best_offset = hits, offset
+    # Each onset in ``a`` contributes a union of offset intervals where a
+    # board-b onset is within tolerance. Sweep their interval endpoints once.
+    # This keeps the result exact when intervals overlap and avoids a distance
+    # matrix for every candidate offset.
+    starts, ends = [], []
+    for onset in a:
+        left = np.ceil(b - onset - tol).astype(int)
+        right = np.floor(b - onset + tol).astype(int)
+        merged_start, merged_end = int(left[0]), int(right[0])
+        for start, end in zip(left[1:], right[1:]):
+            start, end = int(start), int(end)
+            if start <= merged_end + 1:
+                merged_end = max(merged_end, end)
+            else:
+                starts.append(merged_start)
+                ends.append(merged_end + 1)
+                merged_start, merged_end = start, end
+        starts.append(merged_start)
+        ends.append(merged_end + 1)
+    events = np.concatenate((np.asarray(starts), np.asarray(ends)))
+    changes = np.concatenate((np.ones(len(starts), dtype=int), -np.ones(len(ends), dtype=int)))
+    order = np.argsort(events, kind="stable")
+    events, changes = events[order], changes[order]
+    candidates = np.unique((b[None, :] - a[:, None]).ravel())
+    counts = np.cumsum(changes)
+    positions = np.searchsorted(events, candidates, side="right") - 1
+    hits = np.where(positions >= 0, counts[np.maximum(positions, 0)], 0)
+    best = int(np.max(hits))
+    best_offset = int(candidates[np.flatnonzero(hits == best)[0]])
     pairs = []
     for i in a:
         j = np.argmin(np.abs(b - (i + best_offset)))
