@@ -27,8 +27,10 @@ TYPE_IMU = 2
 TYPE_SYNC = 3
 FLAG_OVERRUN = 0x01  # IMU frames: the IMU FIFO overwrote samples before this frame
 TIMESTAMP = struct.Struct("<I")
-# Sync payload: audio block sequence number, timer ticks at the end of the block, USB frame number
+# Sync payload: hardware block index, timer ticks at the end of the block, USB frame number
 # (11 bits) of the latest SOF packet, timer ticks at that SOF packet. The timer runs at 16 MHz.
+# The hardware block index counts every end of a microphone buffer. It equals the sequence number
+# of the frame (the block join key, in the frame header) plus the blocks that an overrun lost.
 SYNC = struct.Struct("<IIHI")
 SYNC_TIMER_HZ = 16_000_000
 IMU_AXES = 6  # accelerometer X, Y, Z, then gyroscope X, Y, Z (raw LSB)
@@ -75,7 +77,10 @@ class Frame:
         return np.frombuffer(self.payload, dtype="<i2", offset=TIMESTAMP.size).reshape(-1, IMU_AXES)
 
     def sync(self) -> tuple[int, int, int, int]:
-        """(block sequence number, end ticks, USB frame number, SOF ticks) of a sync frame."""
+        """(hardware block index, end ticks, USB frame number, SOF ticks) of a sync frame.
+
+        The sequence number of the audio block is `Frame.seq`.
+        """
         return SYNC.unpack(self.payload)
 
     def text(self) -> str:

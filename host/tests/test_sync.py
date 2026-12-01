@@ -19,9 +19,12 @@ from touchwood.sync import (
 TOLERANCE_US = 5.0
 
 
-def fit(board: SimulatedBoard, with_host_time: bool = True):
+def fit(board: SimulatedBoard, with_host_time: bool = True, with_block: bool = True):
     host = board.audio_host_time if with_host_time else None
-    return fit_clock(board.seq, board.sync_seq, board.sync_end_ticks, board.sync_frame, board.sync_sof_ticks, host)
+    block = board.sync_block if with_block else None
+    return fit_clock(
+        board.seq, board.sync_seq, board.sync_end_ticks, board.sync_frame, board.sync_sof_ticks, host, block
+    )
 
 
 def worst_difference_us(a: SimulatedBoard, b: SimulatedBoard, clock_a, clock_b, taps: list[float]) -> float:
@@ -93,12 +96,47 @@ def test_dropped_blocks_do_not_shift_the_time():
     assert worst_difference_us(a, b, clocks["A"], clocks["B"], taps) < TOLERANCE_US
 
 
+def test_hidden_overrun_does_not_shift_the_time():
+    rng = np.random.default_rng(12)
+    a = simulate(rng, start_ms=0.0, timer_ppm=+40, first_frame=1)
+    b = simulate(rng, start_ms=0.0, timer_ppm=-25, first_frame=1, lost=(600,))
+    assert b.seq[599] == 599 and b.seq[600] == 600 and b.block[600] == 601  # no gap in the sequence numbers
+    clocks = {"A": fit(a), "B": fit(b)}
+    align(clocks)
+    assert clocks["B"].hidden_lost == 1
+    assert clocks["B"].reliable and clocks["B"].rejected == 0
+    assert any("overrun" in w for w in clocks["B"].warnings)
+    taps = [1500.0, 9000.7, 9650.0, 12000.123, 14000.9]  # before and after the overrun
+    assert worst_difference_us(a, b, clocks["A"], clocks["B"], taps) < TOLERANCE_US
+
+
+def test_several_overruns():
+    rng = np.random.default_rng(13)
+    a = simulate(rng, start_ms=0.0, timer_ppm=+40, first_frame=1, lost=(200, 201, 700))
+    b = simulate(rng, start_ms=0.0, timer_ppm=-25, first_frame=1, lost=(50, 900))
+    clocks = {"A": fit(a), "B": fit(b)}
+    align(clocks)
+    assert clocks["A"].hidden_lost == 3 and clocks["B"].hidden_lost == 2
+    taps = [500.0, 5000.3, 8000.7, 12000.123, 15000.5]
+    assert worst_difference_us(a, b, clocks["A"], clocks["B"], taps) < TOLERANCE_US
+
+
+def test_missing_block_index_is_reported():
+    rng = np.random.default_rng(14)
+    b = simulate(rng, start_ms=0.0, timer_ppm=-25, first_frame=1, lost=(600,))
+    clock = fit(b, with_block=False)  # the block index is not in the file: the overrun is invisible
+    assert not clock.reliable
+    assert any("whole blocks" in w for w in clock.warnings)
+    assert clock.rejected > 100
+
+
 def test_wrong_frame_numbers_are_rejected():
     rng = np.random.default_rng(6)
     a = simulate(rng, start_ms=0.0, timer_ppm=+40, outlier_rate=0.03)
     b = simulate(rng, start_ms=0.0, timer_ppm=-25, outlier_rate=0.03)
     clocks = {"A": fit(a), "B": fit(b)}
     assert clocks["A"].rejected > 0 and clocks["B"].rejected > 0
+    assert clocks["A"].reliable and clocks["B"].reliable
     align(clocks)
     assert worst_difference_us(a, b, clocks["A"], clocks["B"], TAPS) < TOLERANCE_US
 

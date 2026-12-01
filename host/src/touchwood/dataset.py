@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from .model import AUDIO_LEN, IMU_AXES, IMU_LEN
-from .sync import align, fit_take
+from .sync import align, fit_take, usable
 from .taps import cut_windows, detect_onsets, match_onsets
 
 FS = 16_000
@@ -77,7 +77,8 @@ def load_recordings(root: Path, tol_s: float = 0.03, boards: tuple[str, ...] | N
     USB start-of-frame packets that all boards of the take share. Only the differences between
     boards mean something: the origin differs from one take to the next. The detector works on
     blocks of 32 samples (2 ms), so a difference has that resolution. `touchwood.sync.delay_samples`
-    refines it. A take without sync frames gets NaN. `t_<board>` is absent if no take has them.
+    refines it. A take without sync frames, or whose clocks are not reliable or not aligned (see
+    `touchwood.sync.usable`), gets NaN. `t_<board>` is absent if no take has them.
     """
     takes = defaultdict(dict)
     for path in sorted(Path(root).glob("*/*.npz")):
@@ -108,7 +109,10 @@ def load_recordings(root: Path, tol_s: float = 0.03, boards: tuple[str, ...] | N
             ok &= (onsets[b] - PRE >= 0) & (onsets[b] - PRE + AUDIO_LEN <= len(audio[b]))
         synced = all(clock is not None for clock in clocks.values())
         if synced:
-            align(clocks)
+            reasons = usable(clocks, align(clocks))
+            if reasons:
+                synced = False
+                print(f"{session}/{label}_{stamp}: no shared time: " + "; ".join(reasons))
         for b in boards:
             out[f"audio_{b}"].append(cut_windows(audio[b], onsets[b][ok], AUDIO_LEN, PRE))
             out[f"t_{b}"].append(clocks[b].frames(onsets[b][ok]) if synced else np.full(int(ok.sum()), np.nan))

@@ -32,12 +32,11 @@ import numpy as np
 import serial
 
 from touchwood.protocol import FLAG_OVERRUN, IMU_AXES, TYPE_AUDIO, TYPE_IMU, TYPE_INFO, TYPE_SYNC, Decoder
-from touchwood.sync import align, fit_clock
+from touchwood.sync import ALIGN_TOLERANCE_MS, align, fit_clock, usable
 from touchwood.taps import detect_onsets, match_onsets
 
 FS = 16_000
 SYNC_RMS_WARN_US = 50.0  # a spread of the SOF times above this is not a USB host controller clock
-SYNC_ALIGN_WARN_MS = 20.0  # boards whose host arrival times and SOF times disagree by more than this
 DATA = Path(__file__).resolve().parents[1] / "data" / "raw"
 
 
@@ -55,6 +54,7 @@ class Take:
     imu_frame_timestamp: list = field(default_factory=list)
     imu_overruns: int = 0
     sync_seq: list = field(default_factory=list)
+    sync_block: list = field(default_factory=list)
     sync_end_ticks: list = field(default_factory=list)
     sync_frame: list = field(default_factory=list)
     sync_sof_ticks: list = field(default_factory=list)
@@ -69,6 +69,7 @@ class Take:
         self.audio_host_time = np.asarray(self.audio_host_time, dtype=np.float64)
         for name, dtype in (
             ("sync_seq", np.uint32),
+            ("sync_block", np.uint32),
             ("sync_end_ticks", np.uint32),
             ("sync_frame", np.uint16),
             ("sync_sof_ticks", np.uint32),
@@ -121,8 +122,9 @@ class BoardReader(threading.Thread):
                         take.imu_frame_timestamp.append(frame.timestamp())
                         take.imu_overruns += bool(frame.flags & FLAG_OVERRUN)
                     elif frame.kind == TYPE_SYNC:
-                        seq, end_ticks, usb_frame, sof_ticks = frame.sync()
-                        take.sync_seq.append(seq)
+                        block, end_ticks, usb_frame, sof_ticks = frame.sync()
+                        take.sync_seq.append(frame.seq)
+                        take.sync_block.append(block)
                         take.sync_end_ticks.append(end_ticks)
                         take.sync_frame.append(usb_frame)
                         take.sync_sof_ticks.append(sof_ticks)
@@ -195,18 +197,24 @@ def check_take(takes: dict[str, Take], readers: dict, target: int | None) -> tup
             warnings.append(f"board {b}: no sync frames (old firmware? time differences use the host arrival time)")
             continue
         clock = fit_clock(
-            take.seq, take.sync_seq, take.sync_end_ticks, take.sync_frame, take.sync_sof_ticks, take.audio_host_time
+            take.seq,
+            take.sync_seq,
+            take.sync_end_ticks,
+            take.sync_frame,
+            take.sync_sof_ticks,
+            take.audio_host_time,
+            take.sync_block,
         )
         if clock is None:
             warnings.append(f"board {b}: too few usable sync frames ({len(take.sync_seq)})")
-        elif clock.usb_rms_us > SYNC_RMS_WARN_US:
+            continue
+        warnings.extend(f"board {b}: {w}" for w in clock.warnings)
+        if clock.usb_rms_us > SYNC_RMS_WARN_US:
             warnings.append(f"board {b}: SOF times spread by {clock.usb_rms_us:.0f} us (boards behind a hub?)")
-        else:
+        elif clock.reliable:
             clocks[b] = clock
     if len(clocks) >= 2:
-        for b, difference in align(clocks).items():
-            if abs(difference) > SYNC_ALIGN_WARN_MS:
-                warnings.append(f"board {b}: SOF alignment differs from the host time by {difference:.0f} ms")
+        warnings.extend(f"{reason} (limit {ALIGN_TOLERANCE_MS:.0f} ms)" for reason in usable(clocks, align(clocks)))
     if len(onsets) >= 2:
         stats["paired"] = len(next(iter(match_onsets(onsets, FS).values())))
         if stats["paired"] < 0.9 * max(len(o) for o in onsets.values()):
@@ -229,6 +237,8 @@ def save_take(session_dir: Path, label: str, takes: dict[str, Take], readers: di
     imu_frame_timestamp  (frames,)      board time (us) when the IMU FIFO level was read, just before the frame's samples
     sync_seq             (points,)      sequence number of the audio block of each sync frame (the SOF synchronisation,
                                         see touchwood/sync.py; empty or absent with an old firmware)
+    sync_block           (points,)      hardware block index of the same block: it counts every end of a microphone
+                                        buffer, so it is ahead of sync_seq after an overrun (absent in older files)
     sync_end_ticks       (points,)      uint32, ticks of the 16 MHz board timer when the microphone finished that block
     sync_frame           (points,)      uint16, USB frame number (11 bits) of the latest start-of-frame packet
     sync_sof_ticks       (points,)      uint32, ticks of the same timer when that packet arrived
@@ -247,6 +257,7 @@ def save_take(session_dir: Path, label: str, takes: dict[str, Take], readers: di
             imu_frame_len=take.imu_frame_len,
             imu_frame_timestamp=take.imu_frame_timestamp,
             sync_seq=take.sync_seq,
+            sync_block=take.sync_block,
             sync_end_ticks=take.sync_end_ticks,
             sync_frame=take.sync_frame,
             sync_sof_ticks=take.sync_sof_ticks,

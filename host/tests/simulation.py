@@ -24,7 +24,9 @@ class SimulatedBoard:
     """The arrays that `record.py` saves for one board, and the truth behind them."""
 
     seq: np.ndarray
+    block: np.ndarray  # hardware block index of each recorded block (truth)
     sync_seq: np.ndarray
+    sync_block: np.ndarray
     sync_end_ticks: np.ndarray
     sync_frame: np.ndarray
     sync_sof_ticks: np.ndarray
@@ -36,7 +38,7 @@ class SimulatedBoard:
         """Sample index (in the recorded array) of a host time (truth)."""
         virtual = (host_ms - self.start_ms) * 16.0 * (1 + self.audio_ppm * 1e-6)
         block = int(virtual // BLOCK)
-        position = int(np.flatnonzero(self.seq == block)[0])
+        position = int(np.flatnonzero(self.block == block)[0])
         return BLOCK * position + virtual - BLOCK * block
 
 
@@ -50,6 +52,7 @@ def simulate(
     first_frame: int = 0,
     timer_start: int = 0,
     dropped: tuple[int, ...] = (),
+    lost: tuple[int, ...] = (),
     sof_jitter_us: float = 1.0,
     outlier_rate: float = 0.0,
     host_offset_s: float = 1000.0,
@@ -61,6 +64,10 @@ def simulate(
 
     `audio_ppm` defaults to `timer_ppm`, as on the board where both clocks come from the same
     crystal. `dropped` lists block sequence numbers that never reach the host.
+
+    `lost` lists hardware block indices lost to a microphone overrun: the driver calls the
+    callback once for two buffer ends, so the sequence numbers stay contiguous, and the callback
+    that follows the loss has no sync frame (the firmware does not trust its times).
     """
     audio_ppm = timer_ppm if audio_ppm is None else audio_ppm
     timer_rate = TICKS_PER_MS * (1 + timer_ppm * 1e-6)
@@ -69,13 +76,26 @@ def simulate(
     def ticks(host_ms):
         return round(timer_start + timer_rate * (host_ms - start_ms)) % TICK_WRAP
 
-    seqs = [s for s in range(blocks) if s not in dropped]
-    sync = {"seq": [], "end": [], "frame": [], "sof": []}
+    seqs, hardware = [], []
+    sync = {"seq": [], "block": [], "end": [], "frame": [], "sof": []}
     arrival = []
-    for s in seqs:
-        end_ms = start_ms + BLOCK * (s + 1) * sample_ms
+    lost_before, after_loss = 0, False
+    for hb in range(blocks):
+        if hb in lost:
+            lost_before += 1
+            after_loss = True
+            continue
+        s = hb - lost_before
+        if s in dropped:
+            continue
+        seqs.append(s)
+        hardware.append(hb)
+        end_ms = start_ms + BLOCK * (hb + 1) * sample_ms
         callback_ms = end_ms + rng.uniform(0.02, 0.4)  # the callback runs after the buffer end
         arrival.append(host_offset_s + (callback_ms + 0.3 + rng.normal(0, 0.2)) * 1e-3)
+        if after_loss:
+            after_loss = False
+            continue
         n = int(np.floor(callback_ms))  # latest SOF packet
         if callback_ms - n < 0.01:
             continue  # the firmware waits for a SOF packet older than 10 us
@@ -85,12 +105,15 @@ def simulate(
         if outlier_rate and rng.random() < outlier_rate:
             sof_ticks = (sof_ticks + int(rng.choice([-1, 1]) * TICKS_PER_MS)) % TICK_WRAP  # a wrong frame number
         sync["seq"].append(s)
+        sync["block"].append(hb)
         sync["end"].append(ticks(end_ms + 0.004))
         sync["frame"].append(frame)
         sync["sof"].append(sof_ticks)
     return SimulatedBoard(
         seq=np.asarray(seqs, dtype=np.uint32),
+        block=np.asarray(hardware, dtype=np.uint32),
         sync_seq=np.asarray(sync["seq"], dtype=np.uint32),
+        sync_block=np.asarray(sync["block"], dtype=np.uint32),
         sync_end_ticks=np.asarray(sync["end"], dtype=np.uint32),
         sync_frame=np.asarray(sync["frame"], dtype=np.uint16),
         sync_sof_ticks=np.asarray(sync["sof"], dtype=np.uint32),
@@ -108,10 +131,12 @@ def board_arrays(
     taps: list[float],
     delay_ms: float,
     sync: bool = True,
+    host_time: bool = True,
     blocks: int = 750,
+    lost: tuple[int, ...] = (),
 ) -> dict:
     """The fields of an .npz file of a board that hears taps at host times `taps` (s) after `delay_ms`."""
-    board = simulate(rng, start_ms=start_ms, timer_ppm=timer_ppm, blocks=blocks, first_frame=300)
+    board = simulate(rng, start_ms=start_ms, timer_ppm=timer_ppm, blocks=blocks, first_frame=300, lost=lost)
     audio = rng.normal(0, 20, BLOCK * blocks)
     t = np.arange(800) / 16_000
     burst = 8000 * np.exp(-t / 0.004) * np.sin(2 * np.pi * 2000 * t)
@@ -119,6 +144,8 @@ def board_arrays(
         start = round((tap * 1000 + delay_ms - start_ms) * 16 * (1 + timer_ppm * 1e-6))
         if 0 <= start and start + 800 <= len(audio):
             audio[start : start + 800] += burst
+    # A block lost to an overrun is missing from the recording: the later samples move up by one block.
+    audio = np.delete(audio, np.concatenate([np.arange(BLOCK * h, BLOCK * (h + 1)) for h in lost] or [[]]).astype(int))
     fields = {
         "audio": audio.astype(np.int16),
         "seq": board.seq,
@@ -126,9 +153,12 @@ def board_arrays(
         "fs": 16_000,
         "info": "touchwood acquisition v1; imu_fs=0",
     }
+    if not host_time:
+        del fields["audio_host_time"]
     if sync:
         fields.update(
             sync_seq=board.sync_seq,
+            sync_block=board.sync_block,
             sync_end_ticks=board.sync_end_ticks,
             sync_frame=board.sync_frame,
             sync_sof_ticks=board.sync_sof_ticks,

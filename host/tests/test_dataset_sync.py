@@ -45,3 +45,24 @@ def test_a_take_without_sync_frames_gets_nan(tmp_path):
     raw, _ = load_recordings(tmp_path)
     assert len(raw["t_A"]) == len(raw["y"])
     assert np.isfinite(raw["t_A"]).any() and np.isnan(raw["t_A"]).any()
+
+
+def test_a_take_that_cannot_be_aligned_gets_nan(tmp_path):
+    rng = np.random.default_rng(3)
+    for stamp, host_time in (("101010", True), ("101111", False)):
+        a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0, host_time=host_time)
+        b = board_arrays(rng, start_ms=3100.0, timer_ppm=-25, taps=TAP_SECONDS, delay_ms=1.5, host_time=host_time)
+        write_take(tmp_path, "s1", "p00_00", stamp, {"A": a, "B": b})
+    raw, _ = load_recordings(tmp_path)
+    finite = np.isfinite(raw["t_A"])
+    assert finite.any() and not finite.all()  # the take without host times has no shared time
+    assert np.array_equal(finite, np.isfinite(raw["t_B"]))
+
+
+def test_a_take_with_a_hidden_overrun_keeps_its_shared_time(tmp_path):
+    rng = np.random.default_rng(4)
+    a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0)
+    b = board_arrays(rng, start_ms=120.0, timer_ppm=-25, taps=TAP_SECONDS, delay_ms=1.5, lost=(100,))
+    write_take(tmp_path, "s1", "p00_00", "101010", {"A": a, "B": b})
+    raw, _ = load_recordings(tmp_path)
+    assert np.all(np.abs(raw["t_B"] - raw["t_A"] - 1.5) <= 2.5)

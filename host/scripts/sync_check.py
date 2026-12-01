@@ -27,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-from touchwood.sync import FS, align, delay_samples, fit_take
+from touchwood.sync import ALIGN_TOLERANCE_MS, FS, align, delay_samples, fit_take, usable
 from touchwood.taps import detect_onsets, match_onsets
 
 DATA = Path(__file__).resolve().parents[1] / "data" / "raw"
@@ -86,10 +86,19 @@ def main() -> None:
             f"{b:5}  {clock.points:4}  {clock.rejected:8}  {clock.audio_ppm:+15.1f}  {clock.usb_ppm:+14.1f}"
             f"  {clock.audio_rms_us:12.2f}  {clock.usb_rms_us:10.2f}  {error:12.3f}"
         )
+        for warning in clock.warnings:
+            print(f"       warning: {warning}")
     if len(clocks) < len(data):
         raise SystemExit("not every board has sync frames")
-    for b, difference in align(clocks).items():
-        print(f"board {b}: frame alignment against the host arrival time: {difference:+.1f} ms (must be a few ms)")
+    residuals = align(clocks)
+    for b, difference in residuals.items():
+        print(
+            f"board {b}: frame alignment against the host arrival time: {difference:+.1f} ms"
+            f" (must be within {ALIGN_TOLERANCE_MS:.0f} ms)"
+        )
+    reasons = usable(clocks, residuals)
+    if reasons:
+        raise SystemExit("the shared time cannot be trusted:\n  " + "\n  ".join(reasons))
 
     onsets = {b: detect_onsets(x, FS) for b, x in audio.items()}
     matched = match_onsets(onsets, FS)
