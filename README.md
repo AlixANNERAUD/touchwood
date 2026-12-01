@@ -1,6 +1,6 @@
 # touchwood
 
-> Turn any table into a touch surface. Two Arduino Nano 33 BLE Sense boards glued under a table recognise **where** you tapped. Compressed neural networks run on the microcontrollers. The boards talk over BLE (Bluetooth Low Energy).
+> Turn any table into a touch surface. Two Arduino Nano 33 BLE Sense boards fixed under a table recognise **where** you tapped. Compressed neural networks run on the microcontrollers. The boards talk over BLE (Bluetooth Low Energy).
 
 **Status:** internal working notes, early stage. Nothing here is final.
 
@@ -29,7 +29,7 @@ The core of the project is to **fit the model onto the microcontroller**. We app
 - When the flexural wave passes under the board, the surface tilts locally. The gyroscope measures this. The ratio of rotation on the X and Y axes may encode the **direction** of arrival.
 - ⚠️ This is the weakest hypothesis. The IMU sample rate is at most about 1 kHz, and a heavy table barely moves. A lighter, thinner surface (desk panel, shelf, door) should help a lot.
 
-Working assumption: the **microphone carries most of the information** and the IMU is a bonus. A per-modality ablation will tell.
+Working assumption: **the microphone carries most of the information and the IMU is a bonus.** A per-modality ablation will tell.
 
 ---
 
@@ -38,7 +38,7 @@ Working assumption: the **microphone carries most of the information** and the I
 | Device | Role |
 |---|---|
 | 2× Arduino Nano 33 BLE **Sense** (nRF52840, Cortex-M4F @ 64 MHz, **1 MB flash / 256 KB RAM**) ✅ confirmed | Target: always-on sensing and inference. One board is the *main* board, the other is a *secondary* board. |
-| Other Arduino Nano boards (exact model **to be determined (TBD)**) | If it is a Nano ESP32, it could be used for Wi-Fi CSI (channel state information), see [§11](#11-parked-ideas) |
+| Other Arduino Nano boards (exact model **to be determined**) | If it is a Nano ESP32, it could be used for Wi-Fi CSI (channel state information), see [§11](#11-parked-ideas) |
 | Raspberry Pi | Runs the demo (receives zone events); cross-platform benchmark |
 | Jetson Nano | Teacher training / inference, TensorRT benchmark |
 | *(optional)* piezo disc(s) on an analog pin | Plan B contact microphone; two of them would allow real time-difference-of-arrival (TDOA) |
@@ -52,7 +52,7 @@ Board revision: the `acquisition` firmware detects it from the IMU and prints it
 
 ## 3. Pipeline
 
-Pipeline of one board. Each board runs it:
+Pipeline of one board. Each board runs it. The microphone gives a PDM (pulse-density modulation) signal. GPIO means general-purpose input/output pin.
 
 ```mermaid
 flowchart TD
@@ -84,17 +84,17 @@ Put the boards at **opposite ends of the long axis** (or diagonally). The furthe
 
 **What the second board adds, from easiest to hardest:**
 
-1. **Inter-board energy ratio.** The closer board gets the stronger signal. The broadband and per-band energy ratios tell which side the tap was on and roughly how far.
+1. **Inter-board energy ratio** (recommended). The closer board gets the stronger signal. The broadband and per-band energy ratios tell which side the tap was on and roughly how far.
    - Only **coarse synchronisation** is needed. We only have to match the same tap on both boards, within a few ms. BLE is enough.
    - The cue **transfers across tables** much better than raw fingerprints. This helps the generalisation goal.
 2. **Two fingerprints instead of one.** Each board sees the tap from a different viewpoint. The two fingerprints disambiguate each other.
 3. **Time difference of arrival (TDOA).** Flexural waves in wood travel at roughly a few hundred m/s and are dispersive. A 10 cm path difference is about 200 µs, or about 3 samples at 16 kHz.
-   - TDOA needs clocks aligned to **tens of µs**. The jitter of ArduinoBLE is about one ms, so it is unusable for this.
+   - TDOA needs clocks aligned to **tens of µs**. The jitter of ArduinoBLE is of the order of one millisecond, so it is unusable for this.
    - With only 2 sensors, TDOA gives a hyperbola, not a point. It is still useful combined with the fingerprints.
    - Options to get the synchronisation:
      - ✅ **A wire between the boards**: a general-purpose input/output (GPIO) synchronisation pulse. Trivial and near-perfect.
-     - **nRF52840 radio timestamping**: wire the RADIO address event to a TIMER capture through the programmable peripheral interconnect (PPI). This allows sub-µs synchronisation over the air. It means leaving the Arduino BLE stack (Zephyr / Embassy / bare radio). It is a good fit for the Rust track.
-     - **A cue that needs no synchronisation**: if the structure-versus-air arrival gap is confirmed (§1), each board measures its *own* distance to the tap. Two distances intersect as two circles. This gives a position without any synchronisation between boards.
+     - **nRF52840 radio timestamping** (experimental): wire the RADIO address event to a TIMER capture through the programmable peripheral interconnect (PPI). This allows sub-µs synchronisation over the air. It means leaving the Arduino BLE stack (Zephyr / Embassy / bare radio). It is a good fit for the Rust track.
+     - **A cue that needs no synchronisation** (idea, not tested): if the structure-versus-air arrival gap is confirmed (§1), each board measures its *own* distance to the tap. Two distances intersect as two circles. This gives a position without any synchronisation between boards.
 
 **Fusion strategies (distributed inference / split computing):** what does B send to A?
 
@@ -141,7 +141,7 @@ flowchart LR
 - **Downsampling in the depthwise blocks** is an `AveragePooling2D((1, 2))` after a stride-1 depthwise conv, because TensorFlow cannot train a `DepthwiseConv2D` with unequal strides like `(1, 2)` on CPU.
 - **Per-board normalisation:** each board normalises its window by its own peak, so it can run its encoder alone. The peak is kept as a `loge` feature, so the head still sees the energy ratio between boards.
 - **Training strategy** (`host/notebooks/02_training.ipynb`): **joint end-to-end training**, plus auxiliary per-branch classifiers and *branch dropout* (randomly zeroing a whole modality or board) against modality competition. This also makes the head robust to a missing board. We freeze the encoders only for few-shot calibration on a new session, for fair comparisons of fusion strategies and for part-by-part compression. On synthetic data, calibrating with 5 taps per zone: frozen encoders reach 99.9 %, versus 96.5 % with everything unfrozen, because the unfrozen model overfits.
-- **Teacher** (trained on a personal computer (PC) or a Jetson): the same structure, 4-8× wider and deeper, with residual connections. It can take a spectrogram as input and early-fuse the raw data of both boards. We then distill it into the student.
+- **Teacher** (trained on a PC, a personal computer, or on a Jetson): the same structure, 4-8× wider and deeper, with residual connections. It can take a spectrogram as input and early-fuse the raw data of both boards. We then distill it into the student.
 - **Calibration variant:** the same extractors, with an embedding normalised in the L2 norm and nearest-prototype classification instead of the last Dense layer.
 - **Ablations:** raw waveform versus log-mel input, one versus two boards, with versus without IMU.
 - Since the student is already small, we also optimise for **latency and energy**, not only size. A higher PDM (pulse-density modulation) sample rate and longer windows would also make the model bigger (the nRF52840 PDM goes above 16 kHz; to be checked).
@@ -165,7 +165,7 @@ flowchart LR
 
 ## 4. Course techniques we apply
 
-The deliverable is a **cumulative ablation table**: the same model, step by step, measured **on the device**.
+The deliverable is a **cumulative ablation table**: the same model, step by step, measured **on the device**. SVD is singular value decomposition. QAT is quantization-aware training.
 
 | Step | Accuracy | Parameters | Flash | RAM (arena) | On-device latency | Energy / inference |
 |---|---|---|---|---|---|---|
@@ -188,7 +188,7 @@ Checklist:
 - [ ] Deployment: nanoglia (Rust) as the main path; TFLite Micro (C++) as a comparison point (latency, flash, RAM)
 - [ ] Metrics: accuracy / confusion matrix, size, peak RAM, latency, energy
 - [ ] Pareto plot: accuracy versus size, and accuracy versus latency
-- [ ] Classical baseline: Location Template Matching (cross-correlation + k-NN) versus CNN, comparing both accuracy and cost
+- [ ] Classical baseline: Location Template Matching (cross-correlation + k-nearest neighbours, k-NN) versus CNN, comparing both accuracy and cost
 - [ ] Cross-platform benchmark of the same model: Arduino versus Raspberry Pi versus Jetson
 - [ ] Distributed inference over BLE: early versus split (embedding) versus late fusion (§3.1)
 - [ ] Ablations by sensor (board A only / board B only / A+B) and by modality (microphone / IMU)
@@ -206,7 +206,7 @@ Checklist:
   - If we want to test TDOA, add the GPIO synchronisation wire from day one.
 - [ ] Record **4 corners × 30 taps** on one surface, with the boards at opposite ends, following [`host/DATASET.md`](host/DATASET.md) (Phase 0).
 - [ ] Plot spectrograms and gyroscope traces per zone. Can we see a difference by eye? (`host/notebooks/01_feasibility.ipynb`)
-- [ ] Quick k-nearest neighbours (k-NN) / random forest on:
+- [ ] Quick k-NN / random forest on:
   - **board A only**, **board B only** and **A+B** (energy ratio plus both feature sets);
   - **microphone only**, **IMU only** and **both**.
 - **Go** if above about 90 % on 4 zones. **Adopt the two-board setup** if A+B clearly beats a single board. **Otherwise**, try a lighter surface or a piezo, or pivot.
@@ -216,7 +216,7 @@ Checklist:
 ### Week 2: data and first models
 
 - [ ] Onset detection and windowing (on the PC first, then ported to the firmware).
-- [ ] Dataset v1 ([`host/DATASET.md`](host/DATASET.md), Phase 1): 3×3 grid, finger and knuckle, ≥ 4 sessions varying one factor at a time (operator, day, objects on the table, boards re-glued). **Stream the IMU first.**
+- [ ] Dataset v1 ([`host/DATASET.md`](host/DATASET.md), Phase 1): 3×3 grid, finger and knuckle, ≥ 4 sessions varying one factor at a time (person who taps, day, objects on the table, boards re-glued). **Stream the IMU first.**
 - [ ] Teacher model (large, PC/Jetson) and baseline student.
 - [ ] Deployment pipeline and on-device measurement harness (latency, arena size, energy).
 
@@ -253,7 +253,7 @@ Swap and review each other's work regularly.
 | BLE link adds latency or drops packets | Late fusion fallback (A decides alone if B's message is late); measure the end-to-end latency |
 | Model already tiny, so little left to compress | Start from a deliberately large teacher; report the full trade-off curve |
 | Rust toolchain eats the schedule | Workspace already builds (acquisition + inference). Fallback: Arduino C++ / TFLite Micro for whatever blocks |
-| nanoglia lacks an operator we need | Design the model within its op set (§7); add the kernel to nanoglia (custom backend); TFLite Micro as fallback |
+| nanoglia lacks an operator we need | Design the model within its operator set (§7); add the kernel to nanoglia (custom backend); TFLite Micro as fallback |
 
 ---
 
@@ -279,7 +279,7 @@ Lives in [`firmware/`](firmware/), a Cargo workspace with three crates: `board` 
 
 The current student was designed for the smaller operator set of MicroFlow (no Concat, no Add, no MaxPool) and still respects it. Those restrictions can now be lifted: in-graph fusion, residual blocks, max pooling for transient peaks.
 
-`host/scripts/export_tflite.py` exports int8 models and checks the op set.
+`host/scripts/export_tflite.py` exports int8 models and checks the operator set.
 
 **Engine work left, by expected value for this project.** Measure first: time each layer on the board (`compute_with` gives a per-operator hook) with the data watchpoint and trace (DWT) cycle counter. `firmware/gesture` does this on each connection.
 

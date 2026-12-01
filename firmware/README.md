@@ -7,7 +7,7 @@ Rust firmware for the Arduino Nano 33 BLE Sense (nRF52840). No Arduino IDE (inte
 | `board` | lib | Board support: pins, sensor power-up, USB serial, bootloader entry, IMU (inertial measurement unit) detection |
 | `acquisition` | bin | Streams the microphone and the IMU (Rev1 only) continuously over USB serial, for dataset collection |
 | `inference` | bin | Microphone window → int8 CNN (convolutional neural network) ([nanoglia](https://github.com/AlixANNERAUD/nanoglia)) → zone identifier over USB serial |
-| `gesture` | bin | TP 5: IMU gestures (idle, side, forward, up_down) with nanoglia, see [`gesture/README.md`](gesture/README.md) |
+| `gesture` | bin | TP 5 (practical work session 5 of the course): IMU gestures (idle, side, forward, up_down) with nanoglia, see [`gesture/README.md`](gesture/README.md) |
 
 **Status:** everything builds. `acquisition` is tested on a Rev1 board: audio streams in real time with no dropped blocks, and taps are visible. `gesture` runs on a Rev1 board and matches the TensorFlow Lite outputs exactly (see [`gesture/README.md`](gesture/README.md#on-the-board)). `inference` is not tested on a board yet.
 
@@ -19,7 +19,7 @@ Size at the latest build (release; flash is text + data, static RAM is data + bs
 | `inference` | ~117 KB | ~12 KB (8 KB of it is the nanoglia arena) |
 | `gesture` | ~212 KB (80 KB of it is the model) | ~26 KB (18 KB of it is the nanoglia arena) |
 
-All three fit in the 960 KB of flash available to the app and the 256 KB of RAM.
+The application has 960 KB of flash and 256 KB of RAM available. All three crates fit in these limits.
 
 ## Setup
 
@@ -113,9 +113,9 @@ IMU (LSM9DS1, Rev1 boards only): accelerometer ±4 g (0.122 mg per LSB), gyrosco
 
 At 16 kHz, 32 KB/s of audio and about 12 KB/s of IMU data go over USB full speed easily. Capture never blocks: if the PC (personal computer) falls behind, frames are dropped and the gap shows up in the sequence numbers.
 
-A session starts when a program opens the port (data terminal ready (DTR) set) and stops when it closes the port (DTR cleared). Each session starts with an info frame. USB enumeration alone does not start a session, because a port prober such as ModemManager opens new `/dev/ttyACM*` ports. When a program closes the port, up to one 64-byte USB packet of the old session stays in the board's USB buffer and reaches the next program before the info frame. The decoder on the PC discards everything before the first valid info frame, and rejects frames whose length does not match their type (the frames have no checksum).
+A session starts when a program opens the port (DTR, data terminal ready, set) and stops when it closes the port (DTR cleared). Each session starts with an info frame. USB enumeration alone does not start a session, because a port prober such as ModemManager opens new `/dev/ttyACM*` ports. When a program closes the port, up to one 64-byte USB packet of the old session stays in the board's USB buffer and reaches the next program before the info frame. The decoder on the PC discards everything before the first valid info frame, and rejects frames whose length does not match their type (the frames have no checksum).
 
-TODO: BMI270 support (Rev2 boards), a synchronisation input pin for TDOA, and a check of the audio/IMU alignment with a sharp event (a tap on a board glued under the table).
+TODO: BMI270 support (Rev2 boards), a synchronisation input pin for time difference of arrival (TDOA), and a check of the audio/IMU alignment with a sharp event (a tap on a board glued under the table).
 
 ## inference: nanoglia
 

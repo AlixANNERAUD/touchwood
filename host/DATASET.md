@@ -7,6 +7,7 @@ How to record the touchwood dataset, step by step. Follow it to the letter: most
 - **Session**: one physical setup (a surface, the board positions, a day). Its folder is `data/raw/<session>/`. The test set is a *held-out session*, so a session must be internally consistent. A session is never mixed with another one.
 - **Take**: one continuous recording of one zone (or of noise) by all boards at once. A take is about 25 taps.
 - **Zone**: one square of the grid on the surface, `z0` … `z8`.
+- **Operator**: the person who taps. It is the value of `--operator`.
 
 ```mermaid
 flowchart LR
@@ -127,7 +128,7 @@ The Phase 1 sessions vary **one thing at a time**, so the robustness study can t
 | s4 | day 2 | person 2 | objects on the table (a laptop, a cup, books; write them in `--notes`) |
 | s5 | day 3 | either | boards removed and re-glued on their outlines |
 
-That gives about 450 zone taps per session, so about 2,000+ for Phase 1, plus about 4 min of noise per session.
+That gives about 450 zone taps per session, so about 2,000 or more for Phase 1, plus about 4 min of noise per session.
 
 ---
 
@@ -166,7 +167,7 @@ That gives about 450 zone taps per session, so about 2,000+ for Phase 1, plus ab
 
 ## 7. Known limitations
 
-- **No microsecond synchronisation between boards.** Each board's tap window starts at the onset *that board* detected, exactly as each board will do on its own at run time. The energy ratio between boards is kept, but the arrival-time difference (TDOA) is not. For TDOA, add the GPIO synchronisation wire (§3.1 of the README at the repository root).
+- **No microsecond synchronisation between boards.** Each board's tap window starts at the onset *that board* detected, exactly as each board will do on its own at run time. The energy ratio between boards is kept, but the time difference of arrival (TDOA) is not. For TDOA, add the general-purpose input/output (GPIO) synchronisation wire (§3.1 of the README at the repository root).
 - **IMU on Rev1 boards only** (see §1). The audio/IMU alignment through the board timestamps is not verified with a sharp event yet.
 - Onset detection uses an energy threshold (`touchwood/taps.py`). Very soft taps may be missed. That is acceptable: the board will not see them either.
 

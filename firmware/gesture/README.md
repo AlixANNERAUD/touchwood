@@ -1,6 +1,6 @@
 # gesture: TP 5 with Rust and nanoglia
 
-TP 5 deploys the TP 2 gesture classifier on the Nano 33 BLE Sense. The TP uses the Arduino IDE (integrated development environment) and MicroTFLite.
+TP 5 (practical work session 5 of the course) deploys the TP 2 gesture classifier on the Nano 33 BLE Sense. The TP uses the Arduino IDE (integrated development environment) and MicroTFLite.
 This crate does the same with Embassy and [nanoglia](https://github.com/AlixANNERAUD/nanoglia), to test the
 whole Rust stack on a real model.
 
