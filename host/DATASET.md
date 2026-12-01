@@ -111,11 +111,14 @@ Approximately to scale, 1 character = about 5 cm (`.` = tap point, `x` = centre 
 
 The model ignores the vibration modes of the table, the legs and the attenuation in the wood. It ranks layouts. It does not predict accuracy. The search is random: with its default 8 restarts it finds this layout.
 
+
 - **Legs and frame.** Keep each board 10 to 15 cm away from a leg or a crossbar: they damp the vibrations. If a position is too close, move the board to the next free crossing, and write the new position down. The layout then differs from the scored one: run `scripts/board_layout.py` with the new positions to compare.
 - Fix the boards **rigidly**: thin double-sided tape or Blu-Tack, pressed hard. Thick foam tape damps the vibrations.
 - Use the **same orientation** for all boards (§1).
 - **Draw the outline** of each board with a marker, so it can be put back in the same place.
 - **Tape the USB cables** along the underside of the table to a leg. A cable swinging or rubbing makes noise and shakes the board.
+
+**With three boards.** If only three boards are available, use **A, B and D** and leave the position of C empty. Among the subsets of A-D, A, B, D has the best score: 2.23 out of 3. `scripts/board_layout.py --boards 3 --restarts 12` finds one free layout with a slightly higher score, 2.26: (30, 10), (150, 10), (100, 70). The model gives no error bound, so a 1 % difference does not show that this layout is better. A, B, D keeps the four-board layout: a fourth board can go to C later, on the same crossing of tape lines. Three boards give 3 single boards, 3 pairs and 1 triple, against 4, 6, 4 and 1 group of four with four boards: the dataset then cannot show if a fourth board improves the accuracy.
 
 The 4 points around each board are 7 cm from it. Their taps can be very loud: `record.py` reports clipping (§5).
 
