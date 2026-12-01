@@ -37,7 +37,8 @@ flowchart LR
 
 ```sh
 cd firmware
-cargo run --release -p acquisition      # the board is the only one plugged in, on /dev/ttyACM0
+cargo run --release -p acquisition      # the only board plugged in
+scripts/flash.sh --list                 # its chip identifier; to reflash it later among other boards: BOARD=<identifier> cargo run ...
 ls -l /dev/serial/by-id/                # its name ends with its chip identifier
 cd ../host
 uv run python scripts/record.py --session _check --label noise_check --seconds 3

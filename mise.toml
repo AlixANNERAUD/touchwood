@@ -62,7 +62,7 @@ dir = "{{config_root}}/firmware"
 run = "cargo build --release"
 
 [tasks.flash]
-description = "Build, flash and reset a firmware crate through the Arduino bootloader (PORT=/dev/ttyACMx to choose the port)"
+description = "Build, flash and reset a firmware crate through the Arduino bootloader (with several boards: BOARD=<chip identifier> or PORT=<port>)"
 usage = 'arg "<crate>" help="gesture, inference or acquisition"'
 dir = "{{config_root}}/firmware"
 run = "cargo run --release -p ${usage_crate?}"

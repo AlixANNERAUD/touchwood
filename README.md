@@ -45,7 +45,7 @@ Working assumption: **the microphone carries most of the information and the IMU
 
 The dataset design records with the **four** Sense boards at the same time ([`host/DATASET.md`](host/DATASET.md) §1). They must all be of the same revision.
 
-Board revision: the `acquisition` firmware detects it from the IMU and prints it when the port opens. The first board checked (1 December 2026) is a **Rev1** (LSM9DS1). **TODO:** check the other three boards: the four boards must be of the same revision.
+Board revision: the `acquisition` firmware detects it from the IMU and prints it when the port opens. Three boards checked on 1 December 2026 are **Rev1** (LSM9DS1), among them chip identifiers `13623e9c24daa05e` and `2c793daf48495e48`. **TODO:** check the fourth board: the four boards must be of the same revision.
 
 - **Rev1**: LSM9DS1 IMU. The Arduino library defaults to about 119 Hz. It can go to 952 Hz by setting registers.
 - **Rev2**: BMI270 + BMM150. The accelerometer goes up to about 1.6 kHz and the gyroscope higher.

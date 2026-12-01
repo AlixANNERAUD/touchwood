@@ -55,15 +55,20 @@ then log in again. `mise run doctor` checks it.
 
 ```sh
 cargo build --release                       # all crates
-cargo run --release -p acquisition          # build + flash (PORT=/dev/ttyACM1 to choose the port)
+cargo run --release -p acquisition          # build + flash (the only board plugged in)
+BOARD=13623e9c cargo run --release -p acquisition   # choose a board by its chip identifier
 cargo run --release -p inference
+scripts/flash.sh --list                     # list the boards: port, USB identifier, chip identifier
 ```
 
 `cargo run` calls [`scripts/flash.sh`](scripts/flash.sh), which:
 
 1. converts the ELF (executable and linkable format) file to a raw `.bin`;
-2. opens the port at 1200 baud: both the Arduino core and our firmware then reboot into the bootloader;
-3. flashes with `bossac` at `0x10000` and resets.
+2. finds the board. With one board plugged in, it uses that board. With several boards, set `BOARD` to the chip identifier of the board (or a unique part of it, as `/dev/serial/by-id/` shows it) or `PORT` to its port (`/dev/ttyACMx` or a `/dev/serial/by-id/` path). Without `BOARD` or `PORT`, the script stops and lists the boards;
+3. opens the port at 1200 baud and closes it: both the Arduino core and our firmware then reboot into the bootloader. The script finds the bootloader port by its USB identifier (`2341:005a`), because its `/dev/ttyACMx` number can change;
+4. flashes with `bossac` at `0x10000` and resets.
+
+The script works on Linux only. It stops if another board is already in its bootloader, so that it cannot flash the wrong board. The Arduino core gives a board a different USB serial number than our firmware: use `PORT` for a board that still runs an Arduino sketch.
 
 If the board does not respond (for example after a crash), **double-tap reset** (the light-emitting diode (LED) pulses) and run again.
 
