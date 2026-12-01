@@ -1,6 +1,6 @@
 # gesture: TP 5 with Rust and nanoglia
 
-TP 5 (practical work session 5 of the course) deploys the TP 2 gesture classifier on the Nano 33 BLE Sense. The TP uses the Arduino IDE (integrated development environment) and MicroTFLite.
+A TP is a practical work session of the course. TP 5 deploys the TP 2 gesture classifier on the Nano 33 BLE Sense. The TP uses the Arduino IDE (integrated development environment) and MicroTFLite.
 This crate does the same with Embassy and [nanoglia](https://github.com/AlixANNERAUD/nanoglia), to test the
 whole Rust stack on a real model.
 
@@ -79,7 +79,7 @@ Open the serial port (any baud rate: it is USB). On each connection the firmware
 1. **§3.1** the model information and `Arena used`;
 2. **§3.2** one line per test window, to compare with the probabilities printed by `tp5_gesture.py`:
    `Window 1 | expected: side | predicted: side | probs: 0.000 0.996 0.000 0.000 | latency: … us`;
-3. the CPU cycles of each operator on test window 1, measured with the DWT (data watchpoint and trace) cycle counter;
+3. the CPU cycles of each operator (the first 16 at most) on test window 1, measured with the DWT (data watchpoint and trace) cycle counter;
 4. **§4** one line per window of 200 rows (about 0.47 s): `<class> <prob> | <4 probs> | <latency> us`.
 
 The session ends when the host closes the port (DTR cleared). It starts again when a program opens the port.
@@ -88,7 +88,7 @@ A Rev2 board (BMI270 instead of the LSM9DS1) runs parts 1 and 2 only and says so
 
 ## Checked on the PC
 
-- Builds (nanoglia 0.3.0, only the model's operators): about 208 KB flash with CMSIS-NN at `-Os` (80 KB of it is the model), about 26 KB static RAM (18 KB of it is the arena).
+- Builds (nanoglia 0.3.0, only the model's operators): about 208 KB flash with CMSIS-NN at `-Os`, before the profiler was added (80 KB of it is the model), about 26 KB static RAM (18 KB of it is the arena).
 - The same `.tflite` and test windows run through nanoglia **on the PC (personal computer)** give exactly the TensorFlow Lite
   probabilities: 7 of the 8 operators on CMSIS-NN (`conv2d_s8`, `max_pool2d_s8`, `fully_connected_s8`,
   `softmax_s8`), the reshape in Rust; graph 2.3 KB + context 14.4 KB.
@@ -107,7 +107,8 @@ window 3 | expected: up_down  | 0.000 0.000 0.000 0.996
 Measured on 1 December 2026 on a Rev1 board (LSM9DS1), 64 MHz.
 
 - Size: about 211 KB flash (80 KB of it is the model), about 26 KB static RAM (1 KB = 1024 bytes). `Arena used: 16728 B of
-  18432 B` (graph 2272 B, context 14448 B, and 8 B more that the arena reports), the same as on the PC.
+  18432 B` (graph 2272 B, context 14448 B), the same as on the PC. The graph and the context add up to 16720 B: the
+  arena reports 8 B more.
 - Test windows: the board gives the reference probabilities above for the 4 windows, to the last printed digit.
   The output step is 1/256, so the int8 outputs are identical. 7 of the 8 operators run on CMSIS-NN with its DSP
   code paths (the `smlad` instructions are in the image). This is the first run of nanoglia's CMSIS-NN kernels on
@@ -129,7 +130,7 @@ Cycles per operator (test window 1, model in flash):
 | 6 | `cmsis-nn/fully_connected_s8` (32 → 4) | 128 MAC | 3 k | 2 k | 2 k | 2 k |
 | 7 | `cmsis-nn/softmax_s8` | | 3 k | 3 k | 3 k | 3 k |
 | | **Total** | 550 k MAC | 4 829 k (75.5 ms) | 3 420 k (53.4 ms) | 3 440 k (53.8 ms) | 3 067 k (47.9 ms) |
-| | Image (`.bin`, 1 KB = 1024 bytes) | | 204.4 KB | 210.9 KB | 214.0 KB | 214.0 KB |
+| | Image of the measured build (`.bin`, 1 KB = 1024 bytes) | | 204.4 KB | 210.9 KB | 214.0 KB | 214.0 KB |
 
 The `-Os` value of operator 0 is the total minus the other operators: its line was lost on the serial port.
 

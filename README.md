@@ -211,7 +211,7 @@ Checklist:
   - **microphone only**, **IMU only** and **both**.
 - **Go** if above about 90 % on 4 zones. **Adopt the two-board setup** if A+B clearly beats a single board. **Otherwise**, try a lighter surface or a piezo, or pivot.
 - [ ] Minimal BLE link (`trouble-host` + `nrf-sdc`): B notifies A with a small payload on each tap. Measure the latency.
-- [ ] nanoglia model running on the board: ✅ the TP 5 gesture model (`firmware/gesture`) runs on a Rev1 board with outputs identical to TensorFlow Lite, 53.4 ms per inference. `firmware/inference` (placeholder model) is not flashed yet.
+- [ ] nanoglia model running on the board: ✅ the gesture model of TP 5, a practical work session of the course (`firmware/gesture`), runs on a Rev1 board with outputs identical to TensorFlow Lite, 53.4 ms per inference. `firmware/inference` (placeholder model) is not flashed yet.
 
 ### Week 2: data and first models
 
@@ -285,7 +285,7 @@ The current student was designed for the smaller operator set of MicroFlow (no C
 
 | Item | Gain | Why it matters here |
 |---|---|---|
-| Time the real models on the board | **latency** | The CMSIS-NN DSP path gives the TensorFlow Lite outputs exactly on a Rev1 board (TP 5 gesture model, [`firmware/gesture/README.md`](firmware/gesture/README.md#on-the-board); [nanoglia issue #2](https://github.com/AlixANNERAUD/nanoglia/issues/2) tracks the validation on boards). Its speed depends on the layer shape. With CMSIS-NN at `-O2`, a convolution with 16 input channels takes about 4.4 cycles per MAC (multiply-accumulate operation), and a convolution with 1 input channel about 34. The audio encoder costs ~0.77 M MAC per tap (IMU 0.1 M, head 3.7 k, per the TFLite converter). Its first convolution has 1 input channel: time it with random weights |
+| Time the real models on the board | **latency** | The CMSIS-NN DSP path gives the TensorFlow Lite outputs exactly on a Rev1 board (TP 5 gesture model, [`firmware/gesture/README.md`](firmware/gesture/README.md#on-the-board); [nanoglia issue #2](https://github.com/AlixANNERAUD/nanoglia/issues/2) tracks the validation on boards). Its speed depends on the layer shape. With CMSIS-NN at `-O2`, a convolution with 16 input channels takes about 4.4 cycles per MAC (multiply-accumulate operation), and a convolution with 1 input channel takes about 34 cycles per MAC. The audio encoder costs about 0.77 M MAC per tap (IMU 0.1 M, head 3.7 k, per the TFLite converter). Its first convolution has 1 input channel: time it with random weights |
 | Size the arena for the real models | RAM | 8 KB reserved; the placeholder needs ~4.6 KB (graph 1.3 KB + context 3.3 KB). Grow it when the three exported models are wired in |
 | Flash size | flash | ~117 KB with nanoglia 0.3.0 and CMSIS-NN at `-O2` (~249 KB with 0.2.0, ~34 KB with MicroFlow): only the kernels of the operators enabled with `op-*` features are linked; a new operator in the model means a new feature in `firmware/inference/Cargo.toml`. Still far below the 960 KB available |
 
