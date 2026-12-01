@@ -176,7 +176,7 @@ def save_take(session_dir: Path, label: str, takes: dict[str, Take], readers: di
     imu                  (m, 6) int16   accelerometer X, Y, Z, gyroscope X, Y, Z (raw LSB, scales in `info`)
     imu_frame_seq        (frames,)      index of the first IMU sample of each frame
     imu_frame_len        (frames,)      samples in each IMU frame
-    imu_frame_timestamp  (frames,)      board time (us) when the last sample of each frame was read
+    imu_frame_timestamp  (frames,)      board time (us) when the IMU FIFO level was read, just before the frame's samples
     fs, info, t0                        audio rate, info frame of the board, host time of the first block
     """
     stamp = datetime.now().strftime("%H%M%S")

@@ -51,7 +51,7 @@ class Frame:
     flags: int = 0
 
     def timestamp(self) -> int:
-        """Board time in microseconds at the end of the frame.
+        """Board time in microseconds of the frame.
 
         Audio: when the block was complete. IMU: when the FIFO level was read, just before the
         samples were read; the newest sample is 0 to ~1 ms older.
@@ -99,7 +99,9 @@ class Decoder:
             if len(self._buf) < end:
                 return frames
             payload = bytes(self._buf[HEADER.size : end])
-            if kind == TYPE_INFO and not payload.startswith(INFO_PREFIX):
+            # A stale first packet of an old info frame also starts with the prefix. Its announced
+            # length then swallows the start of the real info frame, whose magic is not ASCII.
+            if kind == TYPE_INFO and not (payload.startswith(INFO_PREFIX) and payload.isascii()):
                 del self._buf[:1]
                 continue
             self._synced = True
