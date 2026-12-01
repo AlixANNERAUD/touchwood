@@ -327,3 +327,24 @@ def test_a_result_is_written_to_the_disk_before_the_rename(tmp_path, monkeypatch
     S.write_result(path, {"accuracy": 1.0, "confusion_matrix": [[1]]})
     assert synchronised  # at least the file, and the folder if the system allows it
     assert S.read_result(path) == {"accuracy": 1.0, "confusion_matrix": [[1]]}
+
+
+def test_labels_that_are_not_tap_points_are_dropped():
+    from touchwood.sweep import keep_tap_points
+
+    labels = ["p00_00", "pilot_corners", "p01_00", "noise_silence"]
+    raw = {"y": np.array([0, 1, 2, 1, 3, 0]), "audio_A": np.arange(6 * 4).reshape(6, 4), "fs": 16_000}
+    out, kept = keep_tap_points(raw, labels)
+    assert kept == ["p00_00", "p01_00"]
+    assert out["y"].tolist() == [0, 1, 0]
+    assert out["audio_A"][:, 0].tolist() == [0, 8, 20]
+    assert out["fs"] == 16_000
+
+
+def test_data_without_tap_points_is_an_error():
+    import pytest
+
+    from touchwood.sweep import keep_tap_points
+
+    with pytest.raises(ValueError, match="no tap-point labels"):
+        keep_tap_points({"y": np.array([0, 0])}, ["sequence_all_2taps_rowmajor"])

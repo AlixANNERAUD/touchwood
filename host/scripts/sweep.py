@@ -148,7 +148,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     time_options = {"both": (False, True), "with": (True,), "without": (False,)}[arguments.time_differences]
     print(f"loading {arguments.data}", flush=True)
-    dataset = S.Dataset(*S.load_raw(arguments.data), source=arguments.data)
+    try:
+        dataset = S.Dataset(*S.load_raw(arguments.data), source=arguments.data)
+    except ValueError as error:  # for example no tap-point labels in the data
+        print(error, file=sys.stderr)
+        return 2
     zones = [S.parse_zones(z) for z in arguments.zones.split(",")]
     grid = S.build_grid(dataset, zones, models, plan.quick, sensors, time_options)
     print(f"{dataset.taps} taps, boards {dataset.boards}", flush=True)
@@ -158,7 +162,11 @@ def main(argv: list[str] | None = None) -> int:
         except S.MissingDataError as error:
             print(error, file=sys.stderr)
             return 2
-    units = S.build_units(grid.configurations, plan, dataset)
+    try:
+        units = S.build_units(grid.configurations, plan, dataset)
+    except ValueError as error:  # for example too few taps per zone for the outer folds
+        print(error, file=sys.stderr)
+        return 2
     if arguments.list:
         print_listing(
             grid, units, plan, output, arguments.workers, arguments.shard, arguments.shards, arguments.skip_missing

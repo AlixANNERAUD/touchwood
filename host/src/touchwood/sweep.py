@@ -23,6 +23,7 @@ import json
 import multiprocessing
 import os
 import platform
+import re
 import time
 import warnings
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
@@ -51,7 +52,8 @@ RESULT_SCHEMA = 1
 CNN_BATCH_SIZE = 16
 CNN_PATIENCE = 15
 CNN_EPOCHS = 100
-# One fold of this many folds, about 17 percent of the fit taps, is the validation set that stops the CNN early.
+# One fold of up to this many folds is the validation set that stops the CNN early: about 17 percent of the fit
+# taps when every zone has 6 taps or more. With fewer taps per zone there are fewer folds, so the share is larger.
 CNN_VALIDATION_FOLDS = 6
 
 # Hyperparameters of each model. The inner loop tries every combination.
@@ -315,7 +317,35 @@ def load_raw(source: str) -> tuple[dict, list[str]]:
         return synthetic_raw()
     from . import dataset as dataset_module  # imports TensorFlow: only the process that loads the data needs it
 
-    return dataset_module.load_recordings(Path(source))
+    return keep_tap_points(*dataset_module.load_recordings(Path(source)))
+
+
+TAP_POINT = re.compile(r"p\d+_\d+")
+
+
+def keep_tap_points(raw: dict, labels: list[str]) -> tuple[dict, list[str]]:
+    """Keep only the taps whose label is a tap point `p<column>_<row>`.
+
+    A recording folder can also hold takes with other labels, for example a test take
+    (`pilot_corners`) or noise takes. The sweep classifies tap points only, so it drops them.
+    """
+    y = np.asarray(raw["y"])
+    kept_labels = [label for label in labels if TAP_POINT.fullmatch(label)]
+    if not kept_labels:
+        raise ValueError(
+            f"no tap-point labels (p<column>_<row>) in the data, only: {', '.join(labels)}. A continuous take needs "
+            "its labels file and a loader that reads it."
+        )
+    if len(kept_labels) == len(labels):
+        return raw, labels
+    new_index = {labels.index(label): i for i, label in enumerate(kept_labels)}
+    keep = np.isin(y, list(new_index))
+    out = {}
+    for key, value in raw.items():
+        array = np.asarray(value) if not np.isscalar(value) else value
+        out[key] = array[keep] if isinstance(array, np.ndarray) and array.ndim >= 1 and len(array) == len(y) else value
+    out["y"] = np.asarray([new_index[int(v)] for v in y[keep]], dtype=y.dtype)
+    return out, kept_labels
 
 
 def synthetic_raw(seed: int = 0, taps_per_point: int = 2) -> tuple[dict, list[str]]:
@@ -391,10 +421,6 @@ class Dataset:
         self.times = {b: np.asarray(raw[f"t_{b}"], dtype=float) for b in self.boards if f"t_{b}" in raw}
         self.times = {b: t for b, t in self.times.items() if np.isfinite(t).any()}
         self._zone_cache: dict[tuple[int, int], np.ndarray] = {}
-
-    def has_sensors(self, boards: tuple[str, ...], sensors: str) -> bool:
-        needs_imu = sensors in ("imu", "both")
-        return all(b in self.boards and (not needs_imu or b in self.imu) for b in boards)
 
     def has_times(self, boards: tuple[str, ...]) -> bool:
         return all(b in self.times for b in boards)
@@ -581,7 +607,8 @@ def cnn_fit_predict(
 ) -> np.ndarray:
     """Train the CNN on `train` and predict `test`.
 
-    One fold of `CNN_VALIDATION_FOLDS` of `train` (about 17 percent, grouped by tap point and
+    One fold of up to `CNN_VALIDATION_FOLDS` folds of `train` (about 17 percent when every zone has
+    6 taps or more, a larger share with fewer taps; grouped by tap point and
     stratified by zone) stops the training early. Each zone needs several taps in `train` for
     this: if it has not, the function raises `ValueError` and the sweep leaves the CNN out of
     such zone grids (see `cnn_exclusion`).
