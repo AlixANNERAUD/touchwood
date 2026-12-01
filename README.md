@@ -207,7 +207,7 @@ Checklist:
 - [ ] Data logger: firmware that streams raw samples, plus a Python script that saves labelled taps from **all boards at once** (all on USB).
   - ✅ Written, *not yet tested on hardware*: `firmware/acquisition` (continuous microphone) + `host/scripts/record.py`. IMU streaming is still TODO.
   - Alignment on the PC is fine for energy ratios and fingerprints, but **not** for TDOA, because of USB jitter.
-  - For TDOA, the boards need a common time base before the first session: it cannot be added to recordings afterwards. The plan is a synchronisation from the USB start-of-frame packets, with no extra hardware ([`host/DATASET.md`](host/DATASET.md) §2). A GPIO synchronisation wire is the fallback.
+  - For TDOA, the boards need a common time base before the first session: it cannot be added to recordings afterwards. The `acquisition` firmware records the USB start-of-frame packets with a hardware timer, with no extra hardware ([`host/DATASET.md`](host/DATASET.md) §2). It is not validated on boards yet. A GPIO synchronisation wire is the fallback.
 - [ ] Record Phase 0 of [`host/DATASET.md`](host/DATASET.md): the 128 points × 5 taps, finger only, with the four boards.
 - [ ] Plot spectrograms and gyroscope traces per zone. Can we see a difference by eye? (`host/notebooks/01_feasibility.ipynb`)
 - [ ] Quick k-NN / random forest on:

@@ -15,7 +15,7 @@ Size at the latest build (release; flash is text + data, static RAM is data + bs
 
 | Crate | Flash | Static RAM |
 |---|---|---|
-| `acquisition` | ~26 KB | ~12 KB |
+| `acquisition` | ~27 KB | ~12 KB |
 | `inference` | ~117 KB | ~12 KB (8 KB of it is the nanoglia arena) |
 | `gesture` | ~211 KB (80 KB of it is the model) | ~26 KB (18 KB of it is the nanoglia arena) |
 
@@ -96,9 +96,9 @@ Little-endian frames, decoded by `host/src/touchwood/protocol.py`:
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 2 | magic `A5 5A` |
-| 2 | 1 | type: `0` = info (ASCII), `1` = audio, `2` = IMU |
+| 2 | 1 | type: `0` = info (ASCII), `1` = audio, `2` = IMU, `3` = sync |
 | 3 | 1 | flags: bit 0 = IMU FIFO (first in, first out) overrun before this frame |
-| 4 | 4 | sequence number (`u32`): audio block index, or index of the first IMU sample of the frame |
+| 4 | 4 | sequence number (`u32`): audio block index (also for a sync frame), or index of the first IMU sample of the frame |
 | 8 | 2 | payload length |
 | 10 | n | payload |
 
@@ -109,6 +109,7 @@ Payloads:
 | info | ASCII `key=value` pairs separated by `; `: firmware version, rates, IMU name and ranges, `fifo_test` |
 | audio | `u32` timestamp, then 256 `i16` PCM (pulse-code modulation) samples at 16 kHz |
 | IMU | `u32` timestamp, then 1 to 32 samples of 6 `i16`: accelerometer X, Y, Z, then gyroscope X, Y, Z (raw LSB) |
+| sync | 14 bytes: `u32` audio block sequence number, `u32` timer ticks at the end of that block, `u16` USB frame number, `u32` timer ticks at that USB frame |
 
 The timestamp is the board time in microseconds at the end of the frame: when the audio block was complete, or when the IMU FIFO level was read (the newest IMU sample is 0 to about 1 ms older). It wraps after about 71 minutes. Audio and IMU share this clock. A linear fit of timestamp against sample index gives the real sample rate and removes the jitter.
 
@@ -120,7 +121,27 @@ At 16 kHz, 32 KB/s of audio and about 12 KB/s of IMU data go over USB full speed
 
 A session starts when a program opens the port (DTR, data terminal ready, set) and stops when it closes the port (DTR cleared). Each session starts with an info frame. USB enumeration alone does not start a session, because a port prober such as ModemManager opens new `/dev/ttyACM*` ports. When a program closes the port, up to one 64-byte USB packet of the old session stays in the board's USB buffer and reaches the next program before the info frame. The decoder on the PC discards everything before the first valid info frame, and rejects frames whose length does not match their type (the frames have no checksum).
 
-TODO: BMI270 support (Rev2 boards), a synchronisation input pin for time difference of arrival (TDOA), and a check of the audio/IMU alignment with a sharp event (a tap on a board glued under the table).
+### Synchronisation of several boards
+
+Boards plugged into the same USB host controller receive the same start-of-frame (SOF) packet every millisecond, with the same 11-bit frame number. The firmware uses it as a shared clock. It needs no extra hardware. `acquisition/src/sync.rs` implements it:
+
+- `TIMER3` counts at 16 MHz from boot (32 bits, wraps after 268 s).
+- PPI (programmable peripheral interconnect) channel 1 copies the timer value into `CC[0]` at each `USBD.EVENTS_SOF`. PPI channel 0 copies it into `CC[1]` at each `PDM.EVENTS_END`, the end of each 256-sample buffer of the microphone. Hardware does both captures, with no interrupt latency.
+- The firmware sends one sync frame per audio block, right after the audio frame. The frame holds the block sequence number, `CC[1]`, the `FRAMECNTR` register of the USB peripheral, and `CC[0]`. A sync frame costs 24 bytes per 16 ms (1.5 KB/s): this is 5 % of the audio rate, so there is no need to send fewer.
+- `FRAMECNTR` and `CC[0]` are two reads. The firmware reads `FRAMECNTR` before and after `CC[0]` and retries if a SOF packet arrived in between. It also waits until the packet is 10 us old, and it sends no sync frame if the latest packet is more than 1.25 ms old (no SOF packet, for example when the bus is suspended).
+- `TIMER4` counts the `PDM.EVENTS_END` events. If the audio callback runs after the end of the next buffer, the capture holds the newer time. The firmware then sends no sync frame for that block. Such a block is also an audio fault: the double buffering of the driver fails.
+- The firmware does not use the SOF interrupt. The USB driver of `embassy-nrf` does not clear `EVENTS_SOF`, so the interrupt would fire in a loop.
+
+The host program fits lines through the two sets of times (`host/src/touchwood/sync.py`). The microphone and the timer use the same 32 MHz crystal, so each board has one clock for the audio and the timer. The boards differ from each other by tens of parts per million, and the fit measures this.
+
+Limits:
+
+- The boards must be on the same USB host controller. Two controllers have two frame counters and two SOF phases. The synchronisation is wrong then, and `scripts/sync_check.py` shows it.
+- A hub can add a delay and a jitter to the SOF packets. A USB 2.0 hub regenerates the packets for its full-speed devices from its own frame timer. This project did not measure the delay or the jitter of any hub. Boards on one hub share the same delay, so a time difference between them is not affected. A board on a hub and a board on a port of the computer have different delays. Plug all the boards into the same hub, or all into ports of the computer, and check with `scripts/sync_check.py`.
+- The precision comes from the jitter of the SOF packets of the host controller (not measured yet) divided by the square root of the number of sync frames (62.5 per second), and from the timer step of 62.5 ns. The fit residuals in `sync_check.py` show it. The delay between the SOF packet and its capture is the same on every board.
+- `PDM.EVENTS_END` fires after the last sample of a buffer is written to memory. This delay is constant and the same on every board, so it cancels in a time difference.
+
+TODO: BMI270 support (Rev2 boards), and a check of the audio/IMU alignment with a sharp event (a tap on a board glued under the table).
 
 ## inference: nanoglia
 

@@ -124,7 +124,19 @@ The 4 points around each board are 7 cm from it. Their taps can be very loud: `r
 
 **Measure and write down** (it goes into `--layout`): the material and thickness of the table, the position of each board, and the position of the legs.
 
-**Synchronisation.** The time difference of arrival (TDOA) between boards needs clocks aligned to tens of microseconds. USB data arrives with a jitter of about one millisecond. A synchronisation from the USB start-of-frame packets is planned in the firmware. All devices on one USB host controller receive these packets at the same time, so it needs no extra hardware. Boards on two different controllers are not synchronised: plug the four boards into ports of the same controller (or into one hub). Until this synchronisation exists, recordings have no TDOA.
+**Synchronisation.** The time difference of arrival (TDOA) between boards needs clocks aligned to tens of microseconds. USB data arrives with a jitter of about one millisecond, so the firmware does not use the arrival time. All devices on one USB host controller receive the same start-of-frame (SOF) packet every millisecond, with the same 11-bit frame number. A hardware timer in each board records when each SOF packet and each audio block end happen, and the firmware sends both times in a sync frame (`sync_*` fields of the `.npz` files). `touchwood/sync.py` fits the clock of each board with them and gives the time of any sample on the shared clock of the host, in milliseconds. It needs no extra hardware. Rules and limits:
+
+- Plug all the boards into ports of the **same host controller**. Two controllers have two clocks. With a hub, plug all the boards into the same hub, or all into ports of the computer. A hub can add a delay and a jitter that are the same for its boards, and different from a board on another port. This was not measured: check it with the procedure below.
+- The boards must run the `acquisition` firmware with the sync frame. A recording without sync fields loads as before, with no shared time.
+- Precision: the timer step is 62.5 ns. The jitter of the SOF packets of the host controller sets the rest. The fit uses 62.5 sync frames per second, so a take of 30 seconds averages about 1900 of them. `record.py` prints a warning if the spread of the SOF times is above 50 us. The unit tests recover the time difference to 5 us on simulated boards.
+- `load_recordings` returns `t_<board>`, the time of each tap on the shared clock, in milliseconds (origin different for each take: use differences between boards). The onset detector works in blocks of 2 ms, so `t_<board>` has that resolution. `scripts/sync_check.py` refines a difference by cross-correlation of the waveforms.
+
+**Check the synchronisation** (once per setup, and after any change of the cables or the hub):
+
+1. Put two boards side by side on the table, touching each other, with the same orientation. Plug them in the way that you will use for the session.
+2. Record 20 taps with a one-second pause, on the line between the two boards, at an equal distance from both: `uv run python scripts/record.py --session <name>_sync --ports A=...,B=... --label sync_check --seconds 40`. Tap at an irregular rhythm.
+3. Run `uv run python scripts/sync_check.py --session <name>_sync --take sync_check_<stamp>`.
+4. Read the result. The residuals of the SOF fit (`usb rms us`) should be a few microseconds and not more than 50 us. The difference of each tap between the two boards must be close to zero (a few tens of microseconds, because of the exact tap position) and stable, with a standard deviation below 30 us. A taps-to-taps spread of one millisecond or more, or a bias that changes from one take to the next, means that the synchronisation does not work (hub, two controllers, firmware not flashed). Then tap close to one board: the difference must move by the extra distance divided by the wave speed in the table.
 
 ---
 
@@ -272,7 +284,7 @@ That gives 1920 taps per session (1280 finger, 640 knuckle), recorded by each of
 
 ## 7. Known limitations
 
-- **No microsecond synchronisation between boards.** Each board's tap window starts at the onset *that board* detected, exactly as each board will do on its own at run time. The energy ratio between boards is kept, but the time difference of arrival (TDOA) is not. TDOA needs the synchronisation from the USB start-of-frame packets (§2), which is not in the firmware yet.
+- **Time difference between boards is as precise as the SOF synchronisation allows (see §2), not more.** Each board's tap window still starts at the onset *that board* detected, exactly as each board will do on its own at run time. The windows do not carry the time difference. The time difference is available as `t_<board>` (millisecond resolution of the detector) in `load_recordings`, and refined by `scripts/sync_check.py`. Takes recorded before the sync frame existed have no shared time. The synchronisation was validated on simulated boards only, until `sync_check.py` runs on real boards: see the check in §2.
 - **IMU on Rev1 boards only** (see §1). The audio/IMU alignment through the board timestamps is not verified with a sharp event yet.
 - `load_recordings` keeps a tap only if every loaded board heard it. A tap that one loaded board missed is dropped from that load.
 - Onset detection uses an energy threshold (`touchwood/taps.py`). Very soft taps may be missed. That is acceptable: the board will not see them either.
