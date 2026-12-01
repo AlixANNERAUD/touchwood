@@ -211,7 +211,7 @@ One recording gives several precisions and several board sets.
 | 16 × 8 | 10 cm | 1 | the finest resolution; also (x, y) regression |
 
 ```python
-raw, labels = load_recordings(Path("data/raw"), boards=("A", "C"))  # any subset of A, B, C, D
+raw, labels = load_recordings(Path("data/raw"), boards=("A", "C"))  # any subset of A, B, C
 raw, zones = merge_points(raw, labels, points=(16, 8), zones=(4, 2))
 inputs = prepare(raw, boards=("A", "C"), use_imu=False)
 ```
@@ -234,14 +234,17 @@ up to 0.7 ms in this take and reaches about 1.4 ms on the IMU, or about two IMU 
 with a gap in its audio sequence or IMU frame sequence is rejected with a message.
 Older takes without `sync_block` cannot expose a hidden microphone overrun. Their host-time fit
 uses the contiguous audio sequence and can shift taps after such an overrun.
+The loader rejects IMU windows from takes with a recorded FIFO overrun and keeps their audio taps.
+The IMU timestamp is the newest returned sample time. The FIFO read adds 0 to 1 ms of timing
+uncertainty, so the loader maps it to `imu_frame_seq + imu_frame_len - 1`.
 
 **Board subsets.** `load_recordings(boards=...)` loads the given boards and keeps a tap only if all of them heard it. Configurations worth comparing:
 
 | Boards | Configurations |
 |---|---|
 | 1 | each board alone |
-| 2 | along one edge (A + B, C + D), across the table (A + D, B + C), diagonal (A + C, B + D) |
-| 3 | the four triplets |
+| 2 | along one edge (A + B), across the table (A + C, B + C), or diagonal (A + C) |
+| 3 | all three boards |
 | 4 | all boards (upper bound) |
 
 **Current limitations of the loader.**
@@ -270,7 +273,7 @@ The Phase 1 sessions vary **one thing at a time**, so the robustness study can t
 | s4 | day 2 | person 2 | objects on the table (a laptop, a cup, books; write them in `--notes`) |
 | s5 | day 3 | either | boards removed and re-glued on their outlines |
 
-That gives 1920 taps per session (1280 finger, 640 knuckle), recorded by each of the four boards. Phase 1 has about 7,700 taps or more, plus about 3.5 min of noise per session.
+That gives 1920 taps per session (1280 finger, 640 knuckle), recorded by each of the three boards. Phase 1 has about 7,700 taps or more, plus about 3.5 min of noise per session.
 
 ---
 

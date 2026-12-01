@@ -13,11 +13,11 @@ from touchwood.model import IMU_LEN
 def _with_imu(fields, sample_count):
     fields = dict(fields)
     blocks = len(fields["seq"])
-    fields["audio_timestamp"] = (np.arange(blocks, dtype=np.uint32) * 256 * 1000 // 16).astype(np.uint32)
+    fields["audio_timestamp"] = ((np.arange(blocks, dtype=np.uint32) + 1) * 256 * 1000 // 16).astype(np.uint32)
     fields["imu"] = np.zeros((sample_count, 6), dtype=np.int16)
     fields["imu_frame_seq"] = np.arange(0, sample_count, 100, dtype=np.uint32)
     fields["imu_frame_len"] = np.full(len(fields["imu_frame_seq"]), 100, dtype=np.uint32)
-    fields["imu_frame_timestamp"] = (fields["imu_frame_seq"] * 1000).astype(np.uint32)
+    fields["imu_frame_timestamp"] = ((fields["imu_frame_seq"] + fields["imu_frame_len"] - 1) * 1000).astype(np.uint32)
     return fields
 
 
@@ -25,7 +25,7 @@ def test_continuous_labels_host_time_and_imu(tmp_path):
     rng = np.random.default_rng(42)
     a = _with_imu(board_arrays(rng, start_ms=0, timer_ppm=0, taps=[1.0, 2.0], delay_ms=0, sync=False), 10000)
     b = _with_imu(board_arrays(rng, start_ms=30, timer_ppm=0, taps=[1.0, 2.0], delay_ms=1.5, sync=False), 10000)
-    a["imu"][1084, 0] = 1000
+    a["imu"][1000, 0] = 1000
     write_take(tmp_path, "s1", "continuous", "1", {"A": a, "B": b})
     starts_a = [round((seconds * 1000 - 0) * 16) for seconds in (1.0, 2.0)]
     starts_b = [round((seconds * 1000 + 1.5 - 30) * 16) for seconds in (1.0, 2.0)]
@@ -65,7 +65,7 @@ def test_confidence_filter_and_sync_priority(tmp_path):
         writer = csv.DictWriter(handle, fieldnames=["label", "confidence", "onset_A", "onset_B"])
         writer.writeheader()
         writer.writerow({"label": "p00_00", "confidence": "low", "onset_A": starts_a[0], "onset_B": starts_b[0]})
-        writer.writerow({"label": "p00_01", "confidence": "high", "onset_A": starts_a[1], "onset_B": starts_b[1]})
+        writer.writerow({"label": "p00_01", "confidence": "High", "onset_A": starts_a[1], "onset_B": starts_b[1]})
     raw, _ = load_recordings(tmp_path, boards=("A", "B"), min_confidence="high")
     assert len(raw["y"]) == 1
     assert raw["confidence"].tolist() == ["high"]
@@ -113,12 +113,19 @@ def test_nan_imu_rows_are_removed_before_prepare(tmp_path):
         writer = csv.DictWriter(handle, fieldnames=["label", "onset_A", "onset_B"])
         writer.writeheader()
         writer.writerow({"label": "p00_00", "onset_A": 16000, "onset_B": 16000})
-        writer.writerow({"label": "p00_01", "onset_A": 32000, "onset_B": 32000})
+        writer.writerow({"label": "p00_01", "onset_A": 180000, "onset_B": 180000})
     raw, _ = load_recordings(tmp_path, boards=("A", "B"))
-    raw["imu_A"] = raw["imu_A"].astype(float)
-    raw["imu_A"][1, 0, 0] = np.nan
     prepared = prepare(raw, ("A", "B"), use_imu=True)
     assert prepared["audio_A"].shape[0] == 1
+    assert len(raw["y"]) == len(raw["confidence"]) == len(raw["t_A"]) == 1
+    assert {len(value) for value in raw.values() if np.asarray(value).ndim > 0} == {1}
+    kept, _ = load_recordings(tmp_path, boards=("A", "B"), drop_invalid_imu=False)
+    assert len(kept["y"]) == 2 and not kept["imu_valid"].all()
+    bad = dict(raw)
+    bad["imu_A"] = raw["imu_A"].astype(float)
+    bad["imu_A"][0, 0, 0] = np.nan
+    with pytest.raises(ValueError, match="non-finite"):
+        prepare(bad, ("A", "B"), use_imu=True)
 
 
 def test_host_time_uses_sync_block_after_hidden_audio_overrun(tmp_path):
@@ -137,3 +144,18 @@ def test_host_time_uses_sync_block_after_hidden_audio_overrun(tmp_path):
             writer.writerow({"label": f"p00_0{index}", "onset_A": onset_a[index], "onset_B": onset_b[index]})
     raw, _ = load_recordings(tmp_path, boards=("A", "B"))
     assert raw["t_A"][1] - raw["t_A"][0] == pytest.approx(1500, abs=3)
+
+
+def test_loader_rejects_imu_from_recorded_fifo_overrun(tmp_path):
+    rng = np.random.default_rng(50)
+    a = _with_imu(board_arrays(rng, start_ms=0, timer_ppm=0, taps=[1.0], delay_ms=0, sync=False), 10000)
+    b = _with_imu(board_arrays(rng, start_ms=30, timer_ppm=0, taps=[1.0], delay_ms=0, sync=False), 10000)
+    a["imu_frame_overrun"] = np.zeros(len(a["imu_frame_seq"]), dtype=bool)
+    a["imu_frame_overrun"][0] = True
+    write_take(tmp_path, "s1", "continuous", "8", {"A": a, "B": b})
+    with (tmp_path / "s1" / "continuous_labels.csv").open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["label", "onset_A", "onset_B"])
+        writer.writeheader()
+        writer.writerow({"label": "p00_00", "onset_A": 16000, "onset_B": 16000})
+    raw, _ = load_recordings(tmp_path, boards=("A", "B"))
+    assert len(raw["y"]) == 1 and "imu_A" not in raw

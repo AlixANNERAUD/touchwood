@@ -277,6 +277,7 @@ def save_take(
     imu_frame_seq        (frames,)      index of the first IMU sample of each frame
     imu_frame_len        (frames,)      samples in each IMU frame
     imu_frame_timestamp  (frames,)      board time (us) when the IMU FIFO level was read, just before the frame's samples
+    imu_frame_overrun    (frames,)      True when the IMU FIFO discarded samples before this frame
     sync_seq             (points,)      sequence number of the audio block of each sync frame (the SOF synchronisation,
                                         see touchwood/sync.py; empty or absent with an old firmware)
     sync_block           (points,)      hardware block index of the same block: it counts every end of a microphone
@@ -324,6 +325,7 @@ def write_npz(path: Path, take: Take, info: str) -> None:
             imu_frame_seq=take.imu_frame_seq,
             imu_frame_len=take.imu_frame_len,
             imu_frame_timestamp=take.imu_frame_timestamp,
+            imu_frame_overrun=take.imu_frame_overrun,
             sync_seq=take.sync_seq,
             sync_block=take.sync_block,
             sync_end_ticks=take.sync_end_ticks,

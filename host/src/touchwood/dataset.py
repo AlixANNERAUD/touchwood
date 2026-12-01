@@ -5,8 +5,6 @@ Raw dataset format (a dict of numpy arrays, N taps):
     imu_<b>    (N, IMU_LEN, 6) float        IMU window of board b (optional)
     y          (N,) int                     zone index
     group      (N,) str                     recording session (for session-wise splits)
-    confidence (N,) str                     label confidence or ``ungraded``
-    imu_valid  (N,) bool                    every available IMU window is finite
     t_<b>      (N,) float                   onset time of board b on one shared clock, in milliseconds
                                             (optional, see `load_recordings`)
     confidence (N,) str                     label confidence or ``ungraded``
@@ -45,12 +43,12 @@ def prepare(raw: dict, boards: tuple[str, ...], use_imu: bool, imu_scale: float 
       otherwise need both boards' raw data to compute.
     - IMU keeps its physical scale (one global constant), since amplitude carries information.
     """
-    valid = np.ones(len(raw["y"]), dtype=bool)
     if use_imu:
-        valid &= np.asarray(raw.get("imu_valid", valid), dtype=bool)
         for board in boards:
-            if f"imu_{board}" in raw:
-                valid &= np.isfinite(raw[f"imu_{board}"]).all(axis=tuple(range(1, raw[f"imu_{board}"].ndim)))
+            if f"imu_{board}" in raw and not np.isfinite(raw[f"imu_{board}"]).all():
+                raise ValueError(f"imu_{board} contains a non-finite window; filter invalid taps before prepare")
+        if "imu_valid" in raw and not np.asarray(raw["imu_valid"], dtype=bool).all():
+            raise ValueError("raw data contains invalid IMU taps; filter them before prepare")
     inputs = {}
     for b in boards:
         a = raw[f"audio_{b}"].astype(np.float32)
@@ -60,7 +58,7 @@ def prepare(raw: dict, boards: tuple[str, ...], use_imu: bool, imu_scale: float 
         inputs[f"loge_{b}"] = (np.log10(peak + 1.0) / LOGE_SCALE).astype(np.float32)
         if use_imu and f"imu_{b}" in raw:
             inputs[f"imu_{b}"] = (raw[f"imu_{b}"].astype(np.float32) / imu_scale)[:, None, :, :]
-    return {key: value[valid] for key, value in inputs.items()}
+    return inputs
 
 
 def subset(d: dict, idx: np.ndarray) -> dict:
@@ -81,6 +79,7 @@ def load_recordings(
     tol_s: float = 0.03,
     boards: tuple[str, ...] | None = None,
     min_confidence: str | None = None,
+    drop_invalid_imu: bool = True,
 ) -> tuple[dict, list[str]]:
     """Build a raw dataset from recording files.
 
@@ -94,7 +93,8 @@ def load_recordings(
     ``audio_host_time`` against sample index supplies the time. ``time_source`` records
     ``sync_frames``, ``host_arrival_time``, ``mixed``, or ``unavailable`` for each tap. Missing
     host times produce NaN. ``min_confidence`` can be ``low``, ``medium``, or ``high`` and filters labelled
-    taps. The default keeps every tap. Per-point takes use ``ungraded``.
+    taps. The default keeps every tap. Per-point takes use ``ungraded``. Invalid IMU taps are
+    dropped by default. Set ``drop_invalid_imu=False`` to keep them for diagnostics.
     """
     if min_confidence not in (None, "low", "medium", "high"):
         raise ValueError("min_confidence must be low, medium, high, or None")
@@ -177,7 +177,7 @@ def load_recordings(
             audio_time = np.unwrap(np.asarray(data["audio_timestamp"], dtype=np.float64), period=2.0**32)
             audio_fit = np.polyfit(audio_index.astype(float), audio_time, 1)
             frame_sequence = np.asarray(data["imu_frame_seq"], dtype=np.int64)
-            frame_index = frame_sequence - frame_sequence[0] + np.asarray(data["imu_frame_len"], dtype=np.int64)
+            frame_index = frame_sequence - frame_sequence[0] + np.asarray(data["imu_frame_len"], dtype=np.int64) - 1
             frame_time = np.unwrap(np.asarray(data["imu_frame_timestamp"], dtype=np.float64), period=2.0**32)
             imu_fit = np.polyfit(frame_index.astype(float), frame_time, 1)
             imu_maps[key] = (audio_fit, imu_fit)
@@ -244,6 +244,7 @@ def load_recordings(
         all_sync = all(clocks[board] is not None for board in boards) and not reasons
         all_host = all(host_fits[board] is not None for board in boards)
         tap_imu_valid = np.ones(int(ok.sum()), dtype=bool)
+        out_lengths = {key: len(values) for key, values in out.items()}
         for board in boards:
             audio_onsets = np.rint(onsets[board][ok]).astype(int)
             out[f"audio_{board}"].append(cut_windows(audio[board], audio_onsets, AUDIO_LEN, PRE))
@@ -257,22 +258,30 @@ def load_recordings(
             out[f"t_{board}"].append(times)
             windows = [cut_imu(files[board], onset) for onset in onsets[board][ok]]
             imu_fields = ("imu", "imu_frame_seq", "imu_frame_len", "imu_frame_timestamp", "audio_timestamp")
-            if windows and all(field in files[board] for field in imu_fields):
+            overrun = bool(np.any(files[board].get("imu_frame_overrun", np.zeros(0, dtype=bool))))
+            if overrun:
+                print(f"{session}/{label}_{stamp}: board {board} has an IMU FIFO overrun; IMU data rejected")
+            if windows and all(field in files[board] for field in imu_fields) and not overrun:
                 tap_imu_valid &= np.array([window is not None for window in windows])
                 out[f"imu_{board}"].append(
                     np.stack(
                         [window if window is not None else np.full((IMU_LEN, IMU_AXES), np.nan) for window in windows]
                     )
                 )
-        n = int(ok.sum())
-        out["y"].append(np.array([labels.index(value) for value in point_labels[ok]]))
-        out["confidence"].append(confidence[ok])
-        out["imu_valid"].append(tap_imu_valid)
+        keep = tap_imu_valid if drop_invalid_imu else np.ones_like(tap_imu_valid)
+        take_keys = [
+            key
+            for key, values in out.items()
+            if len(values) > out_lengths.get(key, 0) and len(values[-1]) == len(tap_imu_valid)
+        ]
+        for key in take_keys:
+            out[key][-1] = out[key][-1][keep]
+        n = int(keep.sum())
+        out["y"].append(np.array([labels.index(value) for value in point_labels[ok][keep]]))
+        out["confidence"].append(confidence[ok][keep])
+        out["imu_valid"].append(tap_imu_valid[keep])
         out["group"].append(np.full(n, session))
-        sources = {
-            "sync_frames" if all_sync else "host_arrival_time" if all_host else "unavailable" for board in boards
-        }
-        source = sources.pop() if len(sources) == 1 else "mixed"
+        source = "sync_frames" if all_sync else "host_arrival_time" if all_host else "unavailable"
         time_sources.extend([source] * n)
         print(f"{session}/{label}_{stamp}: {n} taps")
     if not out:

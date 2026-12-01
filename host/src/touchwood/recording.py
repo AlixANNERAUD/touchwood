@@ -55,6 +55,7 @@ class Take:
     imu_frame_seq: list = field(default_factory=list)
     imu_frame_len: list = field(default_factory=list)
     imu_frame_timestamp: list = field(default_factory=list)
+    imu_frame_overrun: list = field(default_factory=list)
     imu_overruns: int = 0
     sync_seq: list = field(default_factory=list)
     sync_block: list = field(default_factory=list)
@@ -69,6 +70,7 @@ class Take:
         self.imu = np.concatenate(self.imu) if self.imu else np.empty((0, IMU_AXES), np.int16)
         for name in ("seq", "audio_timestamp", "imu_frame_seq", "imu_frame_len", "imu_frame_timestamp"):
             setattr(self, name, np.asarray(getattr(self, name), dtype=np.uint32))
+        self.imu_frame_overrun = np.asarray(self.imu_frame_overrun, dtype=bool)
         self.audio_host_time = np.asarray(self.audio_host_time, dtype=np.float64)
         for name, dtype in (
             ("sync_seq", np.uint32),
@@ -98,6 +100,7 @@ def consume_frame(take: Take, frame, host_time: float) -> str | None:
         take.imu_frame_seq.append(frame.seq)
         take.imu_frame_len.append(len(samples))
         take.imu_frame_timestamp.append(frame.timestamp())
+        take.imu_frame_overrun.append(bool(frame.flags & FLAG_OVERRUN))
         take.imu_overruns += bool(frame.flags & FLAG_OVERRUN)
     elif frame.kind == TYPE_SYNC:
         block, end_ticks, usb_frame, sof_ticks = frame.sync()

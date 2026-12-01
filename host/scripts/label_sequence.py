@@ -171,7 +171,7 @@ class Board:
         frame_sequence = z["imu_frame_seq"].astype(np.int64)
         if np.any(np.diff(frame_sequence) != z["imu_frame_len"][:-1]):
             raise ValueError(f"board {name}: IMU frame gaps are not supported by label_sequence.py")
-        frame_end = frame_sequence - int(frame_sequence[0]) + z["imu_frame_len"]
+        frame_end = frame_sequence - int(frame_sequence[0]) + z["imu_frame_len"] - 1
         self.imu_fit = np.polyfit(frame_end.astype(float), frame_us, 1)  # IMU sample index -> board us
         accel = z["imu"][:, :3].astype(np.float64)
         self.accel = accel - np.median(accel, axis=0)

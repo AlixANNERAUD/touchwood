@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from touchwood.protocol import SYNC, TYPE_AUDIO, TYPE_SYNC, Decoder, encode
+from touchwood.protocol import FLAG_OVERRUN, SYNC, TYPE_AUDIO, TYPE_IMU, TYPE_SYNC, Decoder, encode
 from touchwood.recording import Take, consume_frame, read_journal, write_journal_header, write_journal_record
 from touchwood.taps import pair_onsets
 
@@ -64,6 +64,16 @@ def test_journal_replay_preserves_take_fields(tmp_path):
     np.testing.assert_array_equal(take.audio_host_time, [1.0])
 
 
+def test_imu_fifo_overrun_is_saved_in_take(tmp_path):
+    samples = np.arange(6, dtype="<i2").reshape(1, 6)
+    frame = encode(TYPE_IMU, 12, struct.pack("<I", 456) + samples.tobytes(), FLAG_OVERRUN)
+    take = Take()
+    for decoded in Decoder(wait_for_info=False).feed(frame):
+        consume_frame(take, decoded, 2.0)
+    take.finish()
+    assert take.imu_frame_overrun.tolist() == [True]
+
+
 def test_journal_metadata_preserves_info_and_start_time(tmp_path):
     path = tmp_path / "A_tap_010203.partial"
     with path.open("wb") as file:
@@ -80,6 +90,8 @@ def test_save_take_is_atomic_and_refuses_duplicate_output(tmp_path):
     readers = {"A": SimpleNamespace(info="")}
     record.save_take(tmp_path, "tap", {"A": take}, readers, {}, arguments, stamp="010203")
     assert (tmp_path / "A_tap_010203.npz").exists()
+    with np.load(tmp_path / "A_tap_010203.npz") as saved:
+        assert "imu_frame_overrun" in saved
     assert not list(tmp_path.glob("*.tmp"))
     try:
         record.save_take(tmp_path, "tap", {"A": take}, readers, {}, arguments, stamp="010203")
