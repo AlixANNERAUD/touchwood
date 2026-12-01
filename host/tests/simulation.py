@@ -1,0 +1,144 @@
+"""Simulated boards for the tests of the SOF synchronisation.
+
+The simulation has one host clock, in milliseconds. The host sends a SOF packet at each whole
+millisecond, with a frame number that counts from `first_frame` and wraps at 2048. Each board has
+a timer at 16 MHz with its own rate error and a random start value. It also has an audio clock,
+which starts when the board starts. The simulation adds the jitter and the delays of the real
+system: the capture of the SOF packet is noisy, the audio callback runs late, the arrival time
+on the host has a jitter.
+"""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from touchwood.sync import BLOCK, FRAME_WRAP, TICK_WRAP
+
+TICKS_PER_MS = 16_000
+TAP_SECONDS = [1.0, 2.3, 3.1, 4.9, 6.0, 7.4, 8.1, 9.7, 10.6, 11.5]  # irregular, as the taps of a person
+
+
+@dataclass
+class SimulatedBoard:
+    """The arrays that `record.py` saves for one board, and the truth behind them."""
+
+    seq: np.ndarray
+    sync_seq: np.ndarray
+    sync_end_ticks: np.ndarray
+    sync_frame: np.ndarray
+    sync_sof_ticks: np.ndarray
+    audio_host_time: np.ndarray
+    start_ms: float  # host time of sample 0 (truth)
+    audio_ppm: float
+
+    def index_at(self, host_ms: float) -> float:
+        """Sample index (in the recorded array) of a host time (truth)."""
+        virtual = (host_ms - self.start_ms) * 16.0 * (1 + self.audio_ppm * 1e-6)
+        block = int(virtual // BLOCK)
+        position = int(np.flatnonzero(self.seq == block)[0])
+        return BLOCK * position + virtual - BLOCK * block
+
+
+def simulate(
+    rng: np.random.Generator,
+    *,
+    start_ms: float,
+    timer_ppm: float,
+    audio_ppm: float | None = None,
+    blocks: int = 1000,
+    first_frame: int = 0,
+    timer_start: int = 0,
+    dropped: tuple[int, ...] = (),
+    sof_jitter_us: float = 1.0,
+    outlier_rate: float = 0.0,
+    host_offset_s: float = 1000.0,
+) -> SimulatedBoard:
+    """One board that starts its audio at host time `start_ms`.
+
+    The frame number of the SOF packet sent at host time `n` ms is `first_frame + n`, modulo 2048,
+    for every board: the host counter does not depend on the board.
+
+    `audio_ppm` defaults to `timer_ppm`, as on the board where both clocks come from the same
+    crystal. `dropped` lists block sequence numbers that never reach the host.
+    """
+    audio_ppm = timer_ppm if audio_ppm is None else audio_ppm
+    timer_rate = TICKS_PER_MS * (1 + timer_ppm * 1e-6)
+    sample_ms = 1000.0 / 16_000 / (1 + audio_ppm * 1e-6)
+
+    def ticks(host_ms):
+        return round(timer_start + timer_rate * (host_ms - start_ms)) % TICK_WRAP
+
+    seqs = [s for s in range(blocks) if s not in dropped]
+    sync = {"seq": [], "end": [], "frame": [], "sof": []}
+    arrival = []
+    for s in seqs:
+        end_ms = start_ms + BLOCK * (s + 1) * sample_ms
+        callback_ms = end_ms + rng.uniform(0.02, 0.4)  # the callback runs after the buffer end
+        arrival.append(host_offset_s + (callback_ms + 0.3 + rng.normal(0, 0.2)) * 1e-3)
+        n = int(np.floor(callback_ms))  # latest SOF packet
+        if callback_ms - n < 0.01:
+            continue  # the firmware waits for a SOF packet older than 10 us
+        sof_ms = n + rng.normal(0, sof_jitter_us * 1e-3) + 0.0003  # fixed delay of the port, same for all boards
+        frame = (first_frame + n) % FRAME_WRAP
+        sof_ticks = ticks(sof_ms)
+        if outlier_rate and rng.random() < outlier_rate:
+            sof_ticks = (sof_ticks + int(rng.choice([-1, 1]) * TICKS_PER_MS)) % TICK_WRAP  # a wrong frame number
+        sync["seq"].append(s)
+        sync["end"].append(ticks(end_ms + 0.004))
+        sync["frame"].append(frame)
+        sync["sof"].append(sof_ticks)
+    return SimulatedBoard(
+        seq=np.asarray(seqs, dtype=np.uint32),
+        sync_seq=np.asarray(sync["seq"], dtype=np.uint32),
+        sync_end_ticks=np.asarray(sync["end"], dtype=np.uint32),
+        sync_frame=np.asarray(sync["frame"], dtype=np.uint16),
+        sync_sof_ticks=np.asarray(sync["sof"], dtype=np.uint32),
+        audio_host_time=np.asarray(arrival, dtype=np.float64),
+        start_ms=start_ms,
+        audio_ppm=audio_ppm,
+    )
+
+
+def board_arrays(
+    rng: np.random.Generator,
+    *,
+    start_ms: float,
+    timer_ppm: float,
+    taps: list[float],
+    delay_ms: float,
+    sync: bool = True,
+    blocks: int = 750,
+) -> dict:
+    """The fields of an .npz file of a board that hears taps at host times `taps` (s) after `delay_ms`."""
+    board = simulate(rng, start_ms=start_ms, timer_ppm=timer_ppm, blocks=blocks, first_frame=300)
+    audio = rng.normal(0, 20, BLOCK * blocks)
+    t = np.arange(800) / 16_000
+    burst = 8000 * np.exp(-t / 0.004) * np.sin(2 * np.pi * 2000 * t)
+    for tap in taps:
+        start = round((tap * 1000 + delay_ms - start_ms) * 16 * (1 + timer_ppm * 1e-6))
+        if 0 <= start and start + 800 <= len(audio):
+            audio[start : start + 800] += burst
+    fields = {
+        "audio": audio.astype(np.int16),
+        "seq": board.seq,
+        "audio_host_time": board.audio_host_time,
+        "fs": 16_000,
+        "info": "touchwood acquisition v1; imu_fs=0",
+    }
+    if sync:
+        fields.update(
+            sync_seq=board.sync_seq,
+            sync_end_ticks=board.sync_end_ticks,
+            sync_frame=board.sync_frame,
+            sync_sof_ticks=board.sync_sof_ticks,
+        )
+    return fields
+
+
+def write_take(root: Path, session: str, label: str, stamp: str, boards: dict[str, dict]) -> None:
+    """Write `<root>/<session>/<board>_<label>_<stamp>.npz`, the layout of `scripts/record.py`."""
+    folder = Path(root) / session
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, fields in boards.items():
+        np.savez(folder / f"{name}_{label}_{stamp}.npz", **fields)

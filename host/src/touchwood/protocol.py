@@ -2,6 +2,8 @@
 
 Frame (little-endian): magic A5 5A | type u8 | flags u8 | seq u32 | len u16 | payload.
 Audio and IMU payloads start with a u32 timestamp in microseconds of the board clock.
+A sync frame follows the audio frame of the same block. It carries the hardware times used by
+`touchwood.sync` to align several boards on the USB start-of-frame packets.
 
 The frames have no checksum. The decoder rejects a frame whose length does not match its type,
 and discards everything before the first info frame of a session: when a program closes the
@@ -22,8 +24,13 @@ HEADER = struct.Struct("<2sBBIH")
 TYPE_INFO = 0
 TYPE_AUDIO = 1
 TYPE_IMU = 2
+TYPE_SYNC = 3
 FLAG_OVERRUN = 0x01  # IMU frames: the IMU FIFO overwrote samples before this frame
 TIMESTAMP = struct.Struct("<I")
+# Sync payload: audio block sequence number, timer ticks at the end of the block, USB frame number
+# (11 bits) of the latest SOF packet, timer ticks at that SOF packet. The timer runs at 16 MHz.
+SYNC = struct.Struct("<IIHI")
+SYNC_TIMER_HZ = 16_000_000
 IMU_AXES = 6  # accelerometer X, Y, Z, then gyroscope X, Y, Z (raw LSB)
 AUDIO_BLOCK = 256  # samples per audio frame
 IMU_MAX_SAMPLES = 32  # LSM9DS1 FIFO depth
@@ -40,6 +47,8 @@ def valid_length(kind: int, length: int) -> bool:
     if kind == TYPE_IMU:
         samples, rest = divmod(length - TIMESTAMP.size, 2 * IMU_AXES)
         return rest == 0 and 1 <= samples <= IMU_MAX_SAMPLES
+    if kind == TYPE_SYNC:
+        return length == SYNC.size
     return False
 
 
@@ -64,6 +73,10 @@ class Frame:
     def imu(self) -> np.ndarray:
         """(n, 6) int16 samples."""
         return np.frombuffer(self.payload, dtype="<i2", offset=TIMESTAMP.size).reshape(-1, IMU_AXES)
+
+    def sync(self) -> tuple[int, int, int, int]:
+        """(block sequence number, end ticks, USB frame number, SOF ticks) of a sync frame."""
+        return SYNC.unpack(self.payload)
 
     def text(self) -> str:
         return self.payload.decode(errors="replace")
