@@ -253,6 +253,17 @@ def main() -> None:
         "--points",
         help="guided mode: record the tap points of a COLUMNSxROWS grid (p<column>_<row>) in a random order",
     )
+    ap.add_argument(
+        "--step",
+        type=int,
+        default=1,
+        help="with --points: keep every STEP-th column and row (labels keep their full-grid indices)",
+    )
+    ap.add_argument(
+        "--offset",
+        default="0,0",
+        help="with --step: first column and row kept, COLUMN,ROW, each from 0 to STEP - 1 (for example 1,1 with --step 2)",
+    )
     ap.add_argument("--label", help="single take with this label (z3, noise_speech, ...)")
     ap.add_argument("--taps", type=int, default=25, help="taps per take (guided mode stops when reached)")
     ap.add_argument("--seconds", type=float, default=45.0, help="maximum duration of a take")
@@ -264,6 +275,8 @@ def main() -> None:
     args = ap.parse_args()
     if sum(bool(x) for x in (args.zones, args.points, args.label)) != 1:
         ap.error("give one of --zones or --points (guided) or --label (single take)")
+    if (args.step != 1 or args.offset != "0,0") and not args.points:
+        ap.error("--step and --offset work only with --points")
     guided = bool(args.zones or args.points)
     grid = None
     if args.points:
@@ -273,6 +286,14 @@ def main() -> None:
             grid = ()
         if len(grid) != 2 or not all(1 <= n <= 100 for n in grid):
             ap.error("--points needs COLUMNSxROWS, each from 1 to 100, for example 16x8")
+        try:
+            offset = tuple(int(n) for n in args.offset.split(","))
+        except ValueError:
+            offset = ()
+        if args.step < 1:
+            ap.error("--step must be 1 or more")
+        if len(offset) != 2 or not all(0 <= o < args.step for o in offset):
+            ap.error("--offset needs COLUMN,ROW, each from 0 to STEP - 1")
 
     session_dir = DATA / args.session
     session_dir.mkdir(parents=True, exist_ok=True)
@@ -296,7 +317,10 @@ def main() -> None:
 
     if grid:
         columns, rows = grid
-        labels = random.sample([f"p{c:02d}_{r:02d}" for r in range(rows) for c in range(columns)], columns * rows)
+        kept = [
+            f"p{c:02d}_{r:02d}" for r in range(offset[1], rows, args.step) for c in range(offset[0], columns, args.step)
+        ]
+        labels = random.sample(kept, len(kept))
     elif args.zones:
         labels = random.sample([f"z{i}" for i in range(args.zones)], args.zones)
     else:
