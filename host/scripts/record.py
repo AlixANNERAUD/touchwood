@@ -45,6 +45,7 @@ class Take:
     audio: list = field(default_factory=list)
     seq: list = field(default_factory=list)
     audio_timestamp: list = field(default_factory=list)
+    audio_host_time: list = field(default_factory=list)
     imu: list = field(default_factory=list)
     imu_frame_seq: list = field(default_factory=list)
     imu_frame_len: list = field(default_factory=list)
@@ -58,6 +59,7 @@ class Take:
         self.imu = np.concatenate(self.imu) if self.imu else np.empty((0, IMU_AXES), np.int16)
         for name in ("seq", "audio_timestamp", "imu_frame_seq", "imu_frame_len", "imu_frame_timestamp"):
             setattr(self, name, np.asarray(getattr(self, name), dtype=np.uint32))
+        self.audio_host_time = np.asarray(self.audio_host_time, dtype=np.float64)
         return self
 
 
@@ -77,7 +79,11 @@ class BoardReader(threading.Thread):
 
     def run(self) -> None:
         while self.alive:
-            for frame in self.decoder.feed(self.serial.read(4096)):
+            # Read what has arrived (at least 1 byte): a large read would wait for the timeout and blur the arrival time.
+            data = self.serial.read(self.serial.in_waiting or 1)
+            # One host clock for all boards (threads of one process): used to align the board clocks offline.
+            arrival = time.monotonic()
+            for frame in self.decoder.feed(data):
                 # The decoder checks the payload length of each type, so the parsing below cannot fail.
                 if frame.kind == TYPE_INFO:
                     self.info = frame.text()
@@ -92,6 +98,7 @@ class BoardReader(threading.Thread):
                         take.audio.append(frame.audio())
                         take.seq.append(frame.seq)
                         take.audio_timestamp.append(frame.timestamp())
+                        take.audio_host_time.append(arrival)
                     elif frame.kind == TYPE_IMU:
                         samples = frame.imu()
                         take.imu.append(samples)
@@ -173,11 +180,14 @@ def save_take(session_dir: Path, label: str, takes: dict[str, Take], readers: di
     audio                (n,) int16     microphone samples at `fs`
     seq                  (blocks,)      sequence number of each 256-sample audio block
     audio_timestamp      (blocks,)      board time (us) at the end of each audio block
+    audio_host_time      (blocks,)      host time (s, time.monotonic, shared by all boards) when the read
+                                        that delivered the last byte of the block returned; measured on 3
+                                        boards: 0.2 ms residual around a line fitted over the take
     imu                  (m, 6) int16   accelerometer X, Y, Z, gyroscope X, Y, Z (raw LSB, scales in `info`)
     imu_frame_seq        (frames,)      index of the first IMU sample of each frame
     imu_frame_len        (frames,)      samples in each IMU frame
     imu_frame_timestamp  (frames,)      board time (us) when the IMU FIFO level was read, just before the frame's samples
-    fs, info, t0                        audio rate, info frame of the board, host time of the first block
+    fs, info, t0                        audio rate, info frame of the board, wall-clock time (time.time) of the first block
     """
     stamp = datetime.now().strftime("%H%M%S")
     for b, take in takes.items():
@@ -186,6 +196,7 @@ def save_take(session_dir: Path, label: str, takes: dict[str, Take], readers: di
             audio=take.audio,
             seq=take.seq,
             audio_timestamp=take.audio_timestamp,
+            audio_host_time=take.audio_host_time,
             imu=take.imu,
             imu_frame_seq=take.imu_frame_seq,
             imu_frame_len=take.imu_frame_len,
