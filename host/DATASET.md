@@ -35,7 +35,7 @@ PORT=/dev/ttyACM0 cargo run --release -p acquisition     # then board B, plugged
 - Put a sticker **A** and **B** on the boards. Plug A first, so that it gets `/dev/ttyACM0`. Check with `ls /dev/ttyACM*` each time you plug.
 - Open each port once (for example with `uv run python scripts/record.py --session _check --label noise_check --seconds 3`). The banner shows the IMU, which gives the **board revision** (`LSM9DS1` = Rev1, `BMI270` = Rev2). Write it in the root README §2, then delete `data/raw/_check`.
 
-> ⚠️ The firmware does not stream the IMU yet. Phase 0 is audio only, which is fine. **Add IMU streaming before Phase 1**, otherwise the main dataset will never have IMU data.
+> ⚠️ The firmware streams the IMU on Rev1 boards only (LSM9DS1). A Rev2 board (BMI270) records audio only: its banner says `imu_fs=0`.
 
 ---
 
@@ -137,9 +137,11 @@ That gives ~450 zone taps per session, so ~2,000+ for Phase 1, plus ~4 min of no
 
 | Message | Meaning | Action |
 |---|---|---|
-| `taps_A=25 … paired=25` | all good | `k` |
+| `imu_A=… imu_dropped_A=0, taps_A=25 … paired=25` | all good | `k` |
 | `taps detected, 25 expected` | double taps, too soft, or a noise counted as a tap | `r` |
 | `dropped blocks` | USB could not keep up | close other apps, use another USB port (not a hub), `r` |
+| `IMU samples dropped` / `IMU FIFO overrun` | USB or firmware could not keep up with the IMU | same as dropped blocks, `r` |
+| `no IMU data received` | the banner announces an IMU but none arrived | reflash `acquisition`, reopen the port |
 | `clipping` | the tap is too strong for the microphone | tap softer, `r` |
 | `only N taps paired` | one board barely hears the taps | check how it is fixed, and its cable |
 | `no audio received` | wrong port, firmware not flashed, or a charge-only cable | fix it before going on |
@@ -165,7 +167,7 @@ That gives ~450 zone taps per session, so ~2,000+ for Phase 1, plus ~4 min of no
 ## 7. Known limitations
 
 - **No microsecond sync between boards.** Each board's tap window starts at the onset *that board* detected, exactly as each board will do on its own at run time. The energy ratio between boards is kept, but the arrival-time difference (TDOA) is not. For TDOA, add the GPIO sync wire (root README §3.1).
-- **IMU not streamed yet** (see §1).
+- **IMU on Rev1 boards only** (see §1). The audio/IMU alignment through the board timestamps is not verified with a sharp event yet.
 - Onset detection uses an energy threshold (`touchwood/taps.py`). Very soft taps may be missed. That is acceptable: the board will not see them either.
 
 ## 8. Troubleshooting

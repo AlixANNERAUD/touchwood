@@ -15,6 +15,8 @@
 //! | Bootloader entry           | `GPREGRET = 0xB0` + reset (Arduino "1200 baud touch") |
 #![no_std]
 
+pub mod lsm9ds1;
+
 use embassy_nrf::gpio::{Level, Output, OutputDrive};
 use embassy_nrf::peripherals::{P0_17, P0_22, P1_00, TWISPI0, USBD};
 use embassy_nrf::usb::vbus_detect::{self, HardwareVbusDetect};

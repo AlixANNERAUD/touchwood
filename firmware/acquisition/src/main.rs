@@ -1,31 +1,51 @@
-//! Data-collection firmware: streams the PDM microphone continuously over USB serial.
+//! Data-collection firmware: streams the PDM microphone and the IMU continuously over USB serial.
 //!
 //! Wire format (little-endian), one frame per message:
 //!
-//! | offset | size | field                                            |
-//! |--------|------|--------------------------------------------------|
-//! | 0      | 2    | magic `A5 5A`                                    |
-//! | 2      | 1    | type: `0` = info (ASCII), `1` = audio (`i16` PCM) |
-//! | 3      | 1    | reserved (0)                                     |
-//! | 4      | 4    | sequence number (`u32`), audio blocks only       |
-//! | 8      | 2    | payload length in bytes (`u16`)                  |
-//! | 10     | n    | payload                                          |
+//! | offset | size | field                                                       |
+//! |--------|------|-------------------------------------------------------------|
+//! | 0      | 2    | magic `A5 5A`                                               |
+//! | 2      | 1    | type: `0` = info (ASCII), `1` = audio, `2` = IMU            |
+//! | 3      | 1    | flags: bit 0 = IMU FIFO overrun before this frame           |
+//! | 4      | 4    | sequence number (`u32`), see below                          |
+//! | 8      | 2    | payload length in bytes (`u16`)                             |
+//! | 10     | n    | payload                                                     |
 //!
-//! Audio blocks are numbered at capture time, so a gap in sequence numbers on the
-//! host side means blocks were dropped (USB not keeping up, or port closed).
+//! Payloads:
 //!
-//! TODO: stream the IMU once we know the board revision (it is only detected for now).
+//! - info: ASCII `key=value` pairs separated by `; `.
+//! - audio: `u32` timestamp, then 256 `i16` PCM samples at 16 kHz. The sequence number
+//!   counts blocks.
+//! - IMU: `u32` timestamp, then 1 to 32 samples of 6 `i16` (accelerometer X, Y, Z, then
+//!   gyroscope X, Y, Z, raw LSB) at 952 Hz. The sequence number is the index of the first
+//!   sample of the frame.
+//!
+//! Timestamps are in microseconds of the board clock (wraps after ~71 minutes). They give the
+//! time at which the last sample of the frame was read, with up to ~1 ms of jitter. Both streams
+//! share this clock, which aligns audio and IMU. A linear fit of timestamp against sample index
+//! removes the jitter.
+//!
+//! Sequence numbers are assigned at capture time, so a gap on the host side means frames were
+//! dropped (USB not keeping up). Samples lost to an IMU FIFO overrun do not create a gap: the
+//! overrun flag reports them.
+//!
+//! A session starts when the host opens the port (DTR set) and ends when it closes it
+//! (DTR cleared). Each session starts with an info frame. USB enumeration alone does not
+//! start a session: a port prober such as ModemManager would otherwise get the info frame.
 #![no_std]
 #![no_main]
 
-use core::sync::atomic::{AtomicU32, Ordering};
-
-use board::{Irqs, Serial, UsbDriver};
+use board::lsm9ds1::{self, FifoStatus, Sample, FIFO_DEPTH};
+use board::{Imu, Irqs, UsbDriver};
 use embassy_executor::Spawner;
-use embassy_futures::join::join;
+use embassy_futures::join::join3;
+use embassy_futures::select::{select, Either};
 use embassy_nrf::pdm::{self, Frequency, OperationMode, Pdm, Ratio, SamplerState};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
+use embassy_time::{Duration, Instant, Ticker, Timer};
+use embassy_usb::class::cdc_acm::Sender;
+use embassy_usb::driver::EndpointError;
 use embassy_usb::UsbDevice;
 use panic_halt as _;
 
@@ -33,16 +53,40 @@ use panic_halt as _;
 const BLOCK: usize = 256;
 const SAMPLE_RATE: u32 = 16_000;
 const HEADER: usize = 10;
+const TIMESTAMP: usize = 4;
 const TYPE_INFO: u8 = 0;
 const TYPE_AUDIO: u8 = 1;
+const TYPE_IMU: u8 = 2;
+const FLAG_OVERRUN: u8 = 0x01;
+/// IMU FIFO read period. The FIFO fills in ~33 ms, so this leaves a margin for USB stalls.
+const IMU_PERIOD_MS: u64 = 10;
 
-/// Captured blocks waiting to be sent, tagged with their sequence number.
-static AUDIO: Channel<CriticalSectionRawMutex, (u32, [i16; BLOCK]), 8> = Channel::new();
-static DROPPED: AtomicU32 = AtomicU32::new(0);
+struct AudioBlock {
+    seq: u32,
+    timestamp: u32,
+    samples: [i16; BLOCK],
+}
+
+struct ImuBlock {
+    seq: u32,
+    timestamp: u32,
+    overrun: bool,
+    len: usize,
+    samples: [Sample; FIFO_DEPTH],
+}
+
+/// Captured frames waiting to be sent. Capture never waits for the sender: when a channel is
+/// full, the frame is dropped and its sequence number is skipped.
+static AUDIO: Channel<CriticalSectionRawMutex, AudioBlock, 8> = Channel::new();
+static IMU: Channel<CriticalSectionRawMutex, ImuBlock, 8> = Channel::new();
 
 #[embassy_executor::task]
 async fn usb_task(mut device: UsbDevice<'static, UsbDriver>) -> ! {
     device.run().await
+}
+
+fn now_us() -> u32 {
+    Instant::now().as_micros() as u32
 }
 
 #[embassy_executor::main]
@@ -52,8 +96,16 @@ async fn main(spawner: Spawner) {
 
     let mut i2c = board::internal_i2c(p.TWISPI0, p.P0_14, p.P0_15);
     let imu = board::detect_imu(&mut i2c).await;
+    // Only the LSM9DS1 (Rev1) is supported; other boards stream audio only.
+    let mut imu_ok = imu == Imu::Lsm9ds1 && lsm9ds1::start(&mut i2c).await.is_ok();
+    let fifo_test = if imu_ok {
+        lsm9ds1::fifo_self_test(&mut i2c).await.ok()
+    } else {
+        None
+    };
+    imu_ok &= fifo_test.is_some();
 
-    let (device, mut serial) = board::usb_serial(p.USBD, "touchwood acquisition");
+    let (device, serial) = board::usb_serial(p.USBD, "touchwood acquisition");
     spawner.spawn(usb_task(device).unwrap());
 
     let config = pdm::Config {
@@ -64,67 +116,168 @@ async fn main(spawner: Spawner) {
     };
     let mut pdm = Pdm::new(p.PDM, Irqs, p.P0_26, p.P0_25, config);
 
-    // Capture: runs forever, never blocks (drops blocks if the sender falls behind).
-    let capture = async {
+    let capture_audio = async {
         let mut bufs = [[0i16; BLOCK]; 2];
         let mut seq: u32 = 0;
         let _ = pdm
             .run_task_sampler(&mut bufs, |buf| {
-                if AUDIO.try_send((seq, *buf)).is_err() {
-                    DROPPED.fetch_add(1, Ordering::Relaxed);
-                }
+                let _ = AUDIO.try_send(AudioBlock {
+                    seq,
+                    timestamp: now_us(),
+                    samples: *buf,
+                });
                 seq = seq.wrapping_add(1);
                 SamplerState::Sampled
             })
             .await;
     };
 
-    // Send: one session per host connection.
-    let send = async {
+    let capture_imu = async {
+        if !imu_ok {
+            return;
+        }
+        let mut seq: u32 = 0;
+        let mut ticker = Ticker::every(Duration::from_millis(IMU_PERIOD_MS));
         loop {
-            serial.wait_connection().await;
-            AUDIO.clear();
-            if send_info(&mut serial, imu.name()).await.is_err() {
+            ticker.next().await;
+            let Ok(FifoStatus { level, overrun }) = lsm9ds1::fifo_status(&mut i2c).await else {
                 continue;
+            };
+            let timestamp = now_us();
+            let mut block = ImuBlock {
+                seq,
+                timestamp,
+                overrun,
+                len: 0,
+                samples: [[0; 6]; FIFO_DEPTH],
+            };
+            for slot in block.samples.iter_mut().take(level) {
+                match lsm9ds1::read_sample(&mut i2c).await {
+                    Ok(sample) => *slot = sample,
+                    Err(_) => break,
+                }
+                block.len += 1;
             }
-            while stream_one(&mut serial).await.is_ok() {}
+            if block.len > 0 {
+                seq = seq.wrapping_add(block.len as u32);
+                let _ = IMU.try_send(block);
+            }
         }
     };
 
-    join(capture, send).await;
+    // Send: one session per opening of the port by the host. The sender and the DTR
+    // monitor are split, because a write blocks while the port is closed: the host does
+    // not read the endpoint then, so only a DTR change can end the session.
+    let (mut tx, _rx, control) = serial.split_with_control();
+    let send = async {
+        loop {
+            tx.wait_connection().await;
+            while !tx.dtr() {
+                check_bootloader_touch(&tx);
+                Timer::after_millis(10).await;
+            }
+            AUDIO.clear();
+            IMU.clear();
+            let closed = async {
+                while control.dtr() {
+                    control.control_changed().await;
+                }
+            };
+            // A write error (USB reset or unplug) also ends the session.
+            let _ = select(session(&mut tx, imu, imu_ok, fifo_test), closed).await;
+        }
+    };
+
+    join3(capture_audio, capture_imu, send).await;
 }
 
-async fn send_info(serial: &mut Serial, imu: &str) -> Result<(), embassy_usb::driver::EndpointError> {
-    let mut text = Buf::<128>::new();
+type Tx = Sender<'static, UsbDriver>;
+
+/// Reboot into the Arduino bootloader if the host opened the port at 1200 baud,
+/// so `bossac` can flash without a double tap on reset.
+fn check_bootloader_touch(tx: &Tx) {
+    if tx.line_coding().data_rate() == 1200 {
+        board::enter_bootloader();
+    }
+}
+
+/// Write a buffer of any length as a sequence of 64-byte USB packets.
+async fn write_all(tx: &mut Tx, data: &[u8]) -> Result<(), EndpointError> {
+    for chunk in data.chunks(64) {
+        tx.write_packet(chunk).await?;
+    }
+    Ok(())
+}
+
+/// Info frame, then audio and IMU frames until a write fails.
+async fn session(tx: &mut Tx, imu: Imu, imu_ok: bool, fifo_test: Option<[usize; 3]>) -> Result<(), EndpointError> {
+    send_info(tx, imu, imu_ok, fifo_test).await?;
+    loop {
+        match select(AUDIO.receive(), IMU.receive()).await {
+            Either::First(block) => send_audio(tx, &block).await?,
+            Either::Second(block) => send_imu(tx, &block).await?,
+        }
+    }
+}
+
+async fn send_info(tx: &mut Tx, imu: Imu, imu_ok: bool, fifo_test: Option<[usize; 3]>) -> Result<(), EndpointError> {
+    let mut text = Buf::<192>::new();
     let _ = core::fmt::write(
         &mut text,
-        format_args!("touchwood acquisition v0; fs={SAMPLE_RATE}; block={BLOCK}; imu={imu}"),
+        format_args!("touchwood acquisition v1; fs={SAMPLE_RATE}; block={BLOCK}; imu={}", imu.name()),
     );
-    let mut frame = [0u8; HEADER + 128];
-    let n = encode_header(&mut frame, TYPE_INFO, 0, text.len);
-    frame[n..n + text.len].copy_from_slice(&text.data[..text.len]);
-    board::write_all(serial, &frame[..n + text.len]).await
-}
-
-async fn stream_one(serial: &mut Serial) -> Result<(), embassy_usb::driver::EndpointError> {
-    let (seq, block) = AUDIO.receive().await;
-    board::handle_bootloader_touch(serial);
-    let mut frame = [0u8; HEADER + 2 * BLOCK];
-    let n = encode_header(&mut frame, TYPE_AUDIO, seq, 2 * BLOCK);
-    for (i, s) in block.iter().enumerate() {
-        frame[n + 2 * i..n + 2 * i + 2].copy_from_slice(&s.to_le_bytes());
+    if imu_ok {
+        let [a, b, c] = fifo_test.unwrap_or_default();
+        let _ = core::fmt::write(
+            &mut text,
+            format_args!(
+                "; imu_fs={}; accel_range_g={}; gyro_range_dps={}; fifo_test={a},{b},{c}",
+                lsm9ds1::SAMPLE_RATE,
+                lsm9ds1::ACCEL_RANGE_G,
+                lsm9ds1::GYRO_RANGE_DPS,
+            ),
+        );
+    } else {
+        let _ = core::fmt::write(&mut text, format_args!("; imu_fs=0"));
     }
-    board::write_all(serial, &frame).await
+    let mut frame = [0u8; HEADER + 192];
+    encode_header(&mut frame, TYPE_INFO, 0, 0, text.len);
+    frame[HEADER..HEADER + text.len].copy_from_slice(&text.data[..text.len]);
+    write_all(tx, &frame[..HEADER + text.len]).await
 }
 
-fn encode_header(frame: &mut [u8], kind: u8, seq: u32, len: usize) -> usize {
+async fn send_audio(tx: &mut Tx, block: &AudioBlock) -> Result<(), EndpointError> {
+    check_bootloader_touch(tx);
+    const LEN: usize = TIMESTAMP + 2 * BLOCK;
+    let mut frame = [0u8; HEADER + LEN];
+    encode_header(&mut frame, TYPE_AUDIO, 0, block.seq, LEN);
+    frame[HEADER..HEADER + TIMESTAMP].copy_from_slice(&block.timestamp.to_le_bytes());
+    for (out, s) in frame[HEADER + TIMESTAMP..].chunks_exact_mut(2).zip(block.samples.iter()) {
+        out.copy_from_slice(&s.to_le_bytes());
+    }
+    write_all(tx, &frame).await
+}
+
+async fn send_imu(tx: &mut Tx, block: &ImuBlock) -> Result<(), EndpointError> {
+    let len = TIMESTAMP + 12 * block.len;
+    let mut frame = [0u8; HEADER + TIMESTAMP + 12 * FIFO_DEPTH];
+    let flags = if block.overrun { FLAG_OVERRUN } else { 0 };
+    encode_header(&mut frame, TYPE_IMU, flags, block.seq, len);
+    frame[HEADER..HEADER + TIMESTAMP].copy_from_slice(&block.timestamp.to_le_bytes());
+    let values = block.samples[..block.len].iter().flatten();
+    for (out, v) in frame[HEADER + TIMESTAMP..HEADER + len].chunks_exact_mut(2).zip(values) {
+        out.copy_from_slice(&v.to_le_bytes());
+    }
+    write_all(tx, &frame[..HEADER + len]).await
+}
+
+fn encode_header(frame: &mut [u8], kind: u8, flags: u8, seq: u32, len: usize) {
     frame[0] = 0xA5;
     frame[1] = 0x5A;
     frame[2] = kind;
-    frame[3] = 0;
+    frame[3] = flags;
     frame[4..8].copy_from_slice(&seq.to_le_bytes());
     frame[8..10].copy_from_slice(&(len as u16).to_le_bytes());
-    HEADER
 }
 
 /// Tiny fixed-capacity `fmt::Write` buffer (no allocator on the MCU).

@@ -5,11 +5,11 @@ Rust firmware for the Arduino Nano 33 BLE Sense (nRF52840), with no Arduino IDE 
 | Crate | Kind | What it does |
 |---|---|---|
 | `board` | lib | Board support: pins, sensor power-up, USB serial, bootloader entry, IMU detection |
-| `acquisition` | bin | Streams the microphone continuously over USB serial, for dataset collection |
+| `acquisition` | bin | Streams the microphone and the IMU (Rev1 only) continuously over USB serial, for dataset collection |
 | `inference` | bin | Microphone window → int8 CNN ([nanoglia](https://github.com/AlixANNERAUD/nanoglia)) → zone id over USB serial |
 | `gesture` | bin | TP 5: IMU gestures (idle, side, forward, up_down) with nanoglia, see [`gesture/README.md`](gesture/README.md) |
 
-**Status:** everything builds; **nothing has been tested on a board yet**.
+**Status:** everything builds. `acquisition` is tested on a Rev1 board: audio streams in real time with no dropped blocks, and taps are visible. `inference` and `gesture` are not tested on a board yet.
 
 Size at the latest build (release):
 
@@ -90,15 +90,31 @@ Little-endian frames, decoded by `host/src/touchwood/protocol.py`:
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 2 | magic `A5 5A` |
-| 2 | 1 | type: `0` = info (ASCII), `1` = audio (`i16` PCM, 256 samples) |
-| 3 | 1 | reserved |
-| 4 | 4 | sequence number (`u32`, audio blocks numbered at capture time, so gaps mean drops) |
+| 2 | 1 | type: `0` = info (ASCII), `1` = audio, `2` = IMU |
+| 3 | 1 | flags: bit 0 = IMU FIFO overrun before this frame |
+| 4 | 4 | sequence number (`u32`): audio block index, or index of the first IMU sample of the frame |
 | 8 | 2 | payload length |
 | 10 | n | payload |
 
-At 16 kHz, 32 KB/s of audio goes over USB full speed easily. Capture never blocks: if the host falls behind, blocks are dropped and the gap shows up in the sequence numbers.
+Payloads:
 
-TODO: stream the IMU (after checking the board revision), and add a sync input pin for TDOA.
+| Type | Payload |
+|---|---|
+| info | ASCII `key=value` pairs separated by `; `: firmware version, rates, IMU name and ranges, `fifo_test` |
+| audio | `u32` timestamp, then 256 `i16` PCM samples at 16 kHz |
+| IMU | `u32` timestamp, then 1 to 32 samples of 6 `i16`: accelerometer X, Y, Z, then gyroscope X, Y, Z (raw LSB) |
+
+The timestamp is the board time in microseconds when the last sample of the frame was read (up to ~1 ms of jitter, wraps after ~71 minutes). Audio and IMU share this clock. A linear fit of timestamp against sample index gives the real sample rate and removes the jitter.
+
+IMU (LSM9DS1, Rev1 boards only): accelerometer ±4 g (0.122 mg per LSB), gyroscope ±500 dps (17.5 mdps per LSB), nominal rate 952 Hz. The sensor runs on its own oscillator: the first board runs at 975.6 Hz. Use the timestamps, not the nominal rate. The firmware reads the 32-sample FIFO every 10 ms. A Rev2 board (BMI270) streams audio only, and its info frame says `imu_fs=0`.
+
+`fifo_test=a,b,c` in the info frame is a boot self-test: the FIFO level before a read, after the gyroscope registers, and after the accelerometer registers. `20,20,19` (measured on the first board) shows that one sample leaves the FIFO after both register sets are read, as the firmware assumes.
+
+At 16 kHz, 32 KB/s of audio and ~12 KB/s of IMU data go over USB full speed easily. Capture never blocks: if the host falls behind, frames are dropped and the gap shows up in the sequence numbers.
+
+A session starts when a program opens the port (DTR set) and stops when it closes the port (DTR cleared). Each session starts with an info frame and contains only fresh data. USB enumeration alone does not start a session, because a port prober such as ModemManager opens new `/dev/ttyACM*` ports.
+
+TODO: BMI270 support (Rev2 boards), a sync input pin for TDOA, and a check of the audio/IMU alignment with a sharp event (a tap on a board glued under the table).
 
 ## inference: nanoglia
 

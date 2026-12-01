@@ -43,7 +43,7 @@ Working assumption: **the microphone carries most of the information and the IMU
 | Jetson Nano | Teacher training / inference, TensorRT benchmark |
 | *(optional)* piezo disc(s) on an analog pin | Plan B contact microphone; two of them would allow real time-difference-of-arrival (TDOA) |
 
-**TODO:** check the board revision. The `acquisition` firmware detects it from the IMU and prints it when the port opens.
+Board revision: the `acquisition` firmware detects it from the IMU and prints it when the port opens. The first board checked (1 December 2026) is a **Rev1** (LSM9DS1). **TODO:** check the second board.
 - **Rev1**: LSM9DS1 IMU. The Arduino library defaults to ~119 Hz; it can go to 952 Hz by setting registers.
 - **Rev2**: BMI270 + BMM150. The accelerometer goes up to ~1.6 kHz and the gyroscope higher.
 

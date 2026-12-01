@@ -12,7 +12,7 @@ take. Single take, no prompt:
     uv run python scripts/record.py --session 20261110_desk1_s1 --label noise_speech --seconds 60
 
 Output, one file per board and take, in data/raw/<session>/:
-    <board>_<label>_<stamp>.npz   audio (int16), seq, fs, info, t0 (host time of the first block)
+    <board>_<label>_<stamp>.npz   audio (int16) and IMU (int16, n x 6), see save_take() for the fields
     takes.csv                     one line per kept take (the session log)
     session.json                  setup metadata, written on the first run (see --surface, ...)
 """
@@ -23,21 +23,45 @@ import json
 import random
 import threading
 import time
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import serial
 
-from touchwood.protocol import TYPE_AUDIO, TYPE_INFO, Decoder
+from touchwood.protocol import FLAG_OVERRUN, IMU_AXES, TYPE_AUDIO, TYPE_IMU, TYPE_INFO, Decoder
 from touchwood.taps import detect_onsets, pair_onsets
 
 FS = 16_000
 DATA = Path(__file__).resolve().parents[1] / "data" / "raw"
 
 
+@dataclass
+class Take:
+    """Everything one board sent during one take. Per-frame lists until `finish()`."""
+
+    audio: list = field(default_factory=list)
+    seq: list = field(default_factory=list)
+    audio_timestamp: list = field(default_factory=list)
+    imu: list = field(default_factory=list)
+    imu_frame_seq: list = field(default_factory=list)
+    imu_frame_len: list = field(default_factory=list)
+    imu_frame_timestamp: list = field(default_factory=list)
+    imu_overruns: int = 0
+    t0: float | None = None
+
+    def finish(self) -> "Take":
+        """Lists of frames -> arrays."""
+        self.audio = np.concatenate(self.audio) if self.audio else np.empty(0, np.int16)
+        self.imu = np.concatenate(self.imu) if self.imu else np.empty((0, IMU_AXES), np.int16)
+        for name in ("seq", "audio_timestamp", "imu_frame_seq", "imu_frame_len", "imu_frame_timestamp"):
+            setattr(self, name, np.asarray(getattr(self, name), dtype=np.uint32))
+        return self
+
+
 class BoardReader(threading.Thread):
-    """Reads one serial port in the background and keeps the audio blocks of the current take."""
+    """Reads one serial port in the background and keeps the audio and IMU frames of the current take."""
 
     def __init__(self, name: str, port: str):
         super().__init__(daemon=True)
@@ -47,7 +71,7 @@ class BoardReader(threading.Thread):
         self.info = ""
         self.lock = threading.Lock()
         self.recording = False
-        self.blocks, self.seqs, self.t0 = [], [], None
+        self.take = Take()
         self.alive = True
 
     def run(self) -> None:
@@ -55,28 +79,39 @@ class BoardReader(threading.Thread):
             for frame in self.decoder.feed(self.serial.read(4096)):
                 if frame.kind == TYPE_INFO:
                     self.info = frame.text()
-                elif frame.kind == TYPE_AUDIO:
-                    with self.lock:
-                        if self.recording:
-                            if self.t0 is None:
-                                self.t0 = time.time()
-                            self.blocks.append(frame.audio())
-                            self.seqs.append(frame.seq)
+                    continue
+                with self.lock:
+                    if not self.recording:
+                        continue
+                    take = self.take
+                    if frame.kind == TYPE_AUDIO:
+                        if take.t0 is None:
+                            take.t0 = time.time()
+                        take.audio.append(frame.audio())
+                        take.seq.append(frame.seq)
+                        take.audio_timestamp.append(frame.timestamp())
+                    elif frame.kind == TYPE_IMU and take.t0 is not None:  # the take starts with audio
+                        samples = frame.imu()
+                        take.imu.append(samples)
+                        take.imu_frame_seq.append(frame.seq)
+                        take.imu_frame_len.append(len(samples))
+                        take.imu_frame_timestamp.append(frame.timestamp())
+                        take.imu_overruns += bool(frame.flags & FLAG_OVERRUN)
 
     def start_take(self) -> None:
         with self.lock:
-            self.blocks, self.seqs, self.t0 = [], [], None
+            self.take = Take()
             self.recording = True
 
-    def stop_take(self) -> tuple[np.ndarray, np.ndarray, float | None]:
+    def stop_take(self) -> Take:
         with self.lock:
             self.recording = False
-            audio = np.concatenate(self.blocks) if self.blocks else np.empty(0, np.int16)
-            return audio, np.asarray(self.seqs, dtype=np.uint32), self.t0
+            return self.take.finish()
 
     def live_taps(self) -> int:
         with self.lock:
-            audio = np.concatenate(self.blocks) if self.blocks else np.empty(0, np.int16)
+            blocks = list(self.take.audio)
+        audio = np.concatenate(blocks) if blocks else np.empty(0, np.int16)
         return len(detect_onsets(audio, FS)) if len(audio) > FS // 2 else 0
 
     def close(self) -> None:
@@ -90,11 +125,28 @@ def parse_ports(spec: str) -> dict[str, str]:
     return dict(item.split("=", 1) for item in spec.split(","))
 
 
-def check_take(takes: dict[str, tuple], target: int | None) -> tuple[dict, list[str]]:
+def imu_expected(info: str) -> bool:
+    """True if the info frame announces an IMU stream (`imu_fs` > 0)."""
+    fields = dict(item.split("=", 1) for item in info.split("; ") if "=" in item)
+    return int(fields.get("imu_fs", "0")) > 0
+
+
+def check_take(takes: dict[str, Take], readers: dict, target: int | None) -> tuple[dict, list[str]]:
     """Quality report of one take. Returns (stats for takes.csv, list of warnings)."""
     stats, warnings, onsets = {}, [], {}
-    for b, (audio, seq, _) in takes.items():
+    for b, take in takes.items():
+        audio, seq = take.audio, take.seq
         dropped = int(np.sum(np.diff(seq.astype(np.int64)) - 1)) if len(seq) > 1 else 0
+        # IMU frames carry the index of their first sample: a gap means frames were dropped.
+        imu_end = take.imu_frame_seq.astype(np.int64) + take.imu_frame_len
+        imu_dropped = int(np.sum(take.imu_frame_seq[1:].astype(np.int64) - imu_end[:-1])) if len(imu_end) > 1 else 0
+        stats[f"imu_{b}"], stats[f"imu_dropped_{b}"] = len(take.imu), imu_dropped + take.imu_overruns
+        if imu_expected(readers[b].info) and len(audio) > FS and len(take.imu) == 0:
+            warnings.append(f"board {b}: no IMU data received")
+        if imu_dropped:
+            warnings.append(f"board {b}: {imu_dropped} IMU samples dropped (USB too slow)")
+        if take.imu_overruns:
+            warnings.append(f"board {b}: IMU FIFO overrun in {take.imu_overruns} frames (firmware too slow)")
         clipped = float(np.mean(np.abs(audio.astype(np.int32)) >= 32000)) if len(audio) else 0.0
         onsets[b] = detect_onsets(audio, FS)
         stats[f"taps_{b}"], stats[f"dropped_{b}"] = len(onsets[b]), dropped
@@ -114,16 +166,32 @@ def check_take(takes: dict[str, tuple], target: int | None) -> tuple[dict, list[
     return stats, warnings
 
 
-def save_take(session_dir: Path, label: str, takes: dict, readers: dict, stats: dict, args) -> str:
+def save_take(session_dir: Path, label: str, takes: dict[str, Take], readers: dict, stats: dict, args) -> str:
+    """Fields of the .npz file:
+
+    audio                (n,) int16     microphone samples at `fs`
+    seq                  (blocks,)      sequence number of each 256-sample audio block
+    audio_timestamp      (blocks,)      board time (us) at the end of each audio block
+    imu                  (m, 6) int16   accelerometer X, Y, Z, gyroscope X, Y, Z (raw LSB, scales in `info`)
+    imu_frame_seq        (frames,)      index of the first IMU sample of each frame
+    imu_frame_len        (frames,)      samples in each IMU frame
+    imu_frame_timestamp  (frames,)      board time (us) when the last sample of each frame was read
+    fs, info, t0                        audio rate, info frame of the board, host time of the first block
+    """
     stamp = datetime.now().strftime("%H%M%S")
-    for b, (audio, seq, t0) in takes.items():
+    for b, take in takes.items():
         np.savez_compressed(
             session_dir / f"{b}_{label}_{stamp}.npz",
-            audio=audio,
-            seq=seq,
+            audio=take.audio,
+            seq=take.seq,
+            audio_timestamp=take.audio_timestamp,
+            imu=take.imu,
+            imu_frame_seq=take.imu_frame_seq,
+            imu_frame_len=take.imu_frame_len,
+            imu_frame_timestamp=take.imu_frame_timestamp,
             fs=FS,
             info=readers[b].info,
-            t0=np.nan if t0 is None else t0,
+            t0=np.nan if take.t0 is None else take.t0,
         )
     log = session_dir / "takes.csv"
     row = {
@@ -132,7 +200,7 @@ def save_take(session_dir: Path, label: str, takes: dict, readers: dict, stats: 
         "condition": args.condition,
         "operator": args.operator,
         "boards": "+".join(takes),
-        "seconds": round(max(len(t[0]) for t in takes.values()) / FS, 1),
+        "seconds": round(max(len(t.audio) for t in takes.values()) / FS, 1),
         **stats,
         "notes": args.notes,
     }
@@ -208,7 +276,7 @@ def main() -> None:
         for label in labels:
             while True:
                 takes = record_one(label, readers, args, prompt=bool(args.zones))
-                stats, warnings = check_take(takes, args.taps if args.zones else None)
+                stats, warnings = check_take(takes, readers, args.taps if args.zones else None)
                 print("  " + ", ".join(f"{k}={v}" for k, v in stats.items()))
                 for w in warnings:
                     print("  ⚠", w)
