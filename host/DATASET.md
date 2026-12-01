@@ -49,7 +49,7 @@ ls -l /dev/serial/by-id/                # its name ends with its chip identifier
 
 ## 2. Setting up the table
 
-The positions below are for a table of 160 × 80 cm. Coordinates are in cm from the **far left corner**, as seen by the operator who sits at the long side: x goes to the right, y goes towards the operator. The drawing is not to scale.
+The positions below are for a table of 80 × 160 cm: 160 cm wide and 80 cm deep, as seen by the operator. Coordinates are in cm from the **far left corner**, as seen by the operator who sits at the long side: x goes to the right, y goes towards the operator. The drawing is not to scale.
 
 ```
 x: 0    20                     80        110      140    160
@@ -111,7 +111,7 @@ PORTS=C=${ID}_<id of C>-if00,L=${ID}_<id of L>-if00,R=${ID}_<id of R>-if00,F=${I
 ```sh
 uv run python scripts/record.py --session $SESSION --ports $PORTS --points 12x6 --taps 10 \
     --condition finger --operator alix \
-    --surface "table 160x80 cm, <material>, <thickness> mm" \
+    --surface "table 80x160 cm, <material>, <thickness> mm" \
     --layout "C (70,50), L (8,52), R (152,28), F (110,8); points 12x6, pitch 10 cm, first point (25,15); legs at ..."
 ```
 

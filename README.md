@@ -37,15 +37,15 @@ Working assumption: **the microphone carries most of the information and the IMU
 
 | Device | Role |
 |---|---|
-| 2× Arduino Nano 33 BLE **Sense** (nRF52840, Cortex-M4F @ 64 MHz, **1 MB flash / 256 KB RAM**) ✅ confirmed | Target: always-on sensing and inference. One board is the *main* board, the other is a *secondary* board. |
+| 4× Arduino Nano 33 BLE **Sense** (nRF52840, Cortex-M4F @ 64 MHz, **1 MB flash / 256 KB RAM**) ✅ confirmed | Target: always-on sensing and inference. One board is the *main* board, the other is a *secondary* board. |
 | Other Arduino Nano boards (exact model **to be determined**) | If it is a Nano ESP32, it could be used for Wi-Fi CSI (channel state information), see [§11](#11-parked-ideas) |
 | Raspberry Pi | Runs the demo (receives zone events); cross-platform benchmark |
 | Jetson Nano | Teacher training / inference, TensorRT benchmark |
 | *(optional)* piezo disc(s) on an analog pin | Plan B contact microphone; two of them would allow real time-difference-of-arrival (TDOA) |
 
-The dataset design records with **four** Sense boards of the same revision ([`host/DATASET.md`](host/DATASET.md) §1). Two are confirmed; the other two are still to find.
+The dataset design records with the **four** Sense boards at the same time ([`host/DATASET.md`](host/DATASET.md) §1). They must all be of the same revision.
 
-Board revision: the `acquisition` firmware detects it from the IMU and prints it when the port opens. The first board checked (1 December 2026) is a **Rev1** (LSM9DS1). **TODO:** check the second board.
+Board revision: the `acquisition` firmware detects it from the IMU and prints it when the port opens. The first board checked (1 December 2026) is a **Rev1** (LSM9DS1). **TODO:** check the other three boards: the four boards must be of the same revision.
 
 - **Rev1**: LSM9DS1 IMU. The Arduino library defaults to about 119 Hz. It can go to 952 Hz by setting registers.
 - **Rev2**: BMI270 + BMM150. The accelerometer goes up to about 1.6 kHz and the gyroscope higher.
