@@ -23,17 +23,23 @@ JOURNAL_META_HEADER = struct.Struct("<4sI")
 
 
 def lock_is_live(path: Path) -> bool:
-    """Return whether the process recorded in a journal lock still exists."""
+    """Return whether the process recorded in a journal lock still exists.
+
+    A process number can be reused: an unrelated live process with the same number keeps the lock
+    live. `recover_take.py --force` then overrides it.
+    """
     try:
         pid = int(path.read_text().strip())
     except (OSError, ValueError):
         return False
+    if pid <= 0:  # 0 and negative values signal process groups: such a lock is damaged, not live
+        return False
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, OverflowError):
         return False
     except PermissionError:
-        return True
+        return True  # a process of another user has this number
     return True
 
 

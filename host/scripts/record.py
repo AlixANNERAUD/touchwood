@@ -102,7 +102,7 @@ class BoardReader(threading.Thread):
             take = Take(t0=time.time())
             self._live_onsets = np.empty(0, dtype=int)
             self._live_processed = 0
-            self.journal_path = path
+            self.journal_path = None  # set only when the lock is ours, so that close() never removes another lock
             if path is not None:
                 lock_path = path.with_name(path.name + ".lock")
                 if lock_path.exists():
@@ -110,6 +110,7 @@ class BoardReader(threading.Thread):
                         raise RuntimeError(f"journal is already locked: {path}")
                     lock_path.unlink()
                 lock_path.write_text(f"{os.getpid()}\n")
+                self.journal_path = path
             try:
                 self.journal = path.open("wb") if path else None
                 if self.journal is not None:
@@ -291,34 +292,71 @@ def save_take(
         existing = [path for path in output_paths.values() if path.exists()]
         if existing:
             raise FileExistsError(f"take output already exists: {existing[0]}")
+    log = session_dir / "takes.csv"
+    fieldnames, existing_rows = read_takes_log(log)  # check takes.csv before any .npz is written
     for b, take in takes.items():
         output = output_paths[b]
         temporary = output.with_name(f".{output.name}.tmp")
-        with temporary.open("wb") as file:
-            np.savez_compressed(
-                file,
-                audio=take.audio,
-                seq=take.seq,
-                audio_timestamp=take.audio_timestamp,
-                audio_host_time=take.audio_host_time,
-                imu=take.imu,
-                imu_frame_seq=take.imu_frame_seq,
-                imu_frame_len=take.imu_frame_len,
-                imu_frame_timestamp=take.imu_frame_timestamp,
-                sync_seq=take.sync_seq,
-                sync_block=take.sync_block,
-                sync_end_ticks=take.sync_end_ticks,
-                sync_frame=take.sync_frame,
-                sync_sof_ticks=take.sync_sof_ticks,
-                fs=FS,
-                info=readers[b].info,
-                t0=np.nan if take.t0 is None else take.t0,
-            )
-            file.flush()
-            os.fsync(file.fileno())
+        try:
+            write_npz(temporary, take, readers[b].info)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
         os.replace(temporary, output)
     _sync_directory(session_dir)
-    log = session_dir / "takes.csv"
+    _write_takes_row(session_dir, log, fieldnames, existing_rows, stamp, label, takes, stats, args, notes)
+    if journals:
+        for path in journals.values():
+            release_journal(path)
+    return stamp
+
+
+def write_npz(path: Path, take: Take, info: str) -> None:
+    """Write one board's take to `path` and fsync it."""
+    with path.open("wb") as file:
+        np.savez_compressed(
+            file,
+            audio=take.audio,
+            seq=take.seq,
+            audio_timestamp=take.audio_timestamp,
+            audio_host_time=take.audio_host_time,
+            imu=take.imu,
+            imu_frame_seq=take.imu_frame_seq,
+            imu_frame_len=take.imu_frame_len,
+            imu_frame_timestamp=take.imu_frame_timestamp,
+            sync_seq=take.sync_seq,
+            sync_block=take.sync_block,
+            sync_end_ticks=take.sync_end_ticks,
+            sync_frame=take.sync_frame,
+            sync_sof_ticks=take.sync_sof_ticks,
+            fs=FS,
+            info=info,
+            t0=np.nan if take.t0 is None else take.t0,
+        )
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def read_takes_log(log: Path) -> tuple[list[str], list[dict]]:
+    """Column names and rows of `takes.csv` (empty when the file is missing or empty).
+
+    Raises ValueError when a row has more fields than the header: the file is damaged, and the take
+    must not be written before it is repaired.
+    """
+    if not log.exists() or log.stat().st_size == 0:
+        return [], []
+    with log.open(newline="") as existing_file:
+        fieldnames = next(csv.reader(existing_file), [])
+        existing_file.seek(0)
+        rows = list(csv.DictReader(existing_file))
+    for number, item in enumerate(rows, start=2):
+        if None in item:
+            raise ValueError(f"{log}: line {number} has more fields than the header; repair the file first")
+    return fieldnames, rows
+
+
+def _write_takes_row(session_dir, log, fieldnames, existing_rows, stamp, label, takes, stats, args, notes) -> None:
+    """Add the row of one take to `takes.csv` (once), with the union of the columns, atomically."""
     row = {
         "stamp": stamp,
         "label": label,
@@ -329,32 +367,25 @@ def save_take(
         **stats,
         "notes": args.notes if notes is None else notes,
     }
-    if not log.exists() or log.stat().st_size == 0:
-        fieldnames = list(row)
-        existing_rows = []
-    else:
-        with log.open(newline="") as existing_file:
-            fieldnames = next(csv.reader(existing_file), list(row))
-            existing_file.seek(0)
-            existing_rows = list(csv.DictReader(existing_file))
+    fieldnames = list(fieldnames)
     for key in row:
         if key not in fieldnames:
             fieldnames.append(key)
     if not any(item.get("stamp") == stamp and item.get("label") == label for item in existing_rows):
-        existing_rows.append(row)
+        existing_rows = [*existing_rows, row]
     temporary_log = log.with_name(f".{log.name}.tmp")
-    with temporary_log.open("w", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(existing_rows)
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(temporary_log, log)
+    try:
+        with temporary_log.open("w", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(existing_rows)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary_log, log)
+    except BaseException:
+        temporary_log.unlink(missing_ok=True)
+        raise
     _sync_directory(session_dir)
-    if journals:
-        for path in journals.values():
-            release_journal(path)
-    return stamp
 
 
 def _sync_directory(path: Path) -> None:

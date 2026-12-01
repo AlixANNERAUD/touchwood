@@ -197,3 +197,65 @@ def test_short_journal_header_is_reported_as_damaged(tmp_path):
         assert "truncated" in str(exc)
     else:
         raise AssertionError("short journal header was accepted")
+
+
+def test_close_keeps_a_lock_that_another_process_holds(monkeypatch, tmp_path):
+    class IdleSerial:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record.serial, "Serial", lambda *args, **kwargs: IdleSerial())
+    reader = record.BoardReader("A", "fake")
+    path = tmp_path / "A_tap_010203.partial"
+    lock = path.with_name(path.name + ".lock")
+    lock.write_text(f"{os.getpid()}\n")  # live: the lock of another record.py
+    try:
+        reader.start_take_with_journal(path)
+    except RuntimeError as error:
+        assert "already locked" in str(error)
+    else:
+        raise AssertionError("live journal lock was ignored")
+    reader.alive = False
+    reader.close()
+    assert lock.exists()
+
+
+def test_damaged_takes_csv_stops_before_any_npz_is_written(tmp_path):
+    (tmp_path / "takes.csv").write_text("stamp,label\n010101,tap,extra\n")
+    take = Take()
+    take.finish()
+    arguments = SimpleNamespace(condition="", operator="", notes="")
+    readers = {"A": SimpleNamespace(info="")}
+    try:
+        record.save_take(tmp_path, "tap", {"A": take}, readers, {}, arguments, stamp="010203")
+    except ValueError as error:
+        assert "more fields than the header" in str(error)
+    else:
+        raise AssertionError("a damaged takes.csv was accepted")
+    assert not list(tmp_path.glob("*.npz")) and not list(tmp_path.glob(".*.tmp"))
+
+
+def test_a_failed_npz_write_leaves_no_temporary_file(monkeypatch, tmp_path):
+    take = Take()
+    take.finish()
+    arguments = SimpleNamespace(condition="", operator="", notes="")
+    readers = {"A": SimpleNamespace(info="")}
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(record.np, "savez_compressed", fail)
+    try:
+        record.save_take(tmp_path, "tap", {"A": take}, readers, {}, arguments, stamp="010203")
+    except OSError as error:
+        assert "disk full" in str(error)
+    else:
+        raise AssertionError("the injected write error was not raised")
+    assert not list(tmp_path.glob(".*.tmp")) and not list(tmp_path.glob("*.npz"))
+
+
+def test_lock_with_a_damaged_process_number_is_stale(tmp_path):
+    lock = tmp_path / "A.partial.lock"
+    for content in ("0", "-1", "99999999999999999999"):
+        lock.write_text(content)
+        assert not lock_is_live(lock)

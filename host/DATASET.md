@@ -167,7 +167,7 @@ The script shuffles the order of the 128 points. For each point, it waits for **
 
 Each board writes a `.partial` journal while a take runs. The journal stores complete decoded serial frames with their host arrival time. The writer flushes and synchronises the file about every 0.25 seconds, so a sudden power loss can lose at most the current short interval. A normal save writes the `.npz` files before it removes the journals.
 
-The first Ctrl-C stops the take and saves it. Guided mode shows the quality line and the keep, redo or skip prompt, then asks whether to continue the session. A second Ctrl-C exits without saving the take. Its `.partial` journals remain for recovery. Run `uv run python scripts/recover_take.py --session <name>` after the process has stopped. Recovery ignores a lock whose process no longer runs. It refuses live locks or existing output files unless `--force` is given.
+The first Ctrl-C stops the take and saves it. Guided mode shows the quality line and the keep, redo or skip prompt, then asks whether to continue the session. A second Ctrl-C exits without saving the take. Its `.partial` journals remain for recovery. Run `uv run python scripts/recover_take.py --session <name>` after the process has stopped. Recovery ignores a lock whose process no longer runs. It refuses live locks or existing output files unless `--force` is given. A process number can be reused: if no `record.py` runs and recovery still reports a live lock, use `--force`. Run only one `record.py` or `recover_take.py` per session at a time: both rewrite `takes.csv`.
 
 ### 3.2 How to tap
 
@@ -275,7 +275,7 @@ That gives 1920 taps per session (1280 finger, 640 knuckle), recorded by each of
 2. Run `notebooks/01_feasibility.ipynb`: check the tap counts per point and the plots, and look for an outlier take.
 3. Write anything unusual in a `NOTES.md` inside the session folder (someone bumped the table, a heater was on, ...).
 
-**Removing a bad take afterwards**: delete *all* files with its stamp (`A_p03_02_142233.npz`, `B_p03_02_142233.npz`, `C_...` and `D_...`) and its line in `takes.csv`. Never rename files: the loader parses `<board>_<label>_<stamp>.npz`.
+**Removing a bad take afterwards**: delete *all* files with its stamp (one file per board, for example `A_p03_02_142233.npz`, `B_p03_02_142233.npz` and `C_p03_02_142233.npz`) and its line in `takes.csv`. Never rename files: the loader parses `<board>_<label>_<stamp>.npz`.
 
 ---
 

@@ -40,7 +40,10 @@ def main() -> None:
     locks = [path for path in journals if path.with_name(path.name + ".lock").exists()]
     live_locks = [path for path in locks if lock_is_live(path.with_name(path.name + ".lock"))]
     if live_locks and not args.force:
-        parser.error(f"journal is still live: {live_locks[0]}")
+        parser.error(
+            f"journal is still live: {live_locks[0]} (its lock names a running process). Stop record.py first. "
+            "If no record.py runs, the process number was reused: run again with --force."
+        )
     groups: dict[tuple[str, str], dict[str, Path]] = {}
     for path in journals:
         match = re.fullmatch(r"([^_]+)_(.+)_([0-9]{6})\.partial", path.name)
@@ -81,6 +84,9 @@ def main() -> None:
             )
         except FileExistsError as exc:
             print(f"already recovered {label}_{stamp}: {exc}")
+            continue
+        except ValueError as exc:  # for example a damaged takes.csv: nothing was written for this take
+            print(f"cannot recover {label}_{stamp}: {exc}")
             continue
         print(f"recovered {label}_{stamp} ({', '.join(sorted(paths))})")
         recovered += 1
