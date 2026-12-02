@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from sweep_data import configurations_of, make_dataset
+from sweep_data import configurations_of, make_dataset, margined
 
 from touchwood import sweep as S
 from touchwood.features import AUDIO_FEATURES, IMU_FEATURES, audio_features, imu_features
@@ -135,7 +135,7 @@ def test_missing_time_differences_are_imputed():
 def test_the_grid_follows_the_data(dataset):
     full = make_dataset(boards=("A", "B", "C"))
     configurations = configurations_of(full, [(4, 2)], list(S.MODELS))
-    assert len(configurations) == 33 * 5
+    assert len(configurations) == 33 * 6
     assert len({c.key for c in configurations}) == len(configurations)
     assert {c.boards for c in configurations} == {
         s for n in (1, 2, 3) for s in itertools.combinations(("A", "B", "C"), n)
@@ -147,7 +147,7 @@ def test_the_grid_follows_the_data(dataset):
     without_times = make_dataset(boards=("A", "B", "C"), times=False)
     assert not any(c.time_differences for c in configurations_of(without_times, [(4, 2)], ["knn"]))
     quick = configurations_of(full, [(4, 2)], list(S.MODELS), quick=True)
-    assert 0 < len(quick) < 33 * 5 and not any(c.sensors == "imu" for c in quick)
+    assert 0 < len(quick) < 33 * 6 and not any(c.sensors == "imu" for c in quick)
 
 
 def cheap_units(dataset, plan=PLAN):
@@ -248,7 +248,7 @@ def test_the_cnn_is_left_out_of_the_grid_with_one_point_per_zone():
     assert any(c.model == "knn" and c.zones == (16, 8) for c in grid.configurations)
     ((reason, count),) = grid.excluded.items()
     assert "16x8" in reason and "validation" in reason
-    assert count == 3 * 3 + 3  # boards A, B, AB with 3 sensor choices, plus the time differences of AB (3)
+    assert count == 2 * (3 * 3 + 3)  # both CNN models are excluded on this grid
 
 
 def test_a_requested_sensor_that_the_data_lacks_is_reported():
@@ -359,3 +359,91 @@ def test_no_taps_left_is_an_error():
         keep_tap_points({"y": np.array([], dtype=int)}, ["p00_00", "noise_silence"])
     with pytest.raises(ValueError, match="no taps"):
         keep_tap_points({"y": np.array([], dtype=int)}, ["p00_00"])
+
+
+def test_a_zero_shift_gives_the_input_of_the_plain_cnn(dataset):
+    wide = margined(dataset)
+    train = np.arange(0, dataset.taps, 2)
+    plain = S.cnn_inputs(data_for(dataset, model="cnn", time=True), train)
+    data = data_for(wide, model="cnn_aug", time=True)
+    centred = S.cnn_inputs(data, train)
+    rows = np.arange(10)
+    zero = {k: np.zeros(len(rows), dtype=int) for k in ("audio_A", "audio_B", "imu_A", "imu_B")}
+    cropped = S.cnn_model_inputs(S.crop_windows(wide.raw, data.configuration, rows, zero), data.configuration, 1.0)
+    reference = S.cnn_model_inputs(S.crop_windows(dataset.raw, data.configuration, rows), data.configuration, 1.0)
+    assert set(plain) == set(centred)
+    for key in plain:
+        assert np.array_equal(plain[key], centred[key]), key
+    for key in reference:
+        assert np.array_equal(reference[key], cropped[key]), key
+
+
+def test_the_shift_stays_inside_the_margin():
+    raw = {"audio_A": np.tile(np.arange(800 + 64), (3, 1)), "imu_A": np.tile(np.arange(104)[:, None], (3, 1, 6))}
+    configuration = S.Configuration(("A",), "both", False, (4, 2), "cnn_aug")
+    shifts = {"audio_A": np.array([-32, 0, 99]), "imu_A": np.array([-2, 1, -9])}
+    windows = S.crop_windows(raw, configuration, np.arange(3), shifts)
+    assert windows["audio_A"].shape == (3, 800) and windows["imu_A"].shape == (3, 100, 6)
+    assert list(windows["audio_A"][:, 0]) == [0, 32, 64]
+    assert list(windows["imu_A"][:, 0, 0]) == [0, 3, 0]
+
+
+def test_augmented_batches_change_only_with_the_seed(dataset):
+    data = data_for(margined(dataset), model="cnn_aug", time=True)
+    train, rows = np.arange(dataset.taps), np.arange(16)
+    first = S.augment_cnn_inputs(data, train, rows, np.random.default_rng(3))
+    again = S.augment_cnn_inputs(data, train, rows, np.random.default_rng(3))
+    other = S.augment_cnn_inputs(data, train, rows, np.random.default_rng(4))
+    centred = S.cnn_inputs(data, train)
+    for key in first:
+        assert first[key].shape == centred[key][rows].shape, key
+        assert np.array_equal(first[key], again[key]), key
+        assert not np.array_equal(first[key], other[key]), key
+        assert not np.array_equal(first[key], centred[key][rows]), key
+
+
+def test_the_imu_gain_keeps_the_window_mean(dataset):
+    data = data_for(margined(dataset, imu_margin=0), model="cnn_aug", sensors="imu")
+    train, rows = np.arange(dataset.taps), np.arange(32)
+    offset = {k: np.array(v) for k, v in data.dataset.raw.items()}
+    offset["imu_A"] = offset["imu_A"] + 1000.0  # gravity on every axis
+    data = S.Dataset(offset, dataset.labels).for_configuration(data.configuration)
+    centred = S.cnn_inputs(data, train)["imu_A"][rows]
+    batch = S.augment_cnn_inputs(data, train, rows, np.random.default_rng(0))["imu_A"]
+    assert np.allclose(batch.mean(axis=2), centred.mean(axis=2), atol=0.05 * centred.std(axis=2).max())
+
+
+def test_the_augmentation_draws_shifts_inside_each_margin(dataset, monkeypatch):
+    drawn = []
+    original = S.crop_windows
+    monkeypatch.setattr(S, "crop_windows", lambda *a: drawn.append(a[3]) or original(*a))
+    data = data_for(margined(dataset), model="cnn_aug", sensors="both")
+    S.augment_cnn_inputs(data, np.arange(dataset.taps), np.arange(dataset.taps), np.random.default_rng(0))
+    ((shifts,),) = [drawn]
+    for key, margin in (("audio_A", S.AUGMENT_AUDIO_SHIFT_SAMPLES), ("imu_A", S.AUGMENT_IMU_SHIFT_SAMPLES)):
+        assert shifts[key].min() == -margin and shifts[key].max() == margin, key
+
+
+def test_the_imu_noise_follows_the_level_of_each_axis(dataset, monkeypatch):
+    monkeypatch.setattr(S, "AUGMENT_FORCE_DB", 0.0)
+    monkeypatch.setattr(S, "AUGMENT_BOARD_GAIN_DB", 0.0)
+    raw = {k: np.array(v) for k, v in dataset.raw.items()}
+    raw["imu_A"] = raw["imu_A"] * np.array([1000.0, 1000.0, 1000.0, 1.0, 1.0, 1.0])  # loud and quiet axes
+    data = S.Dataset(raw, dataset.labels).for_configuration(S.Configuration(("A",), "imu", False, (4, 2), "cnn_aug"))
+    train, rows = np.arange(dataset.taps), np.arange(64)
+    centred = S.cnn_inputs(data, train)["imu_A"][rows]
+    batch = S.augment_cnn_inputs(data, train, rows, np.random.default_rng(0))["imu_A"]
+    signal = np.sqrt(np.mean((centred - centred.mean(axis=2, keepdims=True)) ** 2, axis=2))
+    noise = np.sqrt(np.mean((batch - centred) ** 2, axis=2))
+    ratio = noise / signal  # one value per tap and axis: 20 to 40 dB below the signal
+    low, high = (10.0 ** (-db / 20.0) for db in reversed(S.AUGMENT_NOISE_SNR_DB))
+    assert np.all(ratio > 0.7 * low) and np.all(ratio < 1.3 * high)
+
+
+def test_the_time_jitter_is_in_milliseconds(dataset):
+    data = data_for(margined(dataset), model="cnn_aug", time=True)
+    train = rows = np.arange(dataset.taps)
+    scaled, std = S.scaled_time(data, train)
+    batch = S.augment_cnn_inputs(data, train, rows, np.random.default_rng(0))
+    jitter_ms = (batch["time"] - scaled[rows]) * std
+    assert np.allclose(jitter_ms.std(axis=0), S.AUGMENT_TIME_JITTER_MS, rtol=0.15)

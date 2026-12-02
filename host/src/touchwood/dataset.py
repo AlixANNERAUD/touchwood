@@ -80,6 +80,8 @@ def load_recordings(
     boards: tuple[str, ...] | None = None,
     min_confidence: str | None = None,
     drop_invalid_imu: bool = True,
+    audio_margin: int = 0,
+    imu_margin: int = 0,
 ) -> tuple[dict, list[str]]:
     """Build a raw dataset from recording files.
 
@@ -98,6 +100,12 @@ def load_recordings(
     with an IMU FIFO overrun in that take) has NaN rows and ``imu_valid`` False. Such taps are dropped
     by default, with every other per-tap array, so their audio goes too. Set
     ``drop_invalid_imu=False`` to keep them. A board without any finite IMU window (no IMU data, or every window rejected) has no ``imu_<board>`` key.
+
+    ``audio_margin`` and ``imu_margin`` (default 0) add that many samples on each
+    side of every audio and IMU window, for a random crop in training. The windows then contain
+    ``AUDIO_LEN + 2 * audio_margin`` and ``IMU_LEN + 2 * imu_margin`` samples, and the centre crop
+    is the window without a margin. The margin never changes the set of taps: the window without
+    the margin must fit in the stream, and a margin past a stream edge repeats the edge sample.
     """
     if min_confidence not in (None, "low", "medium", "high"):
         raise ValueError("min_confidence must be low, medium, high, or None")
@@ -186,10 +194,14 @@ def load_recordings(
             imu_maps[key] = (audio_fit, imu_fit)
         audio_fit, imu_fit = imu_maps[key]
         target_time = float(np.polyval(audio_fit, audio_sample_index(data, onset)))
-        start = round((target_time - imu_fit[1]) / imu_fit[0]) - IMU_PRE
-        if start < 0 or start + IMU_LEN > len(data["imu"]):
+        start = round((target_time - imu_fit[1]) / imu_fit[0]) - IMU_PRE - imu_margin
+        length = IMU_LEN + 2 * imu_margin
+        # The tap set must not depend on the margin: the nominal window must fit, the margin is padded.
+        if start + imu_margin < 0 or start + imu_margin + IMU_LEN > len(data["imu"]):
             return None
-        return np.asarray(data["imu"])[start : start + IMU_LEN]
+        left, right = max(0, -start), max(0, start + length - len(data["imu"]))
+        window = np.asarray(data["imu"])[max(0, start) : min(len(data["imu"]), start + length)]
+        return np.pad(window, [(left, right), (0, 0)], mode="edge")
 
     for (session, label, stamp), per_board in kept.items():
         files = {board: dict(np.load(per_board[board])) for board in boards}
@@ -249,7 +261,7 @@ def load_recordings(
         count = int(ok.sum())
         for board in boards:
             audio_onsets = np.rint(onsets[board][ok]).astype(int)
-            out[f"audio_{board}"].append(cut_windows(audio[board], audio_onsets, AUDIO_LEN, PRE))
+            out[f"audio_{board}"].append(cut_windows(audio[board], audio_onsets, AUDIO_LEN, PRE, audio_margin))
             if all_sync:
                 times = clocks[board].frames(onsets[board][ok])
             elif all_host:
@@ -266,12 +278,12 @@ def load_recordings(
             # Every take adds one IMU row per tap and board, so that all per-tap arrays keep the same
             # length. A take without IMU data or with an IMU overrun adds NaN rows; the end of the
             # function decides which taps are valid.
-            nan_window = np.full((IMU_LEN, IMU_AXES), np.nan)
+            nan_window = np.full((IMU_LEN + 2 * imu_margin, IMU_AXES), np.nan)
             if windows and all(field in files[board] for field in imu_fields) and not overrun:
                 rows = [window if window is not None else nan_window for window in windows]
             else:
                 rows = [nan_window] * count
-            out[f"imu_{board}"].append(np.stack(rows) if rows else np.empty((0, IMU_LEN, IMU_AXES)))
+            out[f"imu_{board}"].append(np.stack(rows) if rows else np.empty((0, IMU_LEN + 2 * imu_margin, IMU_AXES)))
         out["y"].append(np.array([labels.index(value) for value in point_labels[ok]], dtype=int))
         out["confidence"].append(confidence[ok])
         out["group"].append(np.full(count, session))

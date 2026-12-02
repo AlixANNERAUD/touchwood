@@ -3,7 +3,7 @@
 import numpy as np
 
 from touchwood.model import AUDIO_LEN, IMU_AXES, IMU_LEN
-from touchwood.sweep import POINT_GRID, Dataset, build_grid
+from touchwood.sweep import AUGMENT_AUDIO_SHIFT_SAMPLES, AUGMENT_IMU_SHIFT_SAMPLES, POINT_GRID, Dataset, build_grid
 
 
 def make_dataset(
@@ -39,3 +39,15 @@ def make_dataset(
 def configurations_of(dataset: Dataset, zones, models, quick: bool = False, **options):
     """The configurations of `build_grid`, without the report of what was left out."""
     return build_grid(dataset, zones, models, quick, **options).configurations
+
+
+def margined(dataset, audio_margin=AUGMENT_AUDIO_SHIFT_SAMPLES, imu_margin=AUGMENT_IMU_SHIFT_SAMPLES):
+    """The same taps with a margin of other samples around each window, as `load_raw` returns them."""
+    generator = np.random.default_rng(5)
+    raw = dict(dataset.raw)
+    for key in [k for k in raw if k.startswith(("audio_", "imu_"))]:
+        margin = audio_margin if key.startswith("audio_") else imu_margin
+        windows = np.asarray(raw[key])
+        side = (len(windows), margin, *windows.shape[2:])
+        raw[key] = np.concatenate([generator.normal(0, 50, side), windows, generator.normal(0, 50, side)], axis=1)
+    return Dataset(raw, dataset.labels, source="test")

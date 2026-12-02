@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from sweep_data import make_dataset
+from sweep_data import make_dataset, margined
 
 from touchwood import sweep as S
 
@@ -48,3 +48,24 @@ def test_a_cnn_unit_on_the_grid_8x4_runs_through_the_inner_loop(tmp_path):
     assert report.done == 1 and not report.failed
     result = S.read_result(next(tmp_path.glob("*/*.json")))
     assert result["inner_folds"] == PLAN.inner_folds and result["n_zones"] == 32
+
+
+def test_the_cnn_aug_validation_and_test_taps_are_not_augmented(monkeypatch):
+    dataset = make_dataset()
+    seen = []
+    original = S.augment_cnn_inputs
+    monkeypatch.setattr(
+        S, "augment_cnn_inputs", lambda d, t, rows, rng: seen.append(rows.copy()) or original(d, t, rows, rng)
+    )
+    data = margined(dataset).for_configuration(S.Configuration(("A",), "imu", False, (4, 2), "cnn_aug"))
+    train, test = S.make_folds(data.y, data.groups, 3, 0)[0]
+    S.cnn_fit_predict(data, {"width": 0.5, "learning_rate": 0.003}, train, test, 0, PLAN)
+    fit_rows, validation_rows = S.inner_folds(data.y, data.groups, train, S.CNN_VALIDATION_FOLDS, 0)[0]
+    augmented = np.concatenate(seen)
+    assert set(augmented) == set(fit_rows)
+    assert not set(augmented) & (set(validation_rows) | set(test))
+    batches = int(np.ceil(len(fit_rows) / S.CNN_BATCH_SIZE))
+    last, before = seen[-batches:], seen[-2 * batches : -batches]  # Keras can read batches before the first epoch
+    assert sorted(np.concatenate(last)) == sorted(np.concatenate(before)) == sorted(fit_rows)
+    # A new composition of the batches in each epoch, not only a new order of the same batches.
+    assert {frozenset(b) for b in last} != {frozenset(b) for b in before}

@@ -45,7 +45,7 @@ from .features import audio_features, imu_features, time_differences
 
 POINT_GRID = (16, 8)  # columns and rows of the tap points (host/DATASET.md)
 SENSORS = ("microphone", "imu", "both")
-MODELS = ("knn", "rf", "logreg", "linsvm", "cnn")
+MODELS = ("knn", "rf", "logreg", "linsvm", "cnn", "cnn_aug")
 RESULT_SCHEMA = 1
 # The training sets are small (about 200 taps): a batch of 32 gives too few steps per epoch for the
 # CNN to leave chance level before early stopping ends the training.
@@ -55,6 +55,13 @@ CNN_EPOCHS = 100
 # One fold of up to this many folds is the validation set that stops the CNN early: about 17 percent of the fit
 # taps when every zone has 6 taps or more. With fewer taps per zone there are fewer folds, so the share is larger.
 CNN_VALIDATION_FOLDS = 6
+# Strengths of the training-only augmentation. Values are deliberately fixed for the sweep.
+AUGMENT_AUDIO_SHIFT_SAMPLES = 32
+AUGMENT_IMU_SHIFT_SAMPLES = 2
+AUGMENT_FORCE_DB = 6.0
+AUGMENT_BOARD_GAIN_DB = 1.5
+AUGMENT_NOISE_SNR_DB = (20.0, 40.0)
+AUGMENT_TIME_JITTER_MS = 0.1
 
 # Hyperparameters of each model. The inner loop tries every combination.
 GRIDS: dict[str, dict[str, list]] = {
@@ -63,6 +70,7 @@ GRIDS: dict[str, dict[str, list]] = {
     "logreg": {"C": [0.01, 0.1, 1.0, 10.0, 100.0]},
     "linsvm": {"C": [0.001, 0.01, 0.1, 1.0, 10.0]},
     "cnn": {"width": [0.5, 1.0], "learning_rate": [0.001, 0.003]},
+    "cnn_aug": {"width": [0.5, 1.0], "learning_rate": [0.001, 0.003]},
 }
 # Grids of `--quick`: a laptop check, not a result.
 QUICK_GRIDS: dict[str, dict[str, list]] = {
@@ -71,6 +79,7 @@ QUICK_GRIDS: dict[str, dict[str, list]] = {
     "logreg": {"C": [0.1, 10.0]},
     "linsvm": {"C": [0.01, 1.0]},
     "cnn": {"width": [0.5], "learning_rate": [0.001, 0.003]},
+    "cnn_aug": {"width": [0.5], "learning_rate": [0.001, 0.003]},
 }
 
 # Seconds of one fit on one thread: (fixed part, part for each unit of `fit_scale`). Measured on a
@@ -82,6 +91,7 @@ SECONDS_PER_FIT = {
     "logreg": (0.01, 0.001),
     "linsvm": (0.003, 0.005),
     "cnn": (2.5, 2.6),
+    "cnn_aug": (3.6, 3.8),
 }
 # Cost of a unit relative to the 4 x 2 grid: more zones make the linear models and the forest
 # slower. The 16 x 8 grid has no inner selection (see `inner_folds`), so it is cheap.
@@ -232,7 +242,7 @@ def build_grid(
                 if reasons:
                     for reason in reasons:
                         grid.missing[reason] = grid.missing.get(reason, 0) + 1
-                elif model == "cnn" and dataset.points_per_zone(zone_grid) <= 1:
+                elif model in ("cnn", "cnn_aug") and dataset.points_per_zone(zone_grid) <= 1:
                     reason = cnn_exclusion(zone_grid)
                     grid.excluded[reason] = grid.excluded.get(reason, 0) + 1
                 else:
@@ -272,11 +282,11 @@ def estimate_seconds(unit: Unit, plan: Plan) -> float:
     """Estimated seconds of one unit on one thread: the fits of the inner loop and the final fit."""
     configuration = unit.configuration
     fixed, per_scale = SECONDS_PER_FIT[configuration.model]
-    if configuration.model == "cnn":
+    if configuration.model in ("cnn", "cnn_aug"):
         per_scale *= plan.cnn_epochs / CNN_EPOCHS
     fits = len(parameter_combinations(configuration.model, plan)) * plan.inner_folds + 1
     zone_cost = ZONE_COST.get(configuration.zones, 1.0)
-    if configuration.model == "cnn" and zone_cost > 1.0:
+    if configuration.model in ("cnn", "cnn_aug") and zone_cost > 1.0:
         zone_cost = 1.0  # the CNN cost does not grow with the number of zones
     return (fixed + per_scale * fit_scale(configuration)) * fits * zone_cost
 
@@ -314,12 +324,22 @@ def load_raw(source: str) -> tuple[dict, list[str]]:
     `unavailable`, when the boards of a take share no usable clock). By default it drops the taps
     without a valid IMU window, so no IMU row is NaN. A continuous take is labelled through its labels
     file. Change only this function when the loader changes.
+
+    The windows of the recordings have a margin of `AUGMENT_AUDIO_SHIFT_SAMPLES` and
+    `AUGMENT_IMU_SHIFT_SAMPLES` samples on each side, for the onset shift of `cnn_aug`. All the
+    other learners use the centred window, which is the window without the margin.
     """
     if source == "synthetic":
         return synthetic_raw()
     from . import dataset as dataset_module  # imports TensorFlow: only the process that loads the data needs it
 
-    return keep_tap_points(*dataset_module.load_recordings(Path(source)))
+    return keep_tap_points(
+        *dataset_module.load_recordings(
+            Path(source),
+            audio_margin=AUGMENT_AUDIO_SHIFT_SAMPLES,
+            imu_margin=AUGMENT_IMU_SHIFT_SAMPLES,
+        )
+    )
 
 
 TAP_POINT = re.compile(r"p\d+_\d+")
@@ -408,6 +428,13 @@ def fit_length(windows: np.ndarray, length: int) -> np.ndarray:
     return np.pad(windows, pad)
 
 
+def _center_window(windows: np.ndarray, length: int) -> np.ndarray:
+    if windows.shape[1] <= length:
+        return fit_length(windows, length)
+    start = (windows.shape[1] - length) // 2
+    return windows[:, start : start + length]
+
+
 class Dataset:
     """The recordings of all taps, with the handcrafted features computed once.
 
@@ -424,8 +451,8 @@ class Dataset:
         self.boards = tuple(sorted(k[len("audio_") :] for k in raw if k.startswith("audio_")))
         if not self.boards:
             raise ValueError("the dataset has no microphone window (key audio_<board>)")
-        self.audio = {b: audio_features(raw[f"audio_{b}"]) for b in self.boards}
-        self.imu = {b: imu_features(raw[f"imu_{b}"]) for b in self.boards if f"imu_{b}" in raw}
+        self.audio = {b: audio_features(_center_window(raw[f"audio_{b}"], 800)) for b in self.boards}
+        self.imu = {b: imu_features(_center_window(raw[f"imu_{b}"], 100)) for b in self.boards if f"imu_{b}" in raw}
         self.times = {b: np.asarray(raw[f"t_{b}"], dtype=float) for b in self.boards if f"t_{b}" in raw}
         self.times = {b: t for b, t in self.times.items() if np.isfinite(t).any()}
         self._zone_cache: dict[tuple[int, int], np.ndarray] = {}
@@ -586,28 +613,133 @@ def build_cnn(configuration: Configuration, n_time: int, n_classes: int, width: 
     return keras.Model(inputs, {"zone": head(fused), **outputs}, name="touchwood_sweep")
 
 
-def cnn_inputs(data: ConfigurationData, train: np.ndarray) -> dict[str, np.ndarray]:
-    """Model inputs for every tap. Scales come from the training taps only (no leak from the test taps)."""
-    from . import dataset as dataset_module
+def cnn_imu_scale(data: ConfigurationData, train: np.ndarray) -> float:
+    """One IMU scale for all boards, from the centred IMU windows of the training taps only."""
     from . import model as M
 
-    configuration, raw = data.configuration, data.dataset.raw
+    if not data.configuration.uses_imu:
+        return 1.0
+    windows = [
+        _center_window(np.asarray(data.dataset.raw[f"imu_{b}"]), M.IMU_LEN)[train] for b in data.configuration.boards
+    ]
+    return float(np.std(np.concatenate(windows))) or 1.0
+
+
+def crop_windows(
+    raw: dict, configuration: Configuration, rows: np.ndarray, shifts: dict[str, np.ndarray] | None = None
+) -> dict[str, np.ndarray]:
+    """Windows of `AUDIO_LEN` and `IMU_LEN` samples for the taps `rows`.
+
+    The loader keeps a margin on each side of the nominal window. A shift of 0 gives the nominal
+    (centred) window. `shifts` maps `audio_<board>` and `imu_<board>` to one shift per tap, in
+    samples; a key without a shift gets the centred window. A shift is clamped to the margin.
+    """
+    from . import model as M
+
+    lengths = {"audio": M.AUDIO_LEN, "imu": M.IMU_LEN}
+    out = {}
+    for b in configuration.boards:
+        for sensor, used in (("audio", configuration.uses_microphone), ("imu", configuration.uses_imu)):
+            if not used:
+                continue
+            key, length = f"{sensor}_{b}", lengths[sensor]
+            windows = np.asarray(raw[key])[rows]
+            if windows.shape[1] <= length:
+                out[key] = fit_length(windows, length)
+                continue
+            centre = (windows.shape[1] - length) // 2
+            shift = np.zeros(len(rows), dtype=int) if shifts is None or key not in shifts else shifts[key]
+            starts = np.clip(centre + np.asarray(shift, dtype=int), 0, windows.shape[1] - length)
+            out[key] = np.stack([windows[i, s : s + length] for i, s in enumerate(starts)])
+    return out
+
+
+def cnn_model_inputs(windows: dict, configuration: Configuration, imu_scale: float) -> dict[str, np.ndarray]:
+    """Nominal-length windows -> model inputs, with the transform of `touchwood.dataset.prepare`."""
+    from . import dataset as dataset_module
+
     boards = configuration.boards
-    imu_scale = 1.0
-    if configuration.uses_imu:
-        windows = {b: fit_length(np.asarray(raw[f"imu_{b}"]), M.IMU_LEN) for b in boards}
-        imu_scale = float(np.std(np.concatenate([windows[b][train] for b in boards]))) or 1.0
-        raw = {**raw, **{f"imu_{b}": windows[b] for b in boards}}
     if configuration.uses_microphone:
-        inputs = dataset_module.prepare(raw, boards, configuration.uses_imu, imu_scale)
-    else:
-        inputs = {f"imu_{b}": (raw[f"imu_{b}"].astype(np.float32) / imu_scale)[:, None, :, :] for b in boards}
-    if data.time is not None:
-        mean = np.nanmean(data.time[train], axis=0)
-        std = np.nanstd(data.time[train], axis=0)
-        scaled = (data.time - np.nan_to_num(mean)) / np.where(np.nan_to_num(std) > 0, np.nan_to_num(std), 1.0)
-        inputs["time"] = np.nan_to_num(scaled).astype(np.float32)
+        return dataset_module.prepare(windows, boards, configuration.uses_imu, imu_scale)
+    return {f"imu_{b}": (windows[f"imu_{b}"].astype(np.float32) / imu_scale)[:, None, :, :] for b in boards}
+
+
+def scaled_time(data: ConfigurationData, train: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """Time differences standardised with the training taps, and the standard deviation of each column (ms)."""
+    if data.time is None:
+        return None
+    mean = np.nan_to_num(np.nanmean(data.time[train], axis=0))
+    std = np.nan_to_num(np.nanstd(data.time[train], axis=0))
+    std = np.where(std > 0, std, 1.0)
+    return np.nan_to_num((data.time - mean) / std).astype(np.float32), std
+
+
+def cnn_inputs(data: ConfigurationData, train: np.ndarray) -> dict[str, np.ndarray]:
+    """Model inputs for every tap, from the centred windows. Scales come from the training taps only."""
+    rows = np.arange(data.dataset.taps)
+    windows = crop_windows(data.dataset.raw, data.configuration, rows)
+    inputs = cnn_model_inputs(windows, data.configuration, cnn_imu_scale(data, train))
+    time = scaled_time(data, train)
+    if time is not None:
+        inputs["time"] = time[0]
     return inputs
+
+
+def augment_cnn_inputs(
+    data: ConfigurationData, train: np.ndarray, rows: np.ndarray, rng: np.random.Generator
+) -> dict[str, np.ndarray]:
+    """One augmented batch of model inputs for the fit taps `rows`. Never call it on validation or test taps.
+
+    1. Onset shift: each board and sensor gets its own random crop inside the loader margin
+       (`AUGMENT_AUDIO_SHIFT_SAMPLES`, `AUGMENT_IMU_SHIFT_SAMPLES`). The crop happens on the raw
+       windows, before the transform of `prepare`, so a shift of 0 gives exactly the input of `cnn`.
+    2. Tap force: one gain per tap for all boards (`AUGMENT_FORCE_DB`), plus a small gain per board
+       (`AUGMENT_BOARD_GAIN_DB`) for the coupling variation between taps. The audio is peak-normalised,
+       so the gain moves `loge_<board>`. On the IMU, the gain scales the window minus its mean
+       (gravity and offsets stay as they are).
+    3. Noise: white noise at a random signal-to-noise ratio (`AUGMENT_NOISE_SNR_DB`), per axis on the IMU.
+    4. Time differences: Gaussian jitter of `AUGMENT_TIME_JITTER_MS`. It is independent of the onset
+       shift by design. The shift models an error of the window position of up to 2 ms; carried into the
+       time differences (standard deviation about 1 ms on the first session), it would hide them.
+
+    The synthetic dataset has no margin, so `cnn_aug` on `--data synthetic` applies no onset shift.
+    """
+    from . import dataset as dataset_module
+
+    configuration = data.configuration
+    margins = {"audio": AUGMENT_AUDIO_SHIFT_SAMPLES, "imu": AUGMENT_IMU_SHIFT_SAMPLES}
+    shifts = {
+        f"{sensor}_{b}": rng.integers(-margin, margin + 1, len(rows))
+        for b in configuration.boards
+        for sensor, margin in margins.items()
+    }
+    windows = crop_windows(data.dataset.raw, configuration, rows, shifts)
+    batch = cnn_model_inputs(windows, configuration, cnn_imu_scale(data, train))
+    force_db = rng.uniform(-AUGMENT_FORCE_DB, AUGMENT_FORCE_DB, len(rows))
+    for b in configuration.boards:
+        gain_db = force_db + rng.uniform(-AUGMENT_BOARD_GAIN_DB, AUGMENT_BOARD_GAIN_DB, len(rows))
+        if f"audio_{b}" in batch:
+            audio = batch[f"audio_{b}"]
+            rms = np.sqrt(np.mean(audio**2, axis=(1, 2, 3), keepdims=True)) + 1e-6
+            snr = 10.0 ** (rng.uniform(*AUGMENT_NOISE_SNR_DB, len(rows)) / 20.0)[:, None, None, None]
+            batch[f"audio_{b}"] = (audio + rng.normal(0.0, 1.0, audio.shape) * rms / snr).astype(np.float32)
+            batch[f"loge_{b}"] = (batch[f"loge_{b}"] + (gain_db / 20.0 / dataset_module.LOGE_SCALE)[:, None]).astype(
+                np.float32
+            )
+        if f"imu_{b}" in batch:
+            imu = batch[f"imu_{b}"]
+            mean = imu.mean(axis=2, keepdims=True)
+            residual = (imu - mean) * (10.0 ** (gain_db / 20.0))[:, None, None, None]
+            rms = np.sqrt(np.mean(residual**2, axis=2, keepdims=True)) + 1e-6
+            snr = 10.0 ** (rng.uniform(*AUGMENT_NOISE_SNR_DB, len(rows)) / 20.0)[:, None, None, None]
+            noise = rng.normal(0.0, 1.0, imu.shape) * rms / snr
+            batch[f"imu_{b}"] = (mean + residual + noise).astype(np.float32)
+    time = scaled_time(data, train)
+    if time is not None:
+        scaled, std = time
+        jitter = rng.normal(0.0, AUGMENT_TIME_JITTER_MS, (len(rows), scaled.shape[1])) / std
+        batch["time"] = (scaled[rows] + jitter).astype(np.float32)
+    return batch
 
 
 def cnn_fit_predict(
@@ -649,9 +781,28 @@ def cnn_fit_predict(
     def targets(rows):
         return {n: data.y[rows] for n in names}
 
+    class KerasAugmentedBatches(keras.utils.PyDataset):
+        def __init__(self):
+            super().__init__(workers=1, use_multiprocessing=False)
+            self.rows = np.array(fit_rows, copy=True)
+            self.rng = np.random.default_rng(seed)
+            self.on_epoch_end()
+
+        def on_epoch_end(self):
+            self.rng.shuffle(self.rows)
+
+        def __len__(self):
+            return int(np.ceil(len(self.rows) / CNN_BATCH_SIZE))
+
+        def __getitem__(self, index):
+            rows = self.rows[index * CNN_BATCH_SIZE : (index + 1) * CNN_BATCH_SIZE]
+            return augment_cnn_inputs(data, train, rows, self.rng), targets(rows)
+
+    fit_source = KerasAugmentedBatches() if data.configuration.model == "cnn_aug" else pick(fit_rows)
+    fit_targets = None if data.configuration.model == "cnn_aug" else targets(fit_rows)
     model.fit(
-        pick(fit_rows),
-        targets(fit_rows),
+        fit_source,
+        fit_targets,
         validation_data=(pick(validation_rows), targets(validation_rows)),
         epochs=plan.cnn_epochs,
         batch_size=CNN_BATCH_SIZE,
@@ -669,6 +820,7 @@ def cnn_fit_predict(
 # A learner is `fit_predict(data, parameters, train, test, seed, plan) -> predictions for the `test` taps`.
 LEARNERS = {name: sklearn_fit_predict for name in ("knn", "rf", "logreg", "linsvm")}
 LEARNERS["cnn"] = cnn_fit_predict
+LEARNERS["cnn_aug"] = cnn_fit_predict
 
 
 # --------------------------------------------------------------------------- nested cross-validation

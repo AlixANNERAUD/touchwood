@@ -35,10 +35,25 @@ def detect_onsets(
     return np.asarray(onsets, dtype=int)
 
 
-def cut_windows(x: np.ndarray, onsets: np.ndarray, length: int = 800, pre: int = 80) -> np.ndarray:
-    """Windows of `length` samples starting `pre` samples before each onset (edges skipped)."""
-    out = [x[o - pre : o - pre + length] for o in onsets if o - pre >= 0 and o - pre + length <= len(x)]
-    return np.stack(out) if out else np.empty((0, length), dtype=x.dtype)
+def cut_windows(x: np.ndarray, onsets: np.ndarray, length: int = 800, pre: int = 80, margin: int = 0) -> np.ndarray:
+    """Windows of `length` samples starting `pre` samples before each onset, plus `margin` samples on each side.
+
+    The returned length is `length + 2 * margin`. An onset whose nominal window (without the margin)
+    does not fit in `x` is skipped, so the margin never changes the set of windows. A margin that
+    goes past an edge of `x` repeats the edge sample.
+    """
+    total = length + 2 * margin
+    start_pre = pre + margin
+    out = []
+    for onset in onsets:
+        start = int(onset) - start_pre
+        stop = start + total
+        if start + margin < 0 or start + margin + length > len(x):
+            continue
+        left, right = max(0, -start), max(0, stop - len(x))
+        window = x[max(0, start) : min(len(x), stop)]
+        out.append(np.pad(window, [(left, right)] + [(0, 0)] * (x.ndim - 1), mode="edge"))
+    return np.stack(out) if out else np.empty((0, total), dtype=x.dtype)
 
 
 def pair_onsets(a: np.ndarray, b: np.ndarray, fs: int = 16_000, tol_s: float = 0.03) -> np.ndarray:

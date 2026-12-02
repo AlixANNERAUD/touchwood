@@ -10,7 +10,7 @@ A **configuration** is:
 - the sensors: microphone, IMU, or both;
 - the time differences between the boards: with or without (subsets of 2 boards or more only);
 - the zone grid: 4 x 2 (default), 8 x 4 or 16 x 8 (option `--zones`);
-- the model: `knn`, `rf` (random forest), `logreg`, `linsvm` (linear support vector machine) on handcrafted features, or `cnn` (the small CNN of the project).
+- the model: `knn`, `rf` (random forest), `logreg`, `linsvm` (linear support vector machine) on handcrafted features, `cnn` (the small CNN of the project), or `cnn_aug` (the same CNN with training-only signal augmentation).
 
 A **unit of work** is one configuration, one seed and one outer fold. Each unit writes one JSON file: accuracy, balanced accuracy, the confusion matrix, the chosen hyperparameters and the time.
 
@@ -111,12 +111,13 @@ Measured on a laptop (one thread per unit, synthetic dataset of 256 taps, grid 4
 | `logreg` | 0.1 to 0.2 |
 | `linsvm` | 0.1 to 0.4 |
 | `cnn` | 62 (1 board, microphone), 149 (3 boards, microphone), 183 (3 boards, both sensors, time differences) |
+| `cnn_aug` | 97 (1 board, microphone), 216 (3 boards, microphone), 250 (3 boards, both sensors, time differences) |
 
-The full grid with the grid 4 x 2 has 165 configurations and 2475 units (3 seeds, 5 outer folds). It needs about 13.8 hours on one thread, and 97 percent of this time is the CNN. With 384 workers the ideal time is 2.1 minutes. Expect about 10 minutes in practice: the workers need about 1 minute to start, and the last CNN units run 3 to 5 minutes. With the grids 4 x 2, 8 x 4 and 16 x 8 the sweep has 462 configurations and 5742 units (no CNN on 16 x 8) and needs about 28 hours on one thread (the figure of `--list`), so about 4.4 minutes of ideal time with 384 workers. The time limit of 3 hours is far away: the options `--seeds` and the hyperparameter grids in `GRIDS` can grow by a factor of 10 or more.
+The full grid with the grid 4 x 2 has 198 configurations and 2970 units (3 seeds, 5 outer folds). `--list` estimates about 33 hours on one thread, and about 99 percent of this time is the CNN models. With 384 workers the ideal time is about 5 minutes. Expect more in practice: the workers need about 1 minute to start, and the last CNN units run several minutes. With the grids 4 x 2, 8 x 4 and 16 x 8 the sweep has 528 configurations and 6732 units (no CNN model on 16 x 8), and `--list` estimates about 67 hours on one thread, so about 10 minutes of ideal time with 384 workers. The first cluster job (5742 units, all models except `cnn_aug`, 3 grids) took 19 minutes. The time limit of 3 hours is far away: the options `--seeds` and the hyperparameter grids in `GRIDS` can grow by a factor of 10 or more.
 
 The cluster cores may be slower than the laptop. Measure with `--list` after the first job.
 
-`--quick` runs 150 units on a laptop (3 boards, no IMU-only configuration, 3 outer folds, 1 seed). With 8 workers it takes 5 minutes. Its mean time per unit is 0.1 s (`knn`), 2.0 s (`rf`), 0.2 s (`logreg`), 0.15 s (`linsvm`) and 73 s (`cnn`, 30 epochs at most).
+`--quick` runs 180 units on a laptop (3 boards, no IMU-only configuration, 3 outer folds, 1 seed). `--list` estimates about 29 minutes on one thread, so about 4 minutes with 8 workers. Its mean time per unit is 0.1 s (`knn`), 2.0 s (`rf`), 0.2 s (`logreg`), 0.15 s (`linsvm`), 73 s (`cnn`, 30 epochs at most) and 81 s (`cnn_aug`, 30 epochs at most).
 
 ## Memory
 

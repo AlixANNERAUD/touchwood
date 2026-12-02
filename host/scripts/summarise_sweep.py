@@ -131,6 +131,19 @@ def time_pairs(configurations: pd.DataFrame) -> pd.DataFrame:
     return grouped.agg(pairs="size", mean_difference="mean", wins=lambda d: int((d > 0).sum())).round(3)
 
 
+def augmentation_pairs(configurations: pd.DataFrame) -> pd.DataFrame:
+    """Paired comparison of the CNN with and without training augmentation."""
+    keys = [k for k in KEYS if k != "model"]
+    cnn = configurations[configurations["model"] == "cnn"].set_index(keys)["accuracy_mean"]
+    augmented = configurations[configurations["model"] == "cnn_aug"].set_index(keys)["accuracy_mean"]
+    pairs = pd.concat({"cnn_aug": augmented, "cnn": cnn}, axis=1).dropna()
+    if pairs.empty:
+        return pairs
+    pairs["difference"] = pairs["cnn_aug"] - pairs["cnn"]
+    grouped = pairs.groupby(["zones"])["difference"]
+    return grouped.agg(pairs="size", mean_difference="mean", wins=lambda d: int((d > 0).sum())).round(3)
+
+
 def markdown_table(table: pd.DataFrame) -> str:
     """A pipe table. Index levels and multi-level columns become plain columns."""
     unnamed = not isinstance(table.index, pd.MultiIndex) and table.index.name is None
@@ -216,6 +229,14 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
         "",
     ]
     lines += table_block(time_pairs(complete))
+    lines += [
+        "",
+        "## CNN augmentation, paired",
+        "",
+        "Same board subset, sensors, time differences and zone grid, with and without augmentation.",
+        "",
+    ]
+    lines += table_block(augmentation_pairs(complete))
     return "\n".join(lines) + "\n"
 
 
