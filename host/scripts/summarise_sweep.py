@@ -7,9 +7,10 @@ Files written to `--output` (default: the first result folder):
 - `units.csv`: one row per unit (configuration, seed, outer fold);
 - `configurations.csv`: one row per configuration, with the mean and the spread of the
   accuracy and of the balanced accuracy over its units, sorted by mean accuracy;
-- `summary.md`: the best configurations and the comparison tables. They rank only the complete
-  configurations (all outer folds and seeds done). The incomplete ones stay in `configurations.csv`
-  with `complete` false.
+- `summary.md`: the best configurations, the comparison tables and the learning curve. They use only
+  the complete configurations (all outer folds and seeds done). The incomplete ones stay in
+  `configurations.csv` with `complete` false. The rankings and the comparisons use the training
+  fraction 1 only. The learning curve compares the fractions.
 
 A result file that is partial or corrupt is ignored and counted in the output.
 
@@ -25,7 +26,7 @@ from pathlib import Path
 import pandas as pd
 
 METRICS = ("accuracy", "balanced_accuracy")
-KEYS = ["zones", "model", "boards", "sensors", "time_differences"]
+KEYS = ["zones", "model", "boards", "sensors", "time_differences", "train_fraction"]
 TOP = 15
 SENSOR_ORDER = ["microphone", "imu", "both"]
 
@@ -64,6 +65,8 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
                     "accuracy": result["accuracy"],
                     "balanced_accuracy": result["balanced_accuracy"],
                     "n_test": result["n_test"],
+                    "n_train": result.get("n_train"),
+                    "train_fraction": result.get("train_fraction", 1.0),
                     "unseen_test_taps": result.get("unseen_test_taps", 0),
                     "grouping": result.get("grouping", "point"),
                     "chosen_parameters": json.dumps(result["chosen_parameters"], sort_keys=True),
@@ -144,6 +147,38 @@ def augmentation_pairs(configurations: pd.DataFrame) -> pd.DataFrame:
     return grouped.agg(pairs="size", mean_difference="mean", wins=lambda d: int((d > 0).sum())).round(3)
 
 
+def learning_curve(units: pd.DataFrame, configurations: pd.DataFrame) -> pd.DataFrame:
+    """For each zone grid, model and training fraction: the best and the mean configuration accuracy.
+
+    A zone grid and model has rows if it has a complete result with a fraction below 1. Its rows
+    compare the same configurations: those that are complete at every fraction of this zone grid and
+    model. `n_train_mean` is the mean number of training taps of their units. The zone grid 16x8 has
+    no training fraction below 1, so it is left out.
+    """
+    complete = configurations[configurations["complete"] & (configurations["zones"] != "16x8")]
+    training = units.groupby(KEYS, sort=False)["n_train"].mean().rename("n_train_mean")
+    complete = complete.join(training, on=KEYS)
+    configuration = ["boards", "sensors", "time_differences"]
+    tables = []
+    for _, group in complete.groupby(["zones", "model"]):
+        fractions = group["train_fraction"].nunique()
+        if not (group["train_fraction"] < 1.0).any():
+            continue
+        common = group[group.groupby(configuration)["train_fraction"].transform("nunique") == fractions]
+        tables.append(
+            common.groupby(["zones", "model", "train_fraction"])
+            .agg(
+                configurations=("accuracy_mean", "size"),
+                n_train_mean=("n_train_mean", "mean"),
+                best=("accuracy_mean", "max"),
+                mean=("accuracy_mean", "mean"),
+            )
+            .reset_index()
+        )
+    tables = [t for t in tables if not t.empty]
+    return pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
+
+
 def markdown_table(table: pd.DataFrame) -> str:
     """A pipe table. Index levels and multi-level columns become plain columns."""
     unnamed = not isinstance(table.index, pd.MultiIndex) and table.index.name is None
@@ -175,8 +210,11 @@ def table_block(table: pd.DataFrame) -> list[str]:
 
 
 def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
-    """The Markdown summary. The rankings and the comparisons use the complete configurations only."""
+    """The Markdown summary. The rankings, the comparisons and the learning curve use complete configurations only."""
     complete = configurations[configurations["complete"]]
+    reduced = int((~(configurations["train_fraction"] == 1.0)).sum())
+    incomplete = len(configurations) - len(complete)
+    complete = complete[complete["train_fraction"] == 1.0]
     lines = ["# Sweep summary", ""]
     lines += [
         (
@@ -184,13 +222,18 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
             f"zone grids: {', '.join(sorted(units['zones'].unique()))}"
         ),
         (
-            f"- incomplete configurations: {len(configurations) - len(complete)} "
+            f"- incomplete configurations: {incomplete} "
             "(fewer units than outer folds x seeds). They are left out of the rankings and the comparisons "
             "below. They stay in `configurations.csv`."
         ),
         "- accuracy is the share of correct zones on the outer test folds; chance level is 1 over the number of zones",
         "- the spread is the standard deviation over the units; it is empty (`-`) for a configuration with one unit",
     ]
+    if reduced:
+        lines.append(
+            f"- {reduced} configurations have a training fraction below 1. They appear in the learning curve only; "
+            "the rankings and the other comparisons use the training fraction 1"
+        )
     ignored = units.attrs.get("ignored", 0)
     if ignored:
         lines.append(f"- {ignored} result file(s) were partial or corrupt and are ignored: run the sweep again")
@@ -237,6 +280,28 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
         "",
     ]
     lines += table_block(augmentation_pairs(complete))
+    lines += ["", "## Learning curve", ""]
+    curve = learning_curve(units, configurations)
+    if curve.empty:
+        lines.append("No learning-curve result.")
+    else:
+        lines += [
+            (
+                "A training fraction below 1 keeps that share of the tap points of each outer training part. The test "
+                "folds do not change. `best` is the highest mean accuracy of one configuration and `mean` is the mean "
+                "over the configurations. All fractions of one zone grid and model use the same configurations."
+            ),
+            "",
+        ]
+        if "16x8" in set(units["zones"]):
+            lines += [
+                (
+                    "The zone grid 16x8 is left out: each zone is one point, so no smaller training set keeps "
+                    "whole points and every zone."
+                ),
+                "",
+            ]
+        lines += table_block(curve)
     return "\n".join(lines) + "\n"
 
 

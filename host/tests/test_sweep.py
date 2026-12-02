@@ -74,6 +74,151 @@ def test_inner_folds_stay_inside_the_training_part(dataset):
         assert not (set(train_rows) | set(test_rows)) & set(test)
 
 
+@pytest.mark.parametrize("zones", [(4, 2), (8, 4)])
+@pytest.mark.parametrize("fraction", [0.25, 0.5, 0.75])
+def test_a_training_subset_keeps_whole_points_and_every_zone(dataset, zones, fraction):
+    data = data_for(dataset, zones)
+    for fold, (train, test) in enumerate(S.make_folds(data.y, data.groups, 5, 1)):
+        subset = S.training_subset(data, train, 1, fold, fraction)
+        assert set(subset) < set(train) and not set(subset) & set(test)
+        assert len(set(subset)) == len(subset)
+        assert set(data.y[subset]) == set(data.y[train]) == set(range(data.n_zones))
+        points = np.unique(dataset.point[subset])
+        assert set(subset) == set(train[np.isin(dataset.point[train], points)])  # both taps of each point
+        wanted = max(round(fraction * len(np.unique(dataset.point[train]))), data.n_zones)
+        assert abs(len(points) - wanted) <= (1 if wanted > data.n_zones else 6)
+        per_zone = np.bincount(data.y[subset])
+        shares = fraction * np.bincount(data.y[train])
+        assert np.all(np.abs(per_zone - np.maximum(shares, 2)) <= 2)  # stratified: 2 taps for each point
+
+
+def test_a_training_subset_depends_on_the_seed_the_fold_and_the_fraction_only(dataset):
+    data = data_for(dataset)
+    train, _ = S.make_folds(data.y, data.groups, 5, 0)[0]
+    reference = S.training_subset(data, train, 7, 2, 0.5)
+    for other in ({"model": "cnn", "boards": ("A",), "sensors": "microphone"}, {"model": "riemann", "time": True}):
+        assert np.array_equal(reference, S.training_subset(data_for(dataset, **other), train, 7, 2, 0.5))
+    assert not np.array_equal(reference, S.training_subset(data, train, 8, 2, 0.5))
+    assert not np.array_equal(reference, S.training_subset(data, train, 7, 3, 0.5))
+    assert len(S.training_subset(data, train, 7, 2, 0.25)) < len(reference)
+    with pytest.raises(ValueError, match="fraction"):
+        S.training_subset(data, train, 7, 2, 0.0)
+
+
+def test_a_reduced_unit_uses_the_subset_in_every_fit_and_the_same_test_fold(dataset, monkeypatch):
+    calls = []
+
+    def spy(data, parameters, train, test, seed, plan):
+        calls.append((np.array(train), np.array(test)))
+        return np.zeros(len(test), dtype=int)
+
+    monkeypatch.setitem(S.LEARNERS, "spy", spy)
+    monkeypatch.setitem(S.QUICK_GRIDS, "spy", {"a": [1, 2]})
+    configuration = S.Configuration(("A",), "microphone", False, (4, 2), "spy", 0.25)
+    result = S.evaluate_unit(dataset, S.Unit(configuration, 1, 2), PLAN)
+    data = dataset.for_configuration(configuration)
+    outer_train, outer_test = S.make_folds(data.y, data.groups, PLAN.outer_folds, 1)[2]
+    subset = S.training_subset(data, outer_train, 1, 2, 0.25)
+    for train, test in calls[:-1]:
+        assert (set(train) | set(test)) <= set(subset)
+    assert np.array_equal(calls[-1][0], subset) and np.array_equal(calls[-1][1], outer_test)
+    assert result["train_fraction"] == 0.25
+    assert result["n_train"] == len(subset) < len(outer_train) / 3
+    assert result["configuration"]["train_fraction"] == 0.25
+
+
+def test_a_training_fraction_of_one_keeps_the_key_the_path_and_the_training_rows(dataset, tmp_path):
+    full = S.Configuration(("A", "B"), "both", False, (4, 2), "logreg", 1.0)
+    assert S.Unit(full, 0, 1).key == "AB-both-notime-4x2-logreg/seed0-fold1"
+    assert S.Unit(full, 0, 1).path(tmp_path) == tmp_path / "AB-both-notime-4x2-logreg" / "seed0-fold1.json"
+    reduced = S.Configuration(("A", "B"), "both", False, (4, 2), "logreg", 0.25)
+    assert S.Unit(reduced, 0, 1).key == "AB-both-notime-4x2-logreg-fraction0.25/seed0-fold1"
+    data = dataset.for_configuration(full)
+    train, _ = S.make_folds(data.y, data.groups, 5, 0)[0]
+    assert np.array_equal(S.training_subset(data, train, 0, 0, 1.0), train)
+    result = S.evaluate_unit(dataset, S.Unit(full, 0, 1), PLAN)
+    assert result["train_fraction"] == 1.0 and result["inner_grouping"] == result["grouping"] == "point"
+
+
+def test_the_grid_has_one_configuration_for_each_training_fraction(dataset):
+    grid = S.build_grid(dataset, [(4, 2)], ["knn"], train_fractions=(0.25, 1.0))
+    assert len(grid.configurations) == 2 * len(configurations_of(dataset, [(4, 2)], ["knn"]))
+    assert {c.train_fraction for c in grid.configurations} == {0.25, 1.0}
+    assert len({c.key for c in grid.configurations}) == len(grid.configurations)
+    assert not grid.excluded
+
+
+def test_the_grid_report_says_why_a_training_fraction_is_left_out(dataset):
+    grid = S.build_grid(dataset, [(8, 4), (16, 8)], ["knn", "cnn"], train_fractions=(0.25, 0.5, 1.0))
+    kept = {(c.zones, c.model, c.train_fraction) for c in grid.configurations}
+    assert {f for zones, model, f in kept if zones == (16, 8)} == {1.0}
+    assert {f for zones, model, f in kept if (zones, model) == ((8, 4), "knn")} == {0.25, 0.5, 1.0}
+    assert {f for zones, model, f in kept if (zones, model) == ((8, 4), "cnn")} == {0.5, 1.0}
+    reasons = " | ".join(grid.excluded)
+    assert "training fraction below 1 on the zone grid 16x8" in reasons
+    assert "cnn with training fraction 0.25 on the zone grid 8x4" in reasons
+    assert "cnn on the zone grid 16x8" in reasons
+    boards = len(configurations_of(dataset, [(8, 4)], ["knn"]))
+    assert sum(grid.excluded.values()) == boards * (2 * 2 + 1 + 1)  # 16x8 fractions, 16x8 cnn, 8x4 cnn
+
+
+def test_the_inner_folds_group_by_tap_only_when_a_fraction_leaves_one_point_per_zone(dataset):
+    data = data_for(dataset, (8, 4))
+    train, _ = S.make_folds(data.y, data.groups, 5, 0)[0]
+    subset = S.training_subset(data, train, 0, 0, 0.25)
+    groups, kind = S.selection_groups(data, subset, 0.25)
+    assert kind == "tap"
+    for inner_train, inner_test in S.inner_folds(data.y, groups, subset, 3, 0):
+        assert set(data.y[inner_test]) <= set(data.y[inner_train])
+    for fraction, rows in ((0.5, S.training_subset(data, train, 0, 0, 0.5)), (1.0, train)):
+        groups, kind = S.selection_groups(data, rows, fraction)
+        assert kind == "point" and groups is data.groups
+    configuration = S.Configuration(("A",), "microphone", False, (8, 4), "knn", 0.25)
+    result = S.evaluate_unit(dataset, S.Unit(configuration, 0, 0), PLAN)
+    assert result["inner_grouping"] == "tap" and result["grouping"] == "point"
+    assert result["inner_accuracy"] > 0.0 and result["unseen_test_taps"] == 0
+
+
+def test_a_smaller_training_fraction_makes_a_cnn_unit_cheaper():
+    cost = [
+        S.estimate_seconds(S.Unit(S.Configuration(("A",), "imu", False, (4, 2), "cnn", f), 0, 0), PLAN)
+        for f in (0.25, 1.0)
+    ]
+    assert cost[0] < cost[1]
+
+
+def test_the_command_line_reads_the_training_fractions(monkeypatch, capsys):
+    module = sweep_script()
+    assert module.plan_from(module.parse_arguments([])).train_fractions == (1.0,)
+    arguments = module.parse_arguments(["--train-fractions", "0.25,1,1.0", "--quick"])
+    assert module.plan_from(arguments).train_fractions == (0.25, 1.0)
+    assert module.plan_from(arguments).quick
+    for wrong in ("0", "1.5", "half", ""):
+        with pytest.raises(SystemExit):
+            module.parse_arguments(["--train-fractions", wrong])
+    dataset = make_dataset(boards=("A",))
+    monkeypatch.setattr(module.S, "load_raw", lambda source: (dataset.raw, dataset.labels))
+    assert (
+        module.main(
+            [
+                "--data",
+                "x",
+                "--models",
+                "knn",
+                "--train-fractions",
+                "0.5,1",
+                "--zones",
+                "16x8",
+                "--list",
+                "--output",
+                "unused",
+            ]
+        )
+        == 0
+    )
+    assert "training fraction below 1 on the zone grid 16x8" in capsys.readouterr().out
+
+
 def test_the_inner_loop_never_sees_the_outer_test_fold(dataset, monkeypatch):
     calls = []
 
@@ -112,6 +257,118 @@ def test_the_cnn_scales_come_from_the_training_taps_only(dataset):
         assert np.array_equal(reference[key][train], inputs[key][train]), key
 
 
+def test_the_cnn_hybrid_input_holds_the_handcrafted_features_scaled_with_the_training_taps(dataset):
+    data = data_for(dataset, model="cnn_hybrid", time=True)
+    train = np.arange(0, dataset.taps, 2)
+    test = np.arange(1, dataset.taps, 2)
+    reference = S.cnn_inputs(data, train)["handcrafted"]
+    assert reference.shape == (dataset.taps, 2 * (AUDIO_FEATURES + IMU_FEATURES))  # no time-difference column
+    assert data.time.shape[1] == 1 and data.matrix.shape[1] == reference.shape[1] + 1
+    assert np.allclose(reference[train].mean(axis=0), 0.0, atol=1e-4)
+    assert np.allclose(reference[train].std(axis=0), 1.0, atol=1e-3)
+    changed = {key: np.array(value) for key, value in dataset.raw.items()}
+    changed["imu_A"][test] *= 1000.0
+    changed["audio_B"][test] *= 30.0
+    other = S.Dataset(changed, dataset.labels).for_configuration(data.configuration)
+    inputs = S.cnn_inputs(other, train)["handcrafted"]
+    assert np.array_equal(reference[train], inputs[train])
+    assert not np.array_equal(reference[test], inputs[test])
+    assert "handcrafted" not in S.cnn_inputs(data_for(dataset, model="cnn", time=True), train)
+
+
+def test_a_missing_handcrafted_value_gives_zero(dataset):
+    data = data_for(dataset, model="cnn_hybrid")
+    data.handcrafted = np.array(data.handcrafted)
+    data.handcrafted[::3, 0] = np.nan
+    data.handcrafted[:, 1] = np.nan
+    scaled = S.scaled_handcrafted(data, np.arange(0, dataset.taps, 2))
+    assert np.isfinite(scaled).all()
+    assert np.all(scaled[::3, 0] == 0.0) and np.all(scaled[:, 1] == 0.0) and np.any(scaled[:, 0] != 0.0)
+
+
+def random_covariances(count: int, size: int, seed: int = 0) -> np.ndarray:
+    values = np.random.default_rng(seed).normal(size=(count, size, 3 * size))
+    return values @ np.swapaxes(values, -1, -2) / (3 * size)
+
+
+def test_the_tangent_space_takes_its_reference_from_the_fit_rows_only():
+    flat = np.hstack([random_covariances(12, 6).reshape(12, -1), random_covariances(12, 8, 1).reshape(12, -1)])
+    flat = np.hstack([flat, np.arange(12.0)[:, None]])
+    transformer = S.TangentSpace((6, 8), n_extra=1).fit(flat[:6])
+    transformed = transformer.transform(flat)
+    assert transformed.shape == (12, 21 + 36 + 1)
+    assert np.array_equal(transformed[:, -1], np.arange(12.0))
+    changed = flat.copy()
+    changed[6:, :-1] *= 50.0  # the rows that are not in the fit
+    again = S.TangentSpace((6, 8), n_extra=1).fit(changed[:6])
+    assert np.array_equal(transformed[:6], again.transform(changed)[:6])
+    other = S.TangentSpace((6, 8), n_extra=1).fit(flat[6:])
+    assert not np.allclose(transformed, other.transform(flat))
+    for reference in transformer.references_:
+        assert np.allclose(reference, reference.T) and np.all(np.linalg.eigvalsh(reference) > 0)
+
+
+def test_the_tangent_space_is_the_whitened_matrix_logarithm():
+    covariance = random_covariances(5, 6)
+    flat = covariance.reshape(5, -1)
+    one = S.TangentSpace((6,)).fit(flat[:1])
+    assert np.allclose(one.references_[0], covariance[0])
+    assert np.allclose(one.transform(flat[:1]), 0.0, atol=1e-9)  # the reference is the origin
+    assert np.allclose(np.linalg.norm(one.transform(4.0 * flat[:1])), np.log(4.0) * np.sqrt(6))
+    mixing = np.random.default_rng(3).normal(size=(6, 6)) + 3 * np.eye(6)
+    mixed = (mixing @ covariance @ mixing.T).reshape(5, -1)
+    # A linear mix of the channels does not change the distance of a tap to the reference tap.
+    assert np.allclose(
+        np.linalg.norm(S.TangentSpace((6,)).fit(mixed[:1]).transform(mixed), axis=1),
+        np.linalg.norm(one.transform(flat), axis=1),
+    )
+
+
+@pytest.mark.parametrize(("sensors", "sizes"), [("microphone", (8, 8)), ("imu", (6, 6)), ("both", (8, 6, 8, 6))])
+def test_the_covariances_are_symmetric_positive_definite_blocks_per_board_and_sensor(dataset, sensors, sizes):
+    data = data_for(dataset, model="riemann", sensors=sensors, time=True)
+    matrix, block_sizes = data.covariances
+    assert block_sizes == sizes and matrix.shape == (dataset.taps, sum(n * n for n in sizes) + 1)
+    assert np.array_equal(matrix[:, -1:], data.time, equal_nan=True)
+    offset = 0
+    for size in sizes:
+        block = matrix[:, offset : offset + size * size].reshape(-1, size, size)
+        offset += size * size
+        assert np.allclose(block, np.swapaxes(block, 1, 2)) and np.all(np.linalg.eigvalsh(block) > 0)
+
+
+def test_the_covariances_keep_a_small_axis_and_survive_a_constant_one():
+    windows = np.random.default_rng(0).normal(size=(3, 100, 6)) * np.array([1000.0, 1000.0, 1000.0, 1.0, 1.0, 1.0])
+    windows[:, :, 4] = 7.0  # a stuck axis
+    covariance = S.shrunk_covariance(windows + 500.0)
+    expected = np.var(windows, axis=1)
+    assert np.allclose(np.diagonal(covariance, axis1=1, axis2=2), expected, rtol=1e-4, atol=1e-5)
+    assert np.all(np.linalg.eigvalsh(covariance) > 0)
+
+
+def test_the_riemann_pipeline_fits_the_tangent_space_on_the_training_taps_only(dataset, monkeypatch):
+    fitted = []
+    original = S.TangentSpace.fit
+    monkeypatch.setattr(
+        S.TangentSpace, "fit", lambda self, X, y=None: fitted.append(np.array(X)) or original(self, X, y)
+    )
+    data = data_for(dataset, model="riemann", time=True)
+    train, test = S.make_folds(data.y, data.groups, 5, 0)[0]
+    prediction = S.sklearn_fit_predict(data, {"C": 1.0}, train, test, 0, PLAN)
+    assert prediction.shape == (len(test),)
+    (rows,) = fitted
+    assert np.array_equal(rows, data.covariances[0][train], equal_nan=True)
+
+
+@pytest.mark.parametrize("sensors", ["microphone", "imu", "both"])
+def test_a_riemann_unit_runs_and_finds_the_signal(sensors):
+    dataset = make_dataset(missing_time=0.2)
+    configuration = S.Configuration(("A", "B"), sensors, True, (4, 2), "riemann")
+    result = S.evaluate_unit(dataset, S.Unit(configuration, 0, 0), PLAN)
+    assert result["chosen_parameters"] in S.parameter_combinations("riemann", PLAN)
+    assert result["accuracy"] > 1 / 8
+
+
 def test_a_result_file_holds_the_scores(dataset):
     configuration = S.Configuration(("A", "B"), "both", True, (4, 2), "logreg")
     result = S.evaluate_unit(dataset, S.Unit(configuration, 0, 1), PLAN)
@@ -135,7 +392,7 @@ def test_missing_time_differences_are_imputed():
 def test_the_grid_follows_the_data(dataset):
     full = make_dataset(boards=("A", "B", "C"))
     configurations = configurations_of(full, [(4, 2)], list(S.MODELS))
-    assert len(configurations) == 33 * 6
+    assert len(configurations) == 33 * len(S.MODELS)
     assert len({c.key for c in configurations}) == len(configurations)
     assert {c.boards for c in configurations} == {
         s for n in (1, 2, 3) for s in itertools.combinations(("A", "B", "C"), n)
@@ -147,7 +404,7 @@ def test_the_grid_follows_the_data(dataset):
     without_times = make_dataset(boards=("A", "B", "C"), times=False)
     assert not any(c.time_differences for c in configurations_of(without_times, [(4, 2)], ["knn"]))
     quick = configurations_of(full, [(4, 2)], list(S.MODELS), quick=True)
-    assert 0 < len(quick) < 33 * 6 and not any(c.sensors == "imu" for c in quick)
+    assert 0 < len(quick) < 33 * len(S.MODELS) and not any(c.sensors == "imu" for c in quick)
 
 
 def cheap_units(dataset, plan=PLAN):
@@ -248,7 +505,7 @@ def test_the_cnn_is_left_out_of_the_grid_with_one_point_per_zone():
     assert any(c.model == "knn" and c.zones == (16, 8) for c in grid.configurations)
     ((reason, count),) = grid.excluded.items()
     assert "16x8" in reason and "validation" in reason
-    assert count == 2 * (3 * 3 + 3)  # both CNN models are excluded on this grid
+    assert count == len(S.CNN_MODELS) * (3 * 3 + 3)  # every CNN model is excluded on this grid
 
 
 def test_a_requested_sensor_that_the_data_lacks_is_reported():
@@ -265,12 +522,17 @@ def test_a_requested_sensor_that_the_data_lacks_is_reported():
     assert S.build_grid(without_times, [(4, 2)], ["knn"], time_options=(False,)).missing == {}
 
 
-def test_the_command_line_stops_on_missing_sensors_and_lists_them(monkeypatch, capsys):
-    script = importlib.util.spec_from_file_location(
+def sweep_script():
+    specification = importlib.util.spec_from_file_location(
         "sweep_script", Path(__file__).resolve().parents[1] / "scripts" / "sweep.py"
     )
-    module = importlib.util.module_from_spec(script)
-    script.loader.exec_module(module)
+    module = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(module)
+    return module
+
+
+def test_the_command_line_stops_on_missing_sensors_and_lists_them(monkeypatch, capsys):
+    module = sweep_script()
     dataset = make_dataset(boards=("A", "B"), imu=False)
     monkeypatch.setattr(module.S, "load_raw", lambda source: (dataset.raw, dataset.labels))
     assert module.main(["--data", "x", "--models", "knn", "--output", "unused"]) == 2

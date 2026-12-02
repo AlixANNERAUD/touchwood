@@ -6,12 +6,12 @@
     uv run python scripts/sweep.py --data data/raw --output results/sweep --shard 0 --shards 2
 
 A configuration is a board subset, a sensor choice (microphone, IMU, both), the use of time
-differences between the boards, a zone grid and a model. A unit of work is a configuration, a
+differences between the boards, a zone grid, a model and a training fraction. A unit of work is a configuration, a
 seed and an outer fold. Each unit writes one JSON file under `--output`. A unit with a result
 file is skipped: run the same command again to continue after a stop.
 
 Every process of one sweep must use the same options (data, zones, models, sensors, time
-differences, skip-missing, seeds, folds, epochs, quick). Only `--shard`, `--workers`, `--output`,
+differences, skip-missing, seeds, folds, training fractions, epochs, quick). Only `--shard`, `--workers`, `--output`,
 `--stop-after` and `--started-at` may differ.
 
 A requested configuration that the data cannot support (for example the IMU configurations when
@@ -36,6 +36,7 @@ for name in (
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
 import argparse
+import dataclasses
 import sys
 import time
 from pathlib import Path
@@ -43,6 +44,17 @@ from pathlib import Path
 from touchwood import sweep as S
 
 HOST = Path(__file__).resolve().parents[1]
+
+
+def training_fractions(text: str) -> tuple[float, ...]:
+    """The value of `--train-fractions`: distinct numbers in (0, 1], in the given order."""
+    try:
+        values = tuple(dict.fromkeys(float(value) for value in text.split(",")))
+    except ValueError:
+        values = ()
+    if not values or not all(0 < value <= 1 for value in values):
+        raise argparse.ArgumentTypeError(f"training fractions must be numbers in (0, 1], not {text!r}")
+    return values
 
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
@@ -54,6 +66,12 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seeds", type=int, default=3, help="number of seeds, 0 to N-1 (default 3)")
     parser.add_argument("--outer-folds", type=int, default=5)
     parser.add_argument("--inner-folds", type=int, default=3)
+    parser.add_argument(
+        "--train-fractions",
+        type=training_fractions,
+        default=(1.0,),
+        help="comma-separated shares of the tap points of each outer training part, in (0, 1] (default 1.0)",
+    )
     parser.add_argument(
         "--cnn-epochs", type=int, default=S.CNN_EPOCHS, help=f"maximum epochs of the CNN (default {S.CNN_EPOCHS})"
     )
@@ -94,9 +112,15 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
 
 def plan_from(arguments: argparse.Namespace) -> S.Plan:
     if arguments.quick:
-        return S.Plan.quick_plan()
+        return dataclasses.replace(S.Plan.quick_plan(), train_fractions=arguments.train_fractions)
     seeds = tuple(range(arguments.seeds))
-    return S.Plan(arguments.outer_folds, arguments.inner_folds, seeds, arguments.cnn_epochs)
+    return S.Plan(
+        arguments.outer_folds,
+        arguments.inner_folds,
+        seeds,
+        arguments.cnn_epochs,
+        train_fractions=arguments.train_fractions,
+    )
 
 
 def hours(seconds: float) -> str:
@@ -129,7 +153,7 @@ def print_listing(grid, units, plan, output, workers, shard, shards, skip_missin
         estimate = sum(S.estimate_seconds(u, plan) for u in of_model)
         each = f", {estimate / len(of_model):.1f} s each" if of_model else ""
         seen = f", measured mean {measured[model]:.1f} s each" if model in measured else ""
-        print(f"  {model:7s} {len(of_model):6d} to run, estimate {hours(estimate)} on one thread{each}{seen}")
+        print(f"  {model:10s} {len(of_model):6d} to run, estimate {hours(estimate)} on one thread{each}{seen}")
     total = sum(S.estimate_seconds(u, plan) for u in todo)
     print(f"estimated work to run: {hours(total)} on one thread, {hours(total / workers)} with {workers} worker(s)")
     print("the estimate uses constants measured on a laptop: see host/cluster/README.md")
@@ -154,7 +178,9 @@ def main(argv: list[str] | None = None) -> int:
         print(error, file=sys.stderr)
         return 2
     zones = [S.parse_zones(z) for z in arguments.zones.split(",")]
-    grid = S.build_grid(dataset, zones, models, plan.quick, sensors, time_options)
+    grid = S.build_grid(
+        dataset, zones, models, plan.quick, sensors, time_options, plan.train_fractions, plan.outer_folds
+    )
     print(f"{dataset.taps} taps, boards {dataset.boards}", flush=True)
     if not arguments.list and not arguments.skip_missing:
         try:

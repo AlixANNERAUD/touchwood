@@ -28,9 +28,11 @@ import time
 import warnings
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
+from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
@@ -45,7 +47,8 @@ from .features import audio_features, imu_features, time_differences
 
 POINT_GRID = (16, 8)  # columns and rows of the tap points (host/DATASET.md)
 SENSORS = ("microphone", "imu", "both")
-MODELS = ("knn", "rf", "logreg", "linsvm", "cnn", "cnn_aug")
+MODELS = ("knn", "rf", "logreg", "linsvm", "cnn", "cnn_aug", "cnn_hybrid", "riemann")
+CNN_MODELS = ("cnn", "cnn_aug", "cnn_hybrid")
 RESULT_SCHEMA = 1
 # The training sets are small (about 200 taps): a batch of 32 gives too few steps per epoch for the
 # CNN to leave chance level before early stopping ends the training.
@@ -62,6 +65,13 @@ AUGMENT_FORCE_DB = 6.0
 AUGMENT_BOARD_GAIN_DB = 1.5
 AUGMENT_NOISE_SNR_DB = (20.0, 40.0)
 AUGMENT_TIME_JITTER_MS = 0.1
+# Covariances of `riemann`. The audio covariance of a time-delay embedding has eigenvalues down to a few
+# millionths of its mean eigenvalue, and the IMU axes differ in variance by a factor of 1000. So the
+# shrinkage is very small, and its target is the diagonal, which keeps the scale of each axis. The floor
+# (in squared raw counts) keeps the matrix positive definite when a window or an axis is constant.
+RIEMANN_AUDIO_LAGS = 8
+RIEMANN_SHRINKAGE = 1e-6
+RIEMANN_FLOOR = 1e-6
 
 # Hyperparameters of each model. The inner loop tries every combination.
 GRIDS: dict[str, dict[str, list]] = {
@@ -71,6 +81,8 @@ GRIDS: dict[str, dict[str, list]] = {
     "linsvm": {"C": [0.001, 0.01, 0.1, 1.0, 10.0]},
     "cnn": {"width": [0.5, 1.0], "learning_rate": [0.001, 0.003]},
     "cnn_aug": {"width": [0.5, 1.0], "learning_rate": [0.001, 0.003]},
+    "cnn_hybrid": {"width": [0.5, 1.0], "learning_rate": [0.001, 0.003]},
+    "riemann": {"C": [0.01, 0.1, 1.0, 10.0, 100.0]},
 }
 # Grids of `--quick`: a laptop check, not a result.
 QUICK_GRIDS: dict[str, dict[str, list]] = {
@@ -80,6 +92,8 @@ QUICK_GRIDS: dict[str, dict[str, list]] = {
     "linsvm": {"C": [0.01, 1.0]},
     "cnn": {"width": [0.5], "learning_rate": [0.001, 0.003]},
     "cnn_aug": {"width": [0.5], "learning_rate": [0.001, 0.003]},
+    "cnn_hybrid": {"width": [0.5], "learning_rate": [0.001, 0.003]},
+    "riemann": {"C": [0.1, 10.0]},
 }
 
 # Seconds of one fit on one thread: (fixed part, part for each unit of `fit_scale`). Measured on a
@@ -92,7 +106,13 @@ SECONDS_PER_FIT = {
     "linsvm": (0.003, 0.005),
     "cnn": (2.5, 2.6),
     "cnn_aug": (3.6, 3.8),
+    "cnn_hybrid": (2.4, 2.6),
+    "riemann": (0.015, 0.001),
 }
+# Cost of a CNN unit with a training fraction f, relative to the fraction 1: the first value plus the
+# second times f. A unit with a quarter of the taps still takes about three quarters of the time,
+# because the build of the graph costs the same and early stopping runs more epochs.
+CNN_FRACTION_COST = (0.7, 0.3)
 # Cost of a unit relative to the 4 x 2 grid: more zones make the linear models and the forest
 # slower. The 16 x 8 grid has no inner selection (see `inner_folds`), so it is cheap.
 ZONE_COST = {(4, 2): 1.0, (8, 4): 2.0, (16, 8): 0.1}
@@ -110,6 +130,7 @@ class Plan:
     seeds: tuple[int, ...] = (0, 1, 2)
     cnn_epochs: int = CNN_EPOCHS
     quick: bool = False
+    train_fractions: tuple[float, ...] = (1.0,)
 
     @staticmethod
     def quick_plan() -> Plan:
@@ -123,11 +144,13 @@ class Configuration:
     time_differences: bool
     zones: tuple[int, int]
     model: str
+    train_fraction: float = 1.0
 
     @property
     def key(self) -> str:
         time_part = "time" if self.time_differences else "notime"
-        return f"{''.join(self.boards)}-{self.sensors}-{time_part}-{self.zones[0]}x{self.zones[1]}-{self.model}"
+        base = f"{''.join(self.boards)}-{self.sensors}-{time_part}-{self.zones[0]}x{self.zones[1]}-{self.model}"
+        return base if self.train_fraction == 1.0 else f"{base}-fraction{self.train_fraction:g}"
 
     @property
     def uses_microphone(self) -> bool:
@@ -203,6 +226,29 @@ def cnn_exclusion(zones: tuple[int, int]) -> str:
     )
 
 
+def rule_exclusion(
+    dataset: Dataset, zones: tuple[int, int], model: str, fraction: float, outer_folds: int
+) -> str | None:
+    """The rule that leaves out a model with a training fraction on a zone grid, or None."""
+    name = f"{zones[0]}x{zones[1]}"
+    points_per_zone = dataset.points_per_zone(zones)
+    if fraction < 1.0 and points_per_zone <= 1:
+        return (
+            f"training fraction below 1 on the zone grid {name}: each zone is one point, so a smaller "
+            "training set cannot keep whole points and every zone"
+        )
+    if model in CNN_MODELS and points_per_zone <= 1:
+        return cnn_exclusion(zones)
+    if model in CNN_MODELS and fraction < 1.0:
+        points = len(dataset.labels) * (outer_folds - 1) / outer_folds  # about, in one outer training part
+        if round(fraction * points) <= zones[0] * zones[1]:
+            return (
+                f"cnn with training fraction {fraction:g} on the zone grid {name}: the training part holds one "
+                "point per zone, so it cannot give a validation set of known zones inside the inner loop"
+            )
+    return None
+
+
 def build_grid(
     dataset: Dataset,
     zones: list[tuple[int, int]],
@@ -210,6 +256,8 @@ def build_grid(
     quick: bool = False,
     sensors: tuple[str, ...] = SENSORS,
     time_options: tuple[bool, ...] = (False, True),
+    train_fractions: tuple[float, ...] = (1.0,),
+    outer_folds: int = 5,
 ) -> Grid:
     """Every configuration that was requested and that the data allows, and why the others are left out.
 
@@ -219,6 +267,10 @@ def build_grid(
     `Grid.check_complete` to make this an error. Time differences need two boards or more and the
     onset times of every board of the subset. A rule leaves out the CNN on a zone grid with one
     point per zone (`Grid.excluded`).
+
+    Each of `train_fractions` gives its own configuration. A training fraction below 1 is left out on a
+    zone grid with one point per zone, and the CNN is left out where the fraction leaves one point per
+    zone in the training part of `outer_folds` folds.
     """
     subsets = [c for n in range(1, len(dataset.boards) + 1) for c in itertools.combinations(dataset.boards, n)]
     if quick:
@@ -238,15 +290,16 @@ def build_grid(
                 reasons.append(f"IMU windows (imu_<board>) missing for board(s) {', '.join(no_imu)}")
             if with_time and not dataset.has_times(subset):
                 reasons.append(f"onset times (t_<board>) missing for board(s) {', '.join(no_times)}")
-            for model in models:
+            for model, fraction in itertools.product(models, train_fractions):
                 if reasons:
                     for reason in reasons:
                         grid.missing[reason] = grid.missing.get(reason, 0) + 1
-                elif model in ("cnn", "cnn_aug") and dataset.points_per_zone(zone_grid) <= 1:
-                    reason = cnn_exclusion(zone_grid)
+                    continue
+                reason = rule_exclusion(dataset, zone_grid, model, fraction, outer_folds)
+                if reason:
                     grid.excluded[reason] = grid.excluded.get(reason, 0) + 1
                 else:
-                    grid.configurations.append(Configuration(subset, sensor, with_time, zone_grid, model))
+                    grid.configurations.append(Configuration(subset, sensor, with_time, zone_grid, model, fraction))
     return grid
 
 
@@ -282,13 +335,16 @@ def estimate_seconds(unit: Unit, plan: Plan) -> float:
     """Estimated seconds of one unit on one thread: the fits of the inner loop and the final fit."""
     configuration = unit.configuration
     fixed, per_scale = SECONDS_PER_FIT[configuration.model]
-    if configuration.model in ("cnn", "cnn_aug"):
+    if configuration.model in CNN_MODELS:
         per_scale *= plan.cnn_epochs / CNN_EPOCHS
     fits = len(parameter_combinations(configuration.model, plan)) * plan.inner_folds + 1
     zone_cost = ZONE_COST.get(configuration.zones, 1.0)
-    if configuration.model in ("cnn", "cnn_aug") and zone_cost > 1.0:
+    if configuration.model in CNN_MODELS and zone_cost > 1.0:
         zone_cost = 1.0  # the CNN cost does not grow with the number of zones
-    return (fixed + per_scale * fit_scale(configuration)) * fits * zone_cost
+    fraction_cost = 1.0
+    if configuration.model in CNN_MODELS:
+        fraction_cost = CNN_FRACTION_COST[0] + CNN_FRACTION_COST[1] * configuration.train_fraction
+    return (fixed + per_scale * fit_scale(configuration)) * fits * zone_cost * fraction_cost
 
 
 def order_units(units: list[Unit], plan: Plan) -> list[Unit]:
@@ -429,10 +485,19 @@ def fit_length(windows: np.ndarray, length: int) -> np.ndarray:
 
 
 def _center_window(windows: np.ndarray, length: int) -> np.ndarray:
+    windows = np.asarray(windows)
     if windows.shape[1] <= length:
         return fit_length(windows, length)
     start = (windows.shape[1] - length) // 2
     return windows[:, start : start + length]
+
+
+def shrunk_covariance(windows: np.ndarray) -> np.ndarray:
+    """Covariance of each window (taps, samples, channels), mean removed, shrunk towards its diagonal."""
+    centred = windows - windows.mean(axis=1, keepdims=True)
+    covariance = np.einsum("nti,ntj->nij", centred, centred, optimize=True) / centred.shape[1]
+    identity = np.eye(covariance.shape[-1])
+    return (1.0 - RIEMANN_SHRINKAGE) * covariance + (RIEMANN_SHRINKAGE * covariance + RIEMANN_FLOOR) * identity
 
 
 class Dataset:
@@ -495,6 +560,33 @@ class ConfigurationData:
             self.time = time_differences(dataset.times, configuration.boards)
             blocks.append(self.time)
         self.matrix = np.hstack(blocks)
+        # The blocks above without the time differences.
+        self.handcrafted = self.matrix[:, : self.matrix.shape[1] - (0 if self.time is None else self.time.shape[1])]
+
+    @cached_property
+    def covariances(self) -> tuple[np.ndarray, tuple[int, ...]]:
+        """The inputs of `riemann`: one row per tap, and the size of each covariance matrix in the row.
+
+        Per board: the covariance of a time-delay embedding of the audio window
+        (`RIEMANN_AUDIO_LAGS` lags), then the covariance of the 6 axes of the IMU window. No
+        covariance crosses two boards or two sensors. The raw time differences follow the matrices.
+        """
+        blocks, sizes = [], []
+        for b in self.configuration.boards:
+            if self.configuration.uses_microphone:
+                windows = np.asarray(_center_window(self.dataset.raw[f"audio_{b}"], 800), dtype=float)
+                windows = windows - windows.mean(axis=1, keepdims=True)
+                embedded = np.lib.stride_tricks.sliding_window_view(windows, RIEMANN_AUDIO_LAGS, axis=1)
+                blocks.append(shrunk_covariance(embedded))
+                sizes.append(RIEMANN_AUDIO_LAGS)
+            if self.configuration.uses_imu:
+                windows = np.asarray(_center_window(self.dataset.raw[f"imu_{b}"], 100), dtype=float)
+                blocks.append(shrunk_covariance(windows))
+                sizes.append(windows.shape[2])
+        rows = [block.reshape(len(block), -1) for block in blocks]
+        if self.time is not None:
+            rows.append(self.time)
+        return np.hstack(rows), tuple(sizes)
 
     @property
     def missing_time_fraction(self) -> float:
@@ -530,10 +622,96 @@ def inner_folds(
 # --------------------------------------------------------------------------- learners
 
 
-def sklearn_pipeline(model: str, parameters: dict, seed: int):
+def training_subset(data: ConfigurationData, train: np.ndarray, seed: int, fold: int, fraction: float) -> np.ndarray:
+    """The taps of `train` that remain with the training fraction `fraction`.
+
+    The subset holds whole tap points: about `fraction` of the points of `train`, and at least one
+    point of each zone. Each zone gets its share of the points. The points that the rounding leaves
+    go to the zones with the largest remainders, in random order on a tie. The subset depends on
+    `train` (so on the data, the zone grid, the seed and the fold), `seed`, `fold` and `fraction`.
+    It does not depend on the boards, the sensors or the model. With a fraction of 1, it is `train`.
+    """
+    if not 0 < fraction <= 1:
+        raise ValueError("training fractions must be in (0, 1]")
+    if fraction == 1.0:
+        return train
+    generator = np.random.default_rng(np.random.SeedSequence([seed, fold, round(fraction * 1_000_000)]))
+    points = data.dataset.point[train]
+    zones = np.unique(data.y[train])
+    of_zone = [np.unique(points[data.y[train] == zone]) for zone in zones]
+    share = fraction * np.array([len(p) for p in of_zone])
+    counts = np.maximum(np.floor(share).astype(int), 1)
+    left = max(round(share.sum()) - counts.sum(), 0)
+    order = np.lexsort((generator.random(len(zones)), -(share - counts)))
+    counts[order[:left]] += 1
+    chosen = np.concatenate([generator.choice(p, size=n, replace=False) for p, n in zip(of_zone, counts)])
+    return train[np.isin(points, chosen)]
+
+
+def selection_groups(data: ConfigurationData, train: np.ndarray, fraction: float) -> tuple[np.ndarray, str]:
+    """The groups of the inner folds, and their kind: "point" or "tap".
+
+    The inner folds group by tap point, as the outer folds do. One case differs: a training fraction
+    below 1 that leaves one point in every zone of `train`. A point group would then hide each inner
+    test zone from the inner training set, and every combination of hyperparameters would score 0.
+    The inner folds group by tap instead. The outer test fold stays grouped by point.
+    """
+    if fraction < 1.0 and len(np.unique(data.dataset.point[train])) == len(np.unique(data.y[train])):
+        return np.arange(data.dataset.taps), "tap"
+    return data.groups, data.grouping
+
+
+def _symmetric_function(matrices: np.ndarray, function) -> np.ndarray:
+    """`function` applied to the eigenvalues of symmetric matrices (..., n, n)."""
+    values, vectors = np.linalg.eigh(matrices)
+    return (vectors * function(values)[..., None, :]) @ np.swapaxes(vectors, -1, -2)
+
+
+def _matrix_log(matrices: np.ndarray) -> np.ndarray:
+    return _symmetric_function(matrices, lambda v: np.log(np.maximum(v, np.finfo(float).tiny)))
+
+
+class TangentSpace(TransformerMixin, BaseEstimator):
+    """Covariance matrices -> vectors in the tangent space at a reference matrix of the fit taps.
+
+    A row of `X` holds square matrices of the sizes `block_sizes`, flattened, then `n_extra` other
+    columns, which pass unchanged. For each matrix position, `fit` takes the log-Euclidean mean of
+    the matrices of the rows of `fit` as the reference R. `transform` returns the upper triangle of
+    log(R^-1/2 C R^-1/2), with the terms off the diagonal multiplied by the square root of 2, so
+    that the Euclidean norm of the vector is the norm of the matrix.
+    """
+
+    def __init__(self, block_sizes: tuple[int, ...], n_extra: int = 0):
+        self.block_sizes = block_sizes
+        self.n_extra = n_extra
+
+    def _blocks(self, X: np.ndarray) -> list[np.ndarray]:
+        offsets = np.cumsum([0, *[size * size for size in self.block_sizes]])
+        return [X[:, a:b].reshape(len(X), n, n) for a, b, n in zip(offsets, offsets[1:], self.block_sizes)]
+
+    def fit(self, X, y=None):
+        X = np.asarray(X, dtype=float)
+        self.references_ = [_symmetric_function(_matrix_log(c).mean(axis=0), np.exp) for c in self._blocks(X)]
+        self.whiteners_ = [_symmetric_function(r, lambda v: 1.0 / np.sqrt(v)) for r in self.references_]
+        return self
+
+    def transform(self, X):
+        X = np.asarray(X, dtype=float)
+        outputs = []
+        for covariance, whitener in zip(self._blocks(X), self.whiteners_):
+            tangent = _matrix_log(whitener @ covariance @ whitener)
+            rows, columns = np.triu_indices(covariance.shape[-1])
+            outputs.append(tangent[:, rows, columns] * np.where(rows == columns, 1.0, np.sqrt(2.0)))
+        if self.n_extra:
+            outputs.append(X[:, -self.n_extra :])
+        return np.hstack(outputs)
+
+
+def sklearn_pipeline(model: str, parameters: dict, seed: int, block_sizes: tuple[int, ...] = (), n_time: int = 0):
     """Imputation of missing time differences, standardisation, then the classifier.
 
-    The imputer and the scaler are fitted on the training taps of each fit only.
+    `riemann` first maps its covariance matrices (`block_sizes`, then `n_time` time differences) to
+    the tangent space. Every step is fitted on the training taps of each fit only.
     """
     imputer = SimpleImputer(strategy="median", keep_empty_features=True)
     if model == "knn":
@@ -548,17 +726,31 @@ def sklearn_pipeline(model: str, parameters: dict, seed: int):
         return make_pipeline(
             imputer, StandardScaler(), LinearSVC(dual="auto", max_iter=20000, random_state=seed, **parameters)
         )
+    if model == "riemann":
+        return make_pipeline(
+            TangentSpace(block_sizes, n_time),
+            imputer,
+            StandardScaler(),
+            LogisticRegression(max_iter=2000, **parameters),
+        )
     raise ValueError(f"unknown model {model!r}")
 
 
 def sklearn_fit_predict(
     data: ConfigurationData, parameters: dict, train: np.ndarray, test: np.ndarray, seed: int, plan: Plan
 ) -> np.ndarray:
-    estimator = sklearn_pipeline(data.configuration.model, parameters, seed)
+    model = data.configuration.model
+    if model == "riemann":
+        matrix, block_sizes = data.covariances
+        n_time = 0 if data.time is None else data.time.shape[1]
+        estimator = sklearn_pipeline(model, parameters, seed, block_sizes, n_time)
+    else:
+        matrix = data.matrix
+        estimator = sklearn_pipeline(model, parameters, seed)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # convergence notices of the linear models
-        estimator.fit(data.matrix[train], data.y[train])
-    return estimator.predict(data.matrix[test])
+        estimator.fit(matrix[train], data.y[train])
+    return estimator.predict(matrix[test])
 
 
 def limit_tensorflow_threads() -> None:
@@ -572,8 +764,18 @@ def limit_tensorflow_threads() -> None:
         pass  # TensorFlow already runs: the limits came from the environment
 
 
-def build_cnn(configuration: Configuration, n_time: int, n_classes: int, width: float, branch_dropout: float = 0.15):
+def build_cnn(
+    configuration: Configuration,
+    n_time: int,
+    n_classes: int,
+    width: float,
+    branch_dropout: float = 0.15,
+    n_handcrafted: int = 0,
+):
     """The small CNN of the project for any board subset, sensor choice and time differences.
+
+    With `n_handcrafted` above 0, the handcrafted features go to the head as one more input
+    (`cnn_hybrid`).
 
     It reuses the encoders and the head of `touchwood.model`, which the notebook and the
     firmware export use. A branch is one board and one sensor. With two branches or more,
@@ -608,6 +810,9 @@ def build_cnn(configuration: Configuration, n_time: int, n_classes: int, width: 
     if n_time:
         inputs["time"] = keras.Input((n_time,), name="time")
         features.append(inputs["time"])
+    if n_handcrafted:
+        inputs["handcrafted"] = keras.Input((n_handcrafted,), name="handcrafted")
+        features.append(inputs["handcrafted"])
     fused = layers.Concatenate(name="fused")(features) if len(features) > 1 else features[0]
     head = M.build_head(int(fused.shape[-1]), n_classes)
     return keras.Model(inputs, {"zone": head(fused), **outputs}, name="touchwood_sweep")
@@ -674,6 +879,13 @@ def scaled_time(data: ConfigurationData, train: np.ndarray) -> tuple[np.ndarray,
     return np.nan_to_num((data.time - mean) / std).astype(np.float32), std
 
 
+def scaled_handcrafted(data: ConfigurationData, train: np.ndarray) -> np.ndarray:
+    """Handcrafted features of every tap, standardised with the training taps only. A missing value gives 0."""
+    with np.errstate(invalid="ignore", divide="ignore"):  # a column without a value in the training taps
+        scaled = StandardScaler().fit(data.handcrafted[train]).transform(data.handcrafted)
+    return np.nan_to_num(scaled).astype(np.float32)
+
+
 def cnn_inputs(data: ConfigurationData, train: np.ndarray) -> dict[str, np.ndarray]:
     """Model inputs for every tap, from the centred windows. Scales come from the training taps only."""
     rows = np.arange(data.dataset.taps)
@@ -682,6 +894,8 @@ def cnn_inputs(data: ConfigurationData, train: np.ndarray) -> dict[str, np.ndarr
     time = scaled_time(data, train)
     if time is not None:
         inputs["time"] = time[0]
+    if data.configuration.model == "cnn_hybrid":
+        inputs["handcrafted"] = scaled_handcrafted(data, train)
     return inputs
 
 
@@ -759,7 +973,8 @@ def cnn_fit_predict(
     keras.utils.set_random_seed(seed)
     inputs = cnn_inputs(data, train)
     n_time = 0 if data.time is None else data.time.shape[1]
-    model = build_cnn(data.configuration, n_time, data.n_zones, parameters["width"])
+    n_handcrafted = data.handcrafted.shape[1] if data.configuration.model == "cnn_hybrid" else 0
+    model = build_cnn(data.configuration, n_time, data.n_zones, parameters["width"], n_handcrafted=n_handcrafted)
     names = ["zone", *[layer.name for layer in model.layers if layer.name.startswith("aux_")]]
     model.compile(
         optimizer=keras.optimizers.Adam(parameters["learning_rate"]),
@@ -818,25 +1033,24 @@ def cnn_fit_predict(
 
 
 # A learner is `fit_predict(data, parameters, train, test, seed, plan) -> predictions for the `test` taps`.
-LEARNERS = {name: sklearn_fit_predict for name in ("knn", "rf", "logreg", "linsvm")}
-LEARNERS["cnn"] = cnn_fit_predict
-LEARNERS["cnn_aug"] = cnn_fit_predict
+LEARNERS = {name: cnn_fit_predict if name in CNN_MODELS else sklearn_fit_predict for name in MODELS}
 
 
 # --------------------------------------------------------------------------- nested cross-validation
 
 
 def select_parameters(
-    data: ConfigurationData, train: np.ndarray, seed: int, plan: Plan
+    data: ConfigurationData, train: np.ndarray, seed: int, plan: Plan, groups: np.ndarray | None = None
 ) -> tuple[dict, float | None, list[dict], int]:
     """Inner loop: the combination with the best mean accuracy on the inner folds.
 
-    Sees `train` only. On a tie, the first combination in the grid wins. If `train` is too small
+    Sees `train` only. `groups` replaces the groups of the inner folds (see `selection_groups`).
+    On a tie, the first combination in the grid wins. If `train` is too small
     for inner folds (one tap per zone), the first combination is taken without a score.
     Returns (parameters, inner accuracy or None, one entry per combination, number of inner folds).
     """
     learner = LEARNERS[data.configuration.model]
-    folds = inner_folds(data.y, data.groups, train, plan.inner_folds, seed)
+    folds = inner_folds(data.y, data.groups if groups is None else groups, train, plan.inner_folds, seed)
     if not folds:
         return parameter_combinations(data.configuration.model, plan)[0], None, [], 0
     results = []
@@ -858,8 +1072,10 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
     # The outer folds depend on the seed and the zone grid only: all configurations share them.
     outer_folds = outer_fold_count(dataset, configuration.zones, plan)
     train, test = make_folds(data.y, data.groups, outer_folds, unit.seed)[unit.fold]
+    train = training_subset(data, train, unit.seed, unit.fold, configuration.train_fraction)
+    groups, inner_grouping = selection_groups(data, train, configuration.train_fraction)
     parameters, inner_accuracy, inner_results, inner_count = select_parameters(
-        data, train, 1000 * unit.seed + unit.fold, plan
+        data, train, 1000 * unit.seed + unit.fold, plan, groups
     )
     prediction = LEARNERS[configuration.model](data, parameters, train, test, unit.seed, plan)
     truth = data.y[test]
@@ -880,8 +1096,10 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         "inner_folds": inner_count,
         "quick": plan.quick,
         "grouping": data.grouping,
+        "inner_grouping": inner_grouping,
         "n_zones": data.n_zones,
         "n_train": len(train),
+        "train_fraction": configuration.train_fraction,
         "n_test": len(test),
         "unseen_test_taps": int((~np.isin(truth, data.y[train])).sum()),
         "missing_time_fraction": data.missing_time_fraction,

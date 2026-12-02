@@ -10,16 +10,57 @@ A **configuration** is:
 - the sensors: microphone, IMU, or both;
 - the time differences between the boards: with or without (subsets of 2 boards or more only);
 - the zone grid: 4 x 2 (default), 8 x 4 or 16 x 8 (option `--zones`);
-- the model: `knn`, `rf` (random forest), `logreg`, `linsvm` (linear support vector machine) on handcrafted features, `cnn` (the small CNN of the project), or `cnn_aug` (the same CNN with training-only signal augmentation).
+- the model (see "Models");
+- the training fraction: 1 (default) or less (option `--train-fractions`, see "Learning curve").
 
 A **unit of work** is one configuration, one seed and one outer fold. Each unit writes one JSON file: accuracy, balanced accuracy, the confusion matrix, the chosen hyperparameters and the time.
 
-The outer folds measure the accuracy. The inner folds choose the hyperparameters from the training part of the outer fold only. All folds are grouped by tap point: the two taps of one square never sit on both sides of a split. The folds are also stratified by zone. 
+### Models
+
+| Model | Inputs | Classifier | Hyperparameters that the inner folds choose |
+|---|---|---|---|
+| `knn` | handcrafted features, time differences | nearest neighbours | number of neighbours, weights |
+| `rf` | handcrafted features, time differences | random forest | features of a split, size of a leaf |
+| `logreg` | handcrafted features, time differences | logistic regression | `C` |
+| `linsvm` | handcrafted features, time differences | linear support vector machine | `C` |
+| `cnn` | signal windows, time differences | the small CNN of the project | width, learning rate |
+| `cnn_aug` | as `cnn`, with augmentation of the training taps only | as `cnn` | as `cnn` |
+| `cnn_hybrid` | as `cnn`, plus the handcrafted features as one more input of the head | as `cnn` | as `cnn` |
+| `riemann` | covariance matrices of the signal windows, time differences | logistic regression | `C`, the grid of `logreg` |
+
+The handcrafted features are in `src/touchwood/features.py`. `cnn_hybrid` standardises them with the training taps of each fit only.
+
+`riemann` uses, for each board, the covariance matrix of a time-delay embedding of the microphone window (8 lags, so 8 x 8) and the covariance matrix of the 6 axes of the IMU window (6 x 6). It removes the mean of each window first. No covariance crosses two boards or two sensors. The shrinkage is very small (1e-6), with the diagonal of the matrix as its target: the eigenvalues of the audio matrices go down to a few millionths of their mean, and a larger shrinkage would erase them. A reference matrix, the log-Euclidean mean of the training taps of each fit, maps each matrix to a vector: the upper triangle of `log(R^-1/2 C R^-1/2)` (the tangent space at `R`). The vectors and the time differences then go to logistic regression.
+
+### Learning curve
+
+`--train-fractions 0.25,0.5,0.75,1.0` adds one configuration for each fraction. With a fraction below 1, each unit trains on a random part of the tap points of its outer training part:
+
+- about that fraction of the points, and at least one point of each zone, stratified by zone;
+- whole points: the two taps of a square stay together;
+- the same points for every board subset, sensor choice and model: the subset depends on the zone grid, the seed, the outer fold and the fraction only;
+- before the inner loop and before the validation split of the CNN. The outer test fold never changes.
+
+A unit with the fraction 1 has the same key, path and scores as before the option existed. So the existing result files stay valid and the sweep skips them. A unit with a smaller fraction has the suffix `-fraction0.25` (for example) in its key. Each result file records `train_fraction` and `n_train`, the number of training taps.
+
+Two cases follow from a small training set:
+
+- On the grid 8 x 4, the fraction 0.25 leaves one point in each zone. The inner folds then group by tap, not by point: with point groups, each inner test zone would be new to the model, and all hyperparameters would score 0. The result file records this in `inner_grouping`. The outer test fold stays grouped by point.
+- The CNN models do not run in this case. The inner loop would need a fit set and a validation set with the same zones, from one tap per zone. `--list` shows these configurations as left out by a rule.
+
+The grid 16 x 8 has no fraction below 1: each zone is one point, so no smaller training set keeps whole points and every zone. `--list` shows this too.
+
+On the grid 8 x 4 with the fraction 0.5, some zones keep only one point. When such a point is in a validation fold or an inner test fold, the model has never seen its zone. The early stop of the CNN and the choice of the hyperparameters are then weaker than with the larger fractions.
+
+## Cross-validation
+
+The outer folds measure the accuracy. The inner folds choose the hyperparameters from the training part of the outer fold only. All folds are grouped by tap point: the two taps of one square never sit on both sides of a split. The folds are also stratified by zone.
+
 **The zone grid 16 x 8 is a special case. Its results do not measure the same thing as the other grids.** Each zone is one point, so grouping by point would hide every test zone from the training set. For this grid the folds group by tap. A point has 2 taps, so a test tap has its twin tap in the training set. The 16 x 8 results measure the recognition of an already seen square, not the localisation of a tap on an unseen square. Do not compare them with the 4 x 2 and 8 x 4 results. `summary.md` repeats this caveat next to every table that has a 16 x 8 row. The grid 16 x 8 also has these consequences:
 
 - The sweep uses 2 outer folds (2 taps per point), and the training set of a fold holds 1 tap per zone.
 - No inner folds are possible. The sweep takes the first combination of the hyperparameter grid and writes `inner_folds: 0` in the result file.
-- The CNN does not run on this grid. It stops its training early on a validation set, and a training set with one tap per zone cannot give one. `--list` shows these configurations as left out by a rule.
+- No CNN model runs on this grid. A CNN stops its training early on a validation set, and a training set with one tap per zone cannot give one. `--list` shows these configurations as left out by a rule.
 
 The data access is in `load_raw` in `src/touchwood/sweep.py`. `--data synthetic` generates a stand-in dataset that has the shape of the first session. It is not a result.
 
@@ -51,7 +92,9 @@ cd ~/touchwood/host
 sbatch cluster/sweep.slurm --data data/raw --output ~/sweep/run1
 ```
 
-The job uses 2 nodes with 192 cores each. Each node runs one shard of the work list with 192 worker processes. Each worker uses one thread. The job asks for 2500 MB per CPU, 480 GB per node (see "Memory"). Every option after the script name goes to `sweep.py`. Add `--zones 4x2,8x4,16x8` to test more zone grids. Use the same options each time you submit for the same `--output` folder.
+The job uses 2 nodes with 192 cores each. Each node runs one shard of the work list with 192 worker processes. Each worker uses one thread. The job asks for 2500 MB per CPU, 480 GB per node (see "Memory"). Every option after the script name goes to `sweep.py`. Add `--zones 4x2,8x4,16x8` to test more zone grids.
+
+A later job on the same `--output` folder can add work: more `--seeds`, `--models`, `--zones`, `--sensors`, `--time-differences` or `--train-fractions`. These are part of the unit key. Keep `--data`, `--outer-folds`, `--inner-folds`, `--cnn-epochs` and `--quick` as they were: they change the results but not the keys.
 
 The account allows 1 running job per user. A job array does not help. Do not submit a second job while one runs.
 
@@ -94,7 +137,7 @@ The command writes three files into the result folder:
 
 - `units.csv`: one row for each unit;
 - `configurations.csv`: the mean and the standard deviation of the accuracy for each configuration, sorted, with a `complete` column. The standard deviation is empty for a configuration with one unit;
-- `summary.md`: the best configurations, and the comparisons 1 board against 2 against 3, microphone against IMU against both, and with against without time differences. The rankings and the comparisons use the complete configurations only (all outer folds and seeds done). The summary tells how many configurations it left out.
+- `summary.md`: the best configurations, the comparisons 1 board against 2 against 3, microphone against IMU against both, and with against without time differences, and the learning curve. All of them use the complete configurations only (all outer folds and seeds done). The summary tells how many configurations it left out. The rankings and the comparisons use the training fraction 1 only. The learning curve has one row for each zone grid, model and fraction: the best configuration, the mean over the configurations and the mean number of training taps. The rows of one zone grid and model use the same configurations, those that are complete at every fraction.
 
 To merge folders from several runs, give all of them: `summarise_sweep.py results/run1 results/run2 --output results/all`.
 
@@ -112,12 +155,30 @@ Measured on a laptop (one thread per unit, synthetic dataset of 256 taps, grid 4
 | `linsvm` | 0.1 to 0.4 |
 | `cnn` | 62 (1 board, microphone), 149 (3 boards, microphone), 183 (3 boards, both sensors, time differences) |
 | `cnn_aug` | 97 (1 board, microphone), 216 (3 boards, microphone), 250 (3 boards, both sensors, time differences) |
+| `cnn_hybrid` | 65 (1 board, microphone), 123 (3 boards, microphone), 196 (3 boards, both sensors, time differences) |
+| `riemann` | 0.2 to 0.3 |
 
-The full grid with the grid 4 x 2 has 198 configurations and 2970 units (3 seeds, 5 outer folds). `--list` estimates about 33 hours on one thread, and about 99 percent of this time is the CNN models. With 384 workers the ideal time is about 5 minutes. Expect more in practice: the workers need about 1 minute to start, and the last CNN units run several minutes. With the grids 4 x 2, 8 x 4 and 16 x 8 the sweep has 528 configurations and 6732 units (no CNN model on 16 x 8), and `--list` estimates about 67 hours on one thread, so about 10 minutes of ideal time with 384 workers. The first cluster job (5742 units, all models except `cnn_aug`, 3 grids) took 19 minutes. The time limit of 3 hours is far away: the options `--seeds` and the hyperparameter grids in `GRIDS` can grow by a factor of 10 or more.
+A CNN unit with the training fraction 0.25 takes about three quarters of the time of the fraction 1: the build of the graph costs the same, and the early stop runs more epochs.
 
-The cluster cores may be slower than the laptop. Measure with `--list` after the first job.
+| Work (all board subsets, sensors and time differences, 3 seeds) | Configurations | Units | `--list` estimate, one thread | `--list` estimate, 384 workers |
+|---|---|---|---|---|
+| all models, grid 4 x 2 | 264 | 3960 | 46 h | 7 min |
+| all models, grids 4 x 2, 8 x 4 and 16 x 8 | 693 | 8910 | 93 h | 15 min |
+| the learning-curve command below | 1485 | 22275 | 295 h | 46 min |
+| the learning-curve command below, in a folder that holds the first sweep | 1485 | 18315 to run | 229 h | 36 min |
 
-`--quick` runs 180 units on a laptop (3 boards, no IMU-only configuration, 3 outer folds, 1 seed). `--list` estimates about 29 minutes on one thread, so about 4 minutes with 8 workers. Its mean time per unit is 0.1 s (`knn`), 2.0 s (`rf`), 0.2 s (`logreg`), 0.15 s (`linsvm`), 73 s (`cnn`, 30 epochs at most) and 81 s (`cnn_aug`, 30 epochs at most).
+The cluster is slower than the estimate. In the first sweep (6732 units of `knn`, `rf`, `logreg`, `linsvm`, `cnn` and `cnn_aug`), the units took 185 hours on the cluster, 2.8 times the estimate of 67 hours. For the CNN models the factor was 2 to 4. With the measured times of that sweep, expect about 1.8 hours on 384 workers for the learning-curve command in the folder of the first sweep, and about 2.3 hours in an empty folder. These two values are extrapolations: `cnn_hybrid`, `riemann` and the smaller fractions did not run on the cluster yet. The longest CNN unit takes about 10 minutes there. `--list` prints the measured mean time of each model that has results in `--output`.
+
+The learning-curve command:
+
+```sh
+sbatch cluster/sweep.slurm --data data/raw --output ~/sweep/run1 --zones 4x2,8x4 \
+    --models rf,logreg,cnn,cnn_aug,cnn_hybrid,riemann --train-fractions 0.25,0.5,0.75,1.0
+```
+
+It leaves out 99 CNN configurations: the grid 8 x 4 with the fraction 0.25 (see "Learning curve"). Without `cnn_aug` at the fractions below 1, the work in the folder of the first sweep drops to about 1.3 hours on the cluster. To get this, run `cnn_aug` with the fraction 1 only, and the other models with all fractions, in two jobs.
+
+`--quick` runs 240 units on a laptop (3 boards, no IMU-only configuration, 3 outer folds, 1 seed). `--list` estimates about 41 minutes on one thread. The estimate is too low for the CNN with `--quick`: the measured mean time per unit was 73 s for `cnn` and 81 s for `cnn_aug` (30 epochs at most), against estimates of 23 s and 34 s. The other measured means are 0.1 s (`knn`), 2.0 s (`rf`), 0.2 s (`logreg`) and 0.15 s (`linsvm`).
 
 ## Memory
 
@@ -134,7 +195,7 @@ A worker that runs a CNN unit loads TensorFlow once and keeps it. The CNN units 
 ## Limitations
 
 - The IMU windows must have 100 samples for the CNN. The loader gives the length. The CNN crops or pads other lengths. The handcrafted features assume the nominal rate of 952 Hz (`IMU_RATE_HZ` in `src/touchwood/features.py`).
-- A tap without a shared time (NaN in `t_<board>`) gets the median time difference of the training taps for the handcrafted models, and zero (the mean) for the CNN.
+- A tap without a shared time (NaN in `t_<board>`) gets the median time difference of the training taps for the handcrafted models and `riemann`, and zero (the mean) for the CNN models.
 - The CNN builds and traces a new model for each fit. This costs about 2 seconds per fit.
 - The CNN trains with batches of 16 taps, at most 100 epochs (`--cnn-epochs`), and stops after 15 epochs without improvement on a validation set. The validation set is one fold of six of the training taps (about 17 percent), grouped by tap point and stratified by zone. If a zone has fewer than 6 taps in the training set, the number of folds is smaller and the validation set is larger. The training raises an error if even 2 folds are impossible. With batches of 32 and a patience of 10, the CNN stayed at chance level on 200 taps.
-- See "What the sweep does" for the limits of the grid 16 x 8.
+- See "Cross-validation" for the limits of the grid 16 x 8, and "Learning curve" for the limits of the small training fractions.

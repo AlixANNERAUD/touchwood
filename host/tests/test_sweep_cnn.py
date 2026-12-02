@@ -22,6 +22,38 @@ def test_the_cnn_trains_and_predicts(boards, sensors, time):
     assert prediction.min() >= 0 and prediction.max() < 8
 
 
+@pytest.mark.parametrize(("boards", "sensors", "time"), [(("A",), "microphone", False), (("A", "B"), "both", True)])
+def test_the_hybrid_cnn_trains_and_predicts_with_the_handcrafted_features_in_its_head(
+    boards, sensors, time, monkeypatch
+):
+    import keras
+
+    dataset = make_dataset(boards=("A", "B"))
+    configuration = S.Configuration(boards, sensors, time, (4, 2), "cnn_hybrid")
+    data = dataset.for_configuration(configuration)
+    train, test = S.make_folds(data.y, data.groups, 3, 0)[0]
+    built, fitted = [], []
+    original = S.build_cnn
+
+    def build(*arguments, **options):
+        built.append(original(*arguments, **options))
+        return built[-1]
+
+    fit = keras.Model.fit
+    monkeypatch.setattr(S, "build_cnn", build)
+    monkeypatch.setattr(keras.Model, "fit", lambda self, x, *a, **k: fitted.append(x) or fit(self, x, *a, **k))
+    prediction = S.cnn_fit_predict(data, {"width": 0.5, "learning_rate": 0.003}, train, test, 0, PLAN)
+    assert prediction.shape == (len(test),) and prediction.min() >= 0 and prediction.max() < 8
+    (model,) = built
+    width = data.handcrafted.shape[1]
+    assert model.get_layer("handcrafted").output.shape[-1] == width
+    plain = original(configuration, 0 if data.time is None else data.time.shape[1], 8, 0.5)
+    assert model.get_layer("head").input_shape[-1] == plain.get_layer("head").input_shape[-1] + width
+    ((inputs,),) = [fitted]
+    fit_rows, _ = S.inner_folds(data.y, data.groups, train, S.CNN_VALIDATION_FOLDS, 0)[0]
+    assert np.array_equal(inputs["handcrafted"], S.scaled_handcrafted(data, train)[fit_rows])  # no augmentation
+
+
 def test_a_cnn_unit_writes_a_result(tmp_path):
     dataset = make_dataset(boards=("A", "B"))
     configuration = S.Configuration(("A", "B"), "both", True, (4, 2), "cnn")

@@ -37,7 +37,7 @@ TOUCHWOOD_ROOT="${TOUCHWOOD_ROOT:-$HOME/touchwood}"
 # budget includes the loading of the data and the computation of the features.
 JOB_START="$(date +%s)"
 # The job starts no new unit after this many seconds from JOB_START, so that the running units end
-# before the time limit of 10800 s. A unit takes a few minutes at most.
+# before the time limit of 10800 s. A unit takes about 10 minutes at most.
 STOP_AFTER_SECONDS="${STOP_AFTER_SECONDS:-9900}"
 
 cd "$TOUCHWOOD_ROOT/host"

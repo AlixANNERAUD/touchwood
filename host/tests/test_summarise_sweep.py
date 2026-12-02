@@ -104,3 +104,59 @@ def test_every_table_with_the_grid_16x8_carries_the_caveat(summarise, tmp_path):
     assert "already seen square" in caveat
     # once at the top, then after the table of the grid 16x8 and after each comparison that has a row for it
     assert text.count(caveat) >= 1 + 1 + 3 + 1
+
+
+def write_fraction(folder, fraction, accuracy, n_train, folds=2, done=2, **options):
+    for fold in range(done):
+        result = fake_result(fold=fold, accuracy=accuracy, folds=folds, **options)
+        if fraction < 1.0:
+            name, tail = result["unit"].split("/")
+            result["unit"] = f"{name}-fraction{fraction:g}/{tail}"
+            result["configuration"]["train_fraction"] = fraction
+            result["train_fraction"] = fraction
+        result["n_train"] = n_train + fold
+        write_fake(folder, result)
+
+
+def test_the_learning_curve_compares_the_same_configurations_at_every_fraction(summarise, tmp_path):
+    write_fraction(tmp_path, 1.0, 0.8, 200)  # a result without the key `train_fraction`: fraction 1
+    write_fraction(tmp_path, 0.25, 0.3, 50)
+    write_fraction(tmp_path, 1.0, 0.6, 200, sensors="imu")
+    write_fraction(tmp_path, 0.25, 0.5, 52, sensors="imu")
+    write_fraction(tmp_path, 1.0, 0.99, 200, sensors="microphone")  # no result at 0.25
+    write_fraction(tmp_path, 1.0, 0.1, 200, time=True)
+    write_fraction(tmp_path, 0.25, 0.95, 50, time=True, done=1)  # incomplete at 0.25
+    write_fraction(tmp_path, 1.0, 0.7, 200, model="rf")  # a model without a reduced fraction
+    write_fraction(tmp_path, 1.0, 0.7, 128, zones="16x8")
+    units = summarise.read_units([tmp_path])
+    curve = summarise.learning_curve(units, summarise.per_configuration(units))
+    assert list(curve["model"]) == ["knn", "knn"] and list(curve["zones"]) == ["4x2", "4x2"]
+    assert list(curve["train_fraction"]) == [0.25, 1.0]
+    assert list(curve["configurations"]) == [2, 2]
+    assert list(curve["best"]) == pytest.approx([0.5, 0.8])
+    assert list(curve["mean"]) == pytest.approx([0.4, 0.7])
+    assert list(curve["n_train_mean"]) == pytest.approx([51.5, 200.5])
+
+
+def test_the_rankings_use_the_training_fraction_one_only(summarise, tmp_path):
+    write_fraction(tmp_path, 1.0, 0.6, 200)
+    write_fraction(tmp_path, 0.25, 0.987, 50)
+    units = summarise.read_units([tmp_path])
+    text = summarise.render(units, summarise.per_configuration(units))
+    ranking, curve = text.split("## Learning curve")
+    assert "0.987" not in ranking and "0.987" in curve and "0.600" in ranking
+    assert "1 configurations have a training fraction below 1" in ranking
+    assert "incomplete configurations: 0" in ranking
+
+
+def test_a_summary_without_a_reduced_fraction_has_no_learning_curve(summarise, tmp_path):
+    write_fraction(tmp_path, 1.0, 0.6, 200)
+    units = summarise.read_units([tmp_path])
+    assert "No learning-curve result." in summarise.render(units, summarise.per_configuration(units))
+
+
+def test_a_summary_of_reduced_fractions_only_still_renders(summarise, tmp_path):
+    write_fraction(tmp_path, 0.25, 0.4, 50)
+    units = summarise.read_units([tmp_path])
+    text = summarise.render(units, summarise.per_configuration(units))
+    assert "| 4x2 | knn | 0.250 |" in text
