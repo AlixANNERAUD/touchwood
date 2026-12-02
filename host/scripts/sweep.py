@@ -11,8 +11,8 @@ seed and an outer fold. Each unit writes one JSON file under `--output`. A unit 
 file is skipped: run the same command again to continue after a stop.
 
 Every process of one sweep must use the same options (data, zones, models, sensors, time
-differences, skip-missing, seeds, folds, training fractions, epochs, quick). Only `--shard`, `--workers`, `--units-per-worker`, `--output`,
-`--stop-after` and `--started-at` may differ.
+differences, skip-missing, seeds, folds, training fractions, epochs, quick). Only `--shard`,
+`--workers`, `--units-per-worker`, `--output`, `--stop-after` and `--started-at` may differ.
 
 A requested configuration that the data cannot support (for example the IMU configurations when
 the loader returns no IMU windows) stops the run with a message. Give `--skip-missing` to leave
@@ -114,7 +114,10 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--log-every", type=int, default=25, help="log one line every N finished units")
     parser.add_argument("--list", action="store_true", help="print the number of units and a time estimate, then exit")
-    return parser.parse_args(argv)
+    arguments = parser.parse_args(argv)
+    if arguments.units_per_worker < 0:
+        parser.error("--units-per-worker must be 0 (never replace a worker) or more")
+    return arguments
 
 
 def plan_from(arguments: argparse.Namespace) -> S.Plan:
