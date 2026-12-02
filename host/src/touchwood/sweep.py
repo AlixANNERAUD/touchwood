@@ -693,8 +693,7 @@ class TangentSpace(TransformerMixin, BaseEstimator):
         X = np.asarray(X, dtype=float)
         self.references_ = [_symmetric_function(_matrix_log(c).mean(axis=0), np.exp) for c in self._blocks(X)]
         self.whiteners_ = [
-            _symmetric_function(r, lambda v: 1.0 / np.sqrt(np.maximum(v, np.finfo(float).tiny)))
-            for r in self.references_
+            _symmetric_function(r, lambda v: 1.0 / np.sqrt(np.maximum(v, RIEMANN_FLOOR))) for r in self.references_
         ]
         return self
 
@@ -973,7 +972,7 @@ def cnn_validation_split(data: ConfigurationData, train: np.ndarray, seed: int) 
         fit_rows = np.sort(np.concatenate([fit_rows, validation_rows[unseen]]))
         validation_rows = validation_rows[~unseen]
         if len(validation_rows) == 0:
-            raise ValueError("no validation tap is left in a zone that the fit taps also hold")
+            raise ValueError("no validation tap is left after the taps of unseen zones went back to the fit taps")
     return fit_rows, validation_rows
 
 

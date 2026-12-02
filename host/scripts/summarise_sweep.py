@@ -297,7 +297,7 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
                 "over the configurations. All fractions of one zone grid and model use the same configurations. "
                 "`inner_by_tap` is true where a zone keeps one point: the inner folds then group by tap, so the "
                 "hyperparameters are chosen with the twin tap of each inner test tap in the inner training part. "
-                "The outer test folds stay grouped by point, so `best` and `mean` stay honest."
+                "The outer test folds stay grouped by point, so this bias does not change `best` and `mean`."
             ),
             "",
         ]
