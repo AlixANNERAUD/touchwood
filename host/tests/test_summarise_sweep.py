@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from sweep_data import configurations_of, make_dataset
 
@@ -160,3 +161,28 @@ def test_a_summary_of_reduced_fractions_only_still_renders(summarise, tmp_path):
     units = summarise.read_units([tmp_path])
     text = summarise.render(units, summarise.per_configuration(units))
     assert "| 4x2 | knn | 0.250 |" in text
+
+
+def test_the_merge_writes_the_learning_curve_and_the_plot_draws_it(summarise, tmp_path):
+    write_fraction(tmp_path / "results", 1.0, 0.8, 200)
+    write_fraction(tmp_path / "results", 0.25, 0.3, 50)
+    summarise.main([str(tmp_path / "results"), "--output", str(tmp_path / "summary")])
+    curve = tmp_path / "summary" / "learning_curve.csv"
+    table = pd.read_csv(curve)
+    assert list(table["train_fraction"]) == [0.25, 1.0]
+    assert list(table["best"]) == pytest.approx([0.3, 0.8])
+    assert list(table["n_train_mean"]) == pytest.approx([50.5, 200.5])
+    specification = importlib.util.spec_from_file_location(
+        "plot_learning_curve", SCRIPT.with_name("plot_learning_curve.py")
+    )
+    plot = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(plot)
+    plot.main([str(curve), "--output", str(tmp_path / "figure.svg"), "--statistic", "mean"])
+    assert (tmp_path / "figure.svg").read_text().lstrip().startswith("<?xml")
+
+
+def test_a_merge_without_a_reduced_fraction_removes_an_old_learning_curve(summarise, tmp_path):
+    write_fraction(tmp_path / "results", 1.0, 0.8, 200)
+    (tmp_path / "results" / "learning_curve.csv").write_text("old")
+    summarise.main([str(tmp_path / "results")])
+    assert not (tmp_path / "results" / "learning_curve.csv").exists()

@@ -23,6 +23,9 @@ uv run pytest -q            # tests on simulated boards (no hardware)
 | `scripts/board_layout.py` | Geometric score and search of the board positions under the table |
 | `scripts/export_tflite.py` | Keras → int8 `.tflite` checked against nanoglia's operators, written to `firmware/inference/models/` |
 | `scripts/tp5_gesture.py` | TP 5 (practical work session 5 of the course): retrains the TP 2 gesture model from `data/tp2/` (or takes the TP 2 files) + test windows for `firmware/gesture`, with the reference probabilities |
+| `scripts/summarise_sweep.py` | Merges the result files of the model sweep (`scripts/sweep.py`, see `cluster/README.md`) into tables |
+| `scripts/plot_learning_curve.py` | Draws the learning curve of a sweep from `learning_curve.csv` |
+| `results/` | Model sweep results of each recording session, with the figures |
 | `scripts/tflite_ops.py` | List the operators and shapes of `.tflite` files |
 | `tests/` | `pytest` tests of the decoder and of the synchronisation, on simulated boards |
 | `notebooks/01_feasibility.ipynb` | Week-1 go / no-go: tap segmentation, plots, k-nearest neighbours (k-NN) / random forest per zone |

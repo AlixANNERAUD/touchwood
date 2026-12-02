@@ -7,6 +7,8 @@ Files written to `--output` (default: the first result folder):
 - `units.csv`: one row per unit (configuration, seed, outer fold);
 - `configurations.csv`: one row per configuration, with the mean and the spread of the
   accuracy and of the balanced accuracy over its units, sorted by mean accuracy;
+- `learning_curve.csv`: the learning-curve table of `summary.md`, written only when a result has a
+  training fraction below 1. `scripts/plot_learning_curve.py` draws it;
 - `summary.md`: the best configurations, the comparison tables and the learning curve. They use only
   the complete configurations (all outer folds and seeds done). The incomplete ones stay in
   `configurations.csv` with `complete` false. The rankings and the comparisons use the training
@@ -324,6 +326,11 @@ def main(argv: list[str] | None = None) -> None:
     configurations = per_configuration(units)
     units.sort_values("unit").to_csv(output / "units.csv", index=False)
     configurations.to_csv(output / "configurations.csv", index=False)
+    curve = learning_curve(units, configurations)
+    if not curve.empty:
+        curve.to_csv(output / "learning_curve.csv", index=False)
+    else:
+        (output / "learning_curve.csv").unlink(missing_ok=True)  # no stale curve from an earlier merge
     (output / "summary.md").write_text(render(units, configurations))
     ignored = units.attrs.get("ignored", 0)
     print(f"{len(units)} units, {len(configurations)} configurations -> {output}")
