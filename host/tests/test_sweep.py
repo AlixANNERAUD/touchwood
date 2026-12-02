@@ -709,3 +709,18 @@ def test_the_time_jitter_is_in_milliseconds(dataset):
     batch = S.augment_cnn_inputs(data, train, rows, np.random.default_rng(0))
     jitter_ms = (batch["time"] - scaled[rows]) * std
     assert np.allclose(jitter_ms.std(axis=0), S.AUGMENT_TIME_JITTER_MS, rtol=0.15)
+
+
+def test_the_cnn_fit_taps_cover_every_zone_of_a_reduced_training_set(dataset):
+    data = data_for(dataset, zones=(8, 4), model="cnn", sensors="microphone")
+    repaired = 0
+    for seed in (0, 1, 2):
+        for fold, (train, _) in enumerate(S.make_folds(data.y, data.groups, 5, seed)):
+            subset = S.training_subset(data, train, seed, fold, 0.5)
+            fit_rows, validation_rows = S.cnn_validation_split(data, subset, seed)
+            assert set(data.y[fit_rows]) == set(data.y[subset])
+            assert len(validation_rows) and not set(fit_rows) & set(validation_rows)
+            assert set(fit_rows) | set(validation_rows) == set(subset)
+            plain_fit, _ = S.inner_folds(data.y, data.groups, subset, S.CNN_VALIDATION_FOLDS, seed)[0]
+            repaired += set(data.y[plain_fit]) != set(data.y[subset])
+    assert repaired  # the plain split loses a zone in some units: the test covers the repair

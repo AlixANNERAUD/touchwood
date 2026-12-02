@@ -69,6 +69,7 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
                     "train_fraction": result.get("train_fraction", 1.0),
                     "unseen_test_taps": result.get("unseen_test_taps", 0),
                     "grouping": result.get("grouping", "point"),
+                    "inner_grouping": result.get("inner_grouping", "point"),
                     "chosen_parameters": json.dumps(result["chosen_parameters"], sort_keys=True),
                     "seconds": result["seconds"],
                     "quick": result.get("quick", False),
@@ -157,7 +158,10 @@ def learning_curve(units: pd.DataFrame, configurations: pd.DataFrame) -> pd.Data
     """
     complete = configurations[configurations["complete"] & (configurations["zones"] != "16x8")]
     training = units.groupby(KEYS, sort=False)["n_train"].mean().rename("n_train_mean")
-    complete = complete.join(training, on=KEYS)
+    by_tap = (
+        (units["inner_grouping"] == "tap").groupby([units[k] for k in KEYS], sort=False).any().rename("inner_by_tap")
+    )
+    complete = complete.join(training, on=KEYS).join(by_tap, on=KEYS)
     configuration = ["boards", "sensors", "time_differences"]
     tables = []
     for _, group in complete.groupby(["zones", "model"]):
@@ -172,6 +176,7 @@ def learning_curve(units: pd.DataFrame, configurations: pd.DataFrame) -> pd.Data
                 n_train_mean=("n_train_mean", "mean"),
                 best=("accuracy_mean", "max"),
                 mean=("accuracy_mean", "mean"),
+                inner_by_tap=("inner_by_tap", "any"),
             )
             .reset_index()
         )
@@ -289,7 +294,10 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
             (
                 "A training fraction below 1 keeps that share of the tap points of each outer training part. The test "
                 "folds do not change. `best` is the highest mean accuracy of one configuration and `mean` is the mean "
-                "over the configurations. All fractions of one zone grid and model use the same configurations."
+                "over the configurations. All fractions of one zone grid and model use the same configurations. "
+                "`inner_by_tap` is true where a zone keeps one point: the inner folds then group by tap, so the "
+                "hyperparameters are chosen with the twin tap of each inner test tap in the inner training part. "
+                "The outer test folds stay grouped by point, so `best` and `mean` stay honest."
             ),
             "",
         ]

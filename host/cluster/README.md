@@ -45,12 +45,12 @@ A unit with the fraction 1 has the same key, path and scores as before the optio
 
 Two cases follow from a small training set:
 
-- On the grid 8 x 4, the fraction 0.25 leaves one point in each zone. The inner folds then group by tap, not by point: with point groups, each inner test zone would be new to the model, and all hyperparameters would score 0. The result file records this in `inner_grouping`. The outer test fold stays grouped by point.
+- On the grid 8 x 4, the fraction 0.25 leaves one point in each zone (the floor of one point per zone makes it about 31 percent of the points, 64 training taps). The inner folds then group by tap, not by point: with point groups, each inner test zone would be new to the model, and all hyperparameters would score 0. The result file records this in `inner_grouping`, and the learning-curve table shows it as `inner_by_tap`. Each inner test tap then has its twin tap (same point) in the inner training part, so the inner score measures the recognition of a seen point and favours weak regularisation (a small k, a large C). The outer test fold stays grouped by point, so the reported accuracy is not affected by this bias, only the choice of the hyperparameters.
 - The CNN models do not run in this case. The inner loop would need a fit set and a validation set with the same zones, from one tap per zone. `--list` shows these configurations as left out by a rule.
 
 The grid 16 x 8 has no fraction below 1: each zone is one point, so no smaller training set keeps whole points and every zone. `--list` shows this too.
 
-On the grid 8 x 4 with the fraction 0.5, some zones keep only one point. When such a point is in a validation fold or an inner test fold, the model has never seen its zone. The early stop of the CNN and the choice of the hyperparameters are then weaker than with the larger fractions.
+On the grid 8 x 4 with the fraction 0.5, some zones keep only one point. When such a point is in the validation fold of the CNN, its taps go back to the fit taps, so the final fit sees every zone of the training part; the early stop then uses fewer zones. When such a point is in an inner test fold, the model has never seen its zone, so the inner scores are lower than the outer scores and the choice of the hyperparameters is weaker.
 
 ## Cross-validation
 
@@ -83,7 +83,7 @@ Check the work list without running it:
 
 The command prints the number of configurations, the configurations that are left out and why, the number of units, the time estimate for each model, and the number of units already done.
 
-A requested configuration that the data cannot support stops the run with an error. Today `load_recordings` returns no IMU windows, so the IMU and "both" configurations stop the run. Request what the data has with `--sensors microphone`. Or give `--skip-missing` to leave the unsupported configurations out and run the others. The same holds for the time differences (`--time-differences without`) when a board has no onset times. `--list` shows the configurations that the data lacks and does not stop.
+A requested configuration that the data cannot support stops the run with an error. For example, recordings without IMU data cannot support the IMU and "both" configurations. Request what the data has with `--sensors`, or give `--skip-missing` to leave the unsupported configurations out and run the others. The same holds for the time differences (`--time-differences without`) when a board has no onset times. `--list` shows the configurations that the data lacks and does not stop.
 
 ## Submit
 

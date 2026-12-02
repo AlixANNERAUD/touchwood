@@ -692,7 +692,10 @@ class TangentSpace(TransformerMixin, BaseEstimator):
     def fit(self, X, y=None):
         X = np.asarray(X, dtype=float)
         self.references_ = [_symmetric_function(_matrix_log(c).mean(axis=0), np.exp) for c in self._blocks(X)]
-        self.whiteners_ = [_symmetric_function(r, lambda v: 1.0 / np.sqrt(v)) for r in self.references_]
+        self.whiteners_ = [
+            _symmetric_function(r, lambda v: 1.0 / np.sqrt(np.maximum(v, np.finfo(float).tiny)))
+            for r in self.references_
+        ]
         return self
 
     def transform(self, X):
@@ -956,6 +959,24 @@ def augment_cnn_inputs(
     return batch
 
 
+def cnn_validation_split(data: ConfigurationData, train: np.ndarray, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Fit taps and validation taps (early stop) of the CNN inside `train`, grouped like the outer folds."""
+    held_out = inner_folds(data.y, data.groups, train, CNN_VALIDATION_FOLDS, seed)
+    if not held_out:
+        raise ValueError("the training set holds too few taps of each zone to hold out a validation set")
+    fit_rows, validation_rows = held_out[0]
+    # With a small training fraction, a zone can have all its points in the validation fold. The model
+    # would then never learn that zone, so its validation taps go back to the fit taps. With the full
+    # training set this never occurs on the first session.
+    unseen = np.isin(data.y[validation_rows], data.y[fit_rows], invert=True)
+    if unseen.any():
+        fit_rows = np.sort(np.concatenate([fit_rows, validation_rows[unseen]]))
+        validation_rows = validation_rows[~unseen]
+        if len(validation_rows) == 0:
+            raise ValueError("no validation tap is left in a zone that the fit taps also hold")
+    return fit_rows, validation_rows
+
+
 def cnn_fit_predict(
     data: ConfigurationData, parameters: dict, train: np.ndarray, test: np.ndarray, seed: int, plan: Plan
 ) -> np.ndarray:
@@ -985,10 +1006,7 @@ def cnn_fit_predict(
     )
     # With a single output, Keras names the metric "accuracy" instead of "zone_accuracy".
     monitor = "val_zone_accuracy" if len(names) > 1 else "val_accuracy"
-    held_out = inner_folds(data.y, data.groups, train, CNN_VALIDATION_FOLDS, seed)
-    if not held_out:
-        raise ValueError("the training set holds too few taps of each zone to hold out a validation set")
-    fit_rows, validation_rows = held_out[0]
+    fit_rows, validation_rows = cnn_validation_split(data, train, seed)
 
     def pick(rows):
         return {k: v[rows] for k, v in inputs.items()}
