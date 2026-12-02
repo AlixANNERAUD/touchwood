@@ -11,7 +11,7 @@ seed and an outer fold. Each unit writes one JSON file under `--output`. A unit 
 file is skipped: run the same command again to continue after a stop.
 
 Every process of one sweep must use the same options (data, zones, models, sensors, time
-differences, skip-missing, seeds, folds, training fractions, epochs, quick). Only `--shard`, `--workers`, `--output`,
+differences, skip-missing, seeds, folds, training fractions, epochs, quick). Only `--shard`, `--workers`, `--units-per-worker`, `--output`,
 `--stop-after` and `--started-at` may differ.
 
 A requested configuration that the data cannot support (for example the IMU configurations when
@@ -77,6 +77,13 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--quick", action="store_true", help="small subset for a laptop check (not a result)")
     parser.add_argument("--workers", type=int, default=1, help="worker processes, one thread each")
+    parser.add_argument(
+        "--units-per-worker",
+        type=int,
+        default=1,
+        help="units that a worker process runs before a new process replaces it, to free the memory "
+        "that TensorFlow keeps after a CNN unit (0: never replace)",
+    )
     parser.add_argument("--shard", type=int, default=0, help="index of this shard, from 0")
     parser.add_argument("--shards", type=int, default=1, help="number of shards")
     parser.add_argument(
@@ -202,7 +209,15 @@ def main(argv: list[str] | None = None) -> int:
     mine = S.shard_units(units, plan, arguments.shard, arguments.shards)
     started_at = process_start if arguments.started_at is None else arguments.started_at
     report = S.run(
-        dataset, mine, plan, output, arguments.workers, arguments.stop_after, arguments.log_every, started_at=started_at
+        dataset,
+        mine,
+        plan,
+        output,
+        arguments.workers,
+        arguments.stop_after,
+        arguments.log_every,
+        started_at=started_at,
+        units_per_worker=arguments.units_per_worker or None,
     )
     print(
         f"done {report.done}, already done {report.skipped}, failed {len(report.failed)}, not started {report.not_started}"

@@ -190,7 +190,7 @@ The sweep loads TensorFlow only in the processes that need it: `touchwood.sweep`
 | Now, with a model of scikit-learn (no TensorFlow) | 172 MB |
 | After a CNN unit (3 boards, both sensors, time differences), peak | 1266 MB |
 
-A worker that runs a CNN unit loads TensorFlow once and keeps it. The CNN units come first in the work list (the longest units first), so expect all 192 workers of a node to load TensorFlow: 192 x 1.3 GB = 250 GB. Each worker also holds a copy of the dataset: add its size multiplied by 192. The job asks for `--mem-per-cpu=2500M`, so 480 GB per node, about twice the worst case and below the 740 GB of a node. The default of the account is 3500 MB per CPU. Raise `--mem-per-cpu` in `cluster/sweep.slurm` if the real dataset is large, and check the peak with `sacct -j <jobid> --format=JobID,MaxRSS,ReqMem` after the first job.
+Keras and TensorFlow keep about 850 MB in a worker process after each CNN unit, and `keras.backend.clear_session()` does not free it. Measured on the laptop with the first session: 1.7 GB after one CNN unit, 6.0 GB after six. Job 3416440 ran out of memory after 15 minutes for this reason. `sweep.py` therefore replaces each worker process after one unit (`--units-per-worker 1`, the default), so a worker holds at most one CNN unit: about 1.8 GB. With 192 workers the worst case is about 350 GB per node. Each worker also holds a copy of the dataset. The job asks for `--mem-per-cpu=3500M`, so 672 GB per node, below the 740 GB of a node. A new process costs about 2 seconds to start, which is small against a CNN unit of several minutes. Check the peak with `sacct -j <jobid> --format=JobID,MaxRSS,ReqMem` after a job.
 
 ## Limitations
 

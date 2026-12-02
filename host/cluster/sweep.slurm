@@ -21,12 +21,13 @@
 #SBATCH --ntasks=2
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=192
-# Memory: a worker that runs a CNN unit peaks at about 1.3 GB (measured on the largest CNN
-# configuration with the synthetic dataset), and a worker without CNN needs 0.2 GB. With 192 workers
-# the worst case is 250 GB. 2500 MB per CPU gives 480 GB per node, twice the worst case, and fits in
-# the 740 GB of a node. The default is 3500 MB per CPU. Raise the value if the dataset is large:
-# each worker holds a copy of it.
-#SBATCH --mem-per-cpu=2500M
+# Memory: TensorFlow keeps about 850 MB in a worker after each CNN unit, so a worker that runs many
+# CNN units fills the node (job 3416440 was stopped by the out-of-memory killer). sweep.py replaces
+# each worker process after one unit (--units-per-worker 1), so a worker holds at most one CNN unit:
+# about 1.8 GB on the first session. With 192 workers the worst case is about 350 GB. 3500 MB per
+# CPU (the default of the account) gives 672 GB per node and fits in the 740 GB of a node. Each
+# worker also holds a copy of the dataset.
+#SBATCH --mem-per-cpu=3500M
 #SBATCH --time=03:00:00
 #SBATCH --output=%x-%j.log
 

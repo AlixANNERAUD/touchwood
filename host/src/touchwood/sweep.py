@@ -1225,6 +1225,7 @@ def run(
     log_every: int = 25,
     log=print,
     started_at: float | None = None,
+    units_per_worker: int | None = 1,
 ) -> RunReport:
     """Run the units that have no valid result file yet.
 
@@ -1233,6 +1234,11 @@ def run(
     (`time.time()`); it defaults to the call of `run`. `stop_after` counts from `started_at`: once
     that many seconds have passed, the run starts no new unit, finishes the running ones and
     returns. Run it again to continue.
+
+    `units_per_worker` is the number of units that a worker process runs before the pool replaces
+    it with a new process (None: never). Keras and TensorFlow keep about 850 MB of each CNN unit
+    in the process (measured with the first session), so a worker that runs many CNN units fills
+    the memory of the node. A new process frees it.
     """
     output = Path(output)
     todo, skipped = pending_units(units, output)
@@ -1275,6 +1281,7 @@ def run(
         mp_context=multiprocessing.get_context("spawn"),
         initializer=_initialise_worker,
         initargs=(dataset, plan, output),
+        max_tasks_per_child=units_per_worker,
     ) as pool:
         running = set()
         exhausted = False

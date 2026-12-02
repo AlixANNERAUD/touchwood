@@ -151,7 +151,9 @@ def train_from_recordings() -> tuple[bytes, np.ndarray, np.ndarray]:
     best = max(scores, key=scores.get)
     tflite = candidates[best]
     pred = int8_predict(tflite, x_test).argmax(1)
-    print(f"kept: calibration {best}\nint8 confusion matrix (rows: true, columns: predicted):\n" + confusion(y_test, pred))
+    print(
+        f"kept: calibration {best}\nint8 confusion matrix (rows: true, columns: predicted):\n" + confusion(y_test, pred)
+    )
     return tflite, x_test.reshape(len(x_test), -1), y_test
 
 
