@@ -4,14 +4,15 @@
     uv run python scripts/sweep.py --list --data data/raw
     uv run python scripts/sweep.py --data data/raw --output results/sweep --workers 20
     uv run python scripts/sweep.py --data data/raw --output results/sweep --shard 0 --shards 2
+    uv run python scripts/sweep.py --data data/raw --output results/sweep --test-session 20261208_table1_s2
 
 A configuration is a board subset, a sensor choice (microphone, IMU, both), the use of time
 differences between the boards, a zone grid, a model and a training fraction. A unit of work is a configuration, a
-seed and an outer fold. Each unit writes one JSON file under `--output`. A unit with a result
+seed and an outer fold or held-out session. Each unit writes one JSON file under `--output`. A unit with a result
 file is skipped: run the same command again to continue after a stop.
 
 Every process of one sweep must use the same options (data, zones, models, sensors, time
-differences, skip-missing, seeds, folds, training fractions, epochs, quick). Only `--shard`,
+differences, skip-missing, seeds, folds, test session, training fractions, epochs, quick). Only `--shard`,
 `--workers`, `--units-per-worker`, `--output`, `--stop-after` and `--started-at` may differ.
 
 A requested configuration that the data cannot support (for example the IMU configurations when
@@ -66,10 +67,10 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seeds", type=int, default=3, help="number of seeds, 0 to N-1 (default 3)")
     parser.add_argument("--outer-folds", type=int, default=5)
     parser.add_argument("--inner-folds", type=int, default=3)
+    parser.add_argument("--test-session", help="test on this session and train on all other recording sessions")
     parser.add_argument(
         "--train-fractions",
         type=training_fractions,
-        default=(1.0,),
         help="comma-separated shares of the tap points of each outer training part, in (0, 1] (default 1.0)",
     )
     parser.add_argument(
@@ -117,12 +118,18 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     arguments = parser.parse_args(argv)
     if arguments.units_per_worker < 0:
         parser.error("--units-per-worker must be 0 (never replace a worker) or more")
+    if arguments.test_session is not None and arguments.train_fractions is not None:
+        parser.error("--test-session and --train-fractions cannot be used together")
+    if arguments.train_fractions is None:
+        arguments.train_fractions = (1.0,)
     return arguments
 
 
 def plan_from(arguments: argparse.Namespace) -> S.Plan:
     if arguments.quick:
-        return dataclasses.replace(S.Plan.quick_plan(), train_fractions=arguments.train_fractions)
+        return dataclasses.replace(
+            S.Plan.quick_plan(), train_fractions=arguments.train_fractions, test_session=arguments.test_session
+        )
     seeds = tuple(range(arguments.seeds))
     return S.Plan(
         arguments.outer_folds,
@@ -130,6 +137,7 @@ def plan_from(arguments: argparse.Namespace) -> S.Plan:
         seeds,
         arguments.cnn_epochs,
         train_fractions=arguments.train_fractions,
+        test_session=arguments.test_session,
     )
 
 
@@ -184,13 +192,21 @@ def main(argv: list[str] | None = None) -> int:
     print(f"loading {arguments.data}", flush=True)
     try:
         dataset = S.Dataset(*S.load_raw(arguments.data), source=arguments.data)
-    except (ValueError, FileNotFoundError) as error:  # no tap-point labels, or no usable take
+        zones = [S.parse_zones(z) for z in arguments.zones.split(",")]
+        grid = S.build_grid(
+            dataset,
+            zones,
+            models,
+            plan.quick,
+            sensors,
+            time_options,
+            plan.train_fractions,
+            plan.outer_folds,
+            test_session=plan.test_session,
+        )
+    except (ValueError, FileNotFoundError) as error:
         print(error, file=sys.stderr)
         return 2
-    zones = [S.parse_zones(z) for z in arguments.zones.split(",")]
-    grid = S.build_grid(
-        dataset, zones, models, plan.quick, sensors, time_options, plan.train_fractions, plan.outer_folds
-    )
     print(f"{dataset.taps} taps, boards {dataset.boards}", flush=True)
     if not arguments.list and not arguments.skip_missing:
         try:

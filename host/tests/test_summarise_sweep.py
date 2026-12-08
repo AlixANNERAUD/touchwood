@@ -107,6 +107,49 @@ def test_every_table_with_the_grid_16x8_carries_the_caveat(summarise, tmp_path):
     assert text.count(caveat) >= 1 + 1 + 3 + 1
 
 
+def test_cross_session_table_matches_configurations_and_keeps_directions_separate(summarise, tmp_path):
+    for boards, accuracy in [(("A",), 0.6), (("B",), 0.8), (("C",), 0.99)]:
+        write_fake(tmp_path, fake_result(boards=boards, folds=1, accuracy=accuracy))
+
+    def write_cross(train_session, test_session, boards, accuracy, zones="4x2", seeds=1):
+        result = fake_result(boards=boards, zones=zones, accuracy=accuracy, fold=None, folds=0)
+        name, _ = result["unit"].split("/")
+        result.update(
+            unit=f"{name}/seed0-test-session-{test_session}",
+            train_sessions=[train_session],
+            test_session=test_session,
+            requested_seeds=seeds,
+        )
+        write_fake(tmp_path, result)
+
+    write_cross("first", "second", ("A",), 0.3)
+    write_cross("first", "second", ("B",), 0.5)
+    write_cross("first", "second", ("A", "B"), 0.9)
+    write_cross("second", "first", ("A",), 0.4)
+    write_cross("first", "second", ("A",), 0.2, zones="16x8")
+    write_cross("first", "second", ("B",), 0.98, zones="16x8", seeds=2)
+    units = summarise.read_units([tmp_path])
+    configurations = summarise.per_configuration(units)
+    table = summarise.cross_session_table(configurations).set_index(["test_session", "zones"])
+    row = table.loc[("second", "4x2")]
+    assert row["train_sessions"] == "first"
+    assert (row["configurations"], row["cross_best"], row["cross_mean"]) == pytest.approx((3, 0.9, 1.7 / 3))
+    assert (row["matched"], row["matched_cross_best"], row["matched_cross_mean"]) == pytest.approx((2, 0.5, 0.4))
+    assert (row["within_best"], row["within_mean"]) == pytest.approx((0.8, 0.7))
+    assert table.loc[("first", "4x2"), "cross_best"] == 0.4
+    finest = table.loc[("second", "16x8")]
+    assert (finest["configurations"], finest["cross_best"], finest["matched"]) == (1, 0.2, 0)
+    assert pd.isna(finest["within_best"])
+
+    before, after = summarise.render(units, configurations).split("## Cross-session evaluation")
+    assert "0.990" in before and "0.900" not in before
+    assert "0.900" in after and "0.990" not in after
+    assert summarise.SEEN_SQUARE_CAVEAT not in before + after
+    cross = units[units["test_session"] != ""]
+    cross_only = summarise.render(cross, summarise.per_configuration(cross))
+    assert "## Cross-session evaluation" in cross_only and "## Number of boards" not in cross_only
+
+
 def write_fraction(folder, fraction, accuracy, n_train, folds=2, done=2, **options):
     for fold in range(done):
         result = fake_result(fold=fold, accuracy=accuracy, folds=folds, **options)

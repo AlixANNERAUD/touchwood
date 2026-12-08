@@ -4,7 +4,7 @@
     uv run python scripts/summarise_sweep.py results/node0 results/node1 --output results/summary
 
 Files written to `--output` (default: the first result folder):
-- `units.csv`: one row per unit (configuration, seed, outer fold);
+- `units.csv`: one row per unit (configuration, seed, outer fold or held-out session);
 - `configurations.csv`: one row per configuration, with the mean and the spread of the
   accuracy and of the balanced accuracy over its units, sorted by mean accuracy;
 - `learning_curve.csv`: the learning-curve table of `summary.md`, written only when a result has a
@@ -12,7 +12,8 @@ Files written to `--output` (default: the first result folder):
 - `summary.md`: the best configurations, the comparison tables and the learning curve. They use only
   the complete configurations (all outer folds and seeds done). The incomplete ones stay in
   `configurations.csv` with `complete` false. The rankings and the comparisons use the training
-  fraction 1 only. The learning curve compares the fractions.
+  fraction 1 only. The learning curve compares the fractions. A cross-session table shows
+  the results for each held-out session and the within-session results for matching configurations.
 
 A result file that is partial or corrupt is ignored and counted in the output.
 
@@ -29,6 +30,7 @@ import pandas as pd
 
 METRICS = ("accuracy", "balanced_accuracy")
 KEYS = ["zones", "model", "boards", "sensors", "time_differences", "train_fraction"]
+SESSION_KEYS = ["train_sessions", "test_session"]
 TOP = 15
 SENSOR_ORDER = ["microphone", "imu", "both"]
 
@@ -64,6 +66,9 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
                     "seed": result["seed"],
                     "fold": result["fold"],
                     "outer_folds": result["outer_folds"],
+                    "train_sessions": json.dumps(result.get("train_sessions", []), ensure_ascii=False),
+                    "test_session": result.get("test_session", ""),
+                    "requested_seeds": result.get("requested_seeds", 0),
                     "accuracy": result["accuracy"],
                     "balanced_accuracy": result["balanced_accuracy"],
                     "n_test": result["n_test"],
@@ -88,7 +93,7 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
 
 def per_configuration(units: pd.DataFrame) -> pd.DataFrame:
     """Mean and spread of the metrics over the units of each configuration, sorted by mean accuracy."""
-    keys = KEYS + ["n_boards"]
+    keys = KEYS + SESSION_KEYS + ["n_boards"]
     grouped = units.groupby(keys, sort=False)
     table = grouped.agg(
         units=("accuracy", "size"),
@@ -98,10 +103,14 @@ def per_configuration(units: pd.DataFrame) -> pd.DataFrame:
         balanced_accuracy_std=("balanced_accuracy", "std"),
         seconds_mean=("seconds", "mean"),
         outer_folds=("outer_folds", "first"),
+        requested_seeds=("requested_seeds", "max"),
     ).reset_index()
-    seeds = units.groupby("zones")["seed"].nunique().rename("seeds")
-    table = table.join(seeds, on="zones")
-    table["complete"] = table["units"] == table["outer_folds"] * table["seeds"]
+    seed_keys = ["zones", *SESSION_KEYS]
+    seeds = units.groupby(seed_keys)["seed"].nunique().rename("seeds")
+    table = table.join(seeds, on=seed_keys)
+    table["seeds"] = table[["seeds", "requested_seeds"]].max(axis=1)
+    table = table.drop(columns="requested_seeds")
+    table["complete"] = table["units"] == table["outer_folds"].clip(lower=1) * table["seeds"]
     # The spread of a configuration with one unit is undefined (NaN), not zero.
     return table.sort_values(["zones", "accuracy_mean"], ascending=[True, False]).reset_index(drop=True)
 
@@ -158,7 +167,10 @@ def learning_curve(units: pd.DataFrame, configurations: pd.DataFrame) -> pd.Data
     model. `n_train_mean` is the mean number of training taps of their units. The zone grid 16x8 has
     no training fraction below 1, so it is left out.
     """
-    complete = configurations[configurations["complete"] & (configurations["zones"] != "16x8")]
+    units = units[units["test_session"] == ""]
+    complete = configurations[
+        configurations["complete"] & (configurations["zones"] != "16x8") & (configurations["test_session"] == "")
+    ]
     training = units.groupby(KEYS, sort=False)["n_train"].mean().rename("n_train_mean")
     by_tap = (
         (units["inner_grouping"] == "tap").groupby([units[k] for k in KEYS], sort=False).any().rename("inner_by_tap")
@@ -184,6 +196,31 @@ def learning_curve(units: pd.DataFrame, configurations: pd.DataFrame) -> pd.Data
         )
     tables = [t for t in tables if not t.empty]
     return pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
+
+
+def cross_session_table(configurations: pd.DataFrame) -> pd.DataFrame:
+    """Best and mean cross-session accuracy, with a comparison on matching configurations."""
+    complete = configurations[configurations["complete"] & (configurations["train_fraction"] == 1.0)]
+    cross = complete[complete["test_session"] != ""]
+    baseline = complete[complete["test_session"] == ""][KEYS + ["accuracy_mean"]]
+    paired = cross.merge(baseline, on=KEYS, suffixes=("", "_within"))
+    groups = SESSION_KEYS + ["zones", "model"]
+    all_results = cross.groupby(groups).agg(
+        configurations=("accuracy_mean", "size"),
+        cross_best=("accuracy_mean", "max"),
+        cross_mean=("accuracy_mean", "mean"),
+    )
+    matched_results = paired.groupby(groups).agg(
+        matched=("accuracy_mean", "size"),
+        matched_cross_best=("accuracy_mean", "max"),
+        matched_cross_mean=("accuracy_mean", "mean"),
+        within_best=("accuracy_mean_within", "max"),
+        within_mean=("accuracy_mean_within", "mean"),
+    )
+    table = all_results.join(matched_results).reset_index()
+    table["matched"] = table["matched"].fillna(0).astype(int)
+    table["train_sessions"] = table["train_sessions"].map(lambda names: ", ".join(json.loads(names)))
+    return table
 
 
 def markdown_table(table: pd.DataFrame) -> str:
@@ -216,8 +253,34 @@ def table_block(table: pd.DataFrame) -> list[str]:
     return lines
 
 
+def cross_session_block(units: pd.DataFrame, configurations: pd.DataFrame) -> list[str]:
+    """The cross-session section, if the inputs have any cross-session results."""
+    if not (configurations["test_session"] != "").any():
+        return []
+    table = cross_session_table(configurations)
+    lines = ["", "## Cross-session evaluation", ""]
+    if units.loc[units["test_session"] != "", "quick"].any():
+        lines += ["Some cross-session units use `--quick` to check the pipeline.", ""]
+    if table.empty:
+        return lines + ["No complete configuration."]
+    lines += [
+        "Each run tests on all taps of the held-out session. The cross columns use all complete configurations.",
+        "The matched columns compare cross-session and within-session accuracy over the same configurations.",
+        "",
+        markdown_table(table),
+    ]
+    if ((table["zones"] == "16x8") & (table["matched"] > 0)).any():
+        lines += ["", "The within-session baseline for 16x8 uses the twin-tap split described above."]
+    return lines
+
+
 def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
     """The Markdown summary. The rankings, the comparisons and the learning curve use complete configurations only."""
+    cross_block = cross_session_block(units, configurations)
+    units = units[units["test_session"] == ""]
+    configurations = configurations[configurations["test_session"] == ""]
+    if units.empty:
+        return "\n".join(["# Sweep summary", *cross_block]) + "\n"
     complete = configurations[configurations["complete"]]
     reduced = int((~(configurations["train_fraction"] == 1.0)).sum())
     incomplete = len(configurations) - len(complete)
@@ -312,7 +375,7 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
                 "",
             ]
         lines += table_block(curve)
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines + cross_block) + "\n"
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -1,14 +1,15 @@
 """Sweep of tap-localisation models with nested cross-validation.
 
 A *configuration* is a board subset, a sensor choice, the use of time differences, a zone grid
-and a model. A *unit of work* is a configuration, a seed and an outer fold. Each unit writes one
-JSON file, so a stopped job restarts and continues (see `run`).
+and a model. A *unit of work* is a configuration, a seed and an outer fold or held-out session.
+Each unit writes one JSON file, so a stopped job restarts and continues (see `run`).
 
 Nested cross-validation: the outer folds measure the accuracy. The inner folds, built from the
 training part of one outer fold only, choose the hyperparameters. All folds are grouped by tap
 point (the taps of one square never sit on both sides of a split) and stratified by zone where
 possible. When every zone holds a single point (the 16 x 8 grid), grouping by point would hide
 every test zone from the training set. The folds then group by tap (see `ConfigurationData.grouping`).
+With a held-out session, the inner folds and the CNN validation set use the other sessions only.
 
 The data access is in `load_raw`. It is the only function to change when the loader changes.
 
@@ -30,6 +31,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from pathlib import Path
+from urllib.parse import quote
 
 import numpy as np
 from sklearn.base import BaseEstimator, TransformerMixin
@@ -131,6 +133,11 @@ class Plan:
     cnn_epochs: int = CNN_EPOCHS
     quick: bool = False
     train_fractions: tuple[float, ...] = (1.0,)
+    test_session: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.test_session is not None and self.train_fractions != (1.0,):
+            raise ValueError("a held-out session requires the full training set")
 
     @staticmethod
     def quick_plan() -> Plan:
@@ -163,14 +170,17 @@ class Configuration:
 
 @dataclass(frozen=True)
 class Unit:
-    """One configuration, one seed and one outer fold: the work that one result file records."""
+    """The configuration, seed and outer fold or held-out session of one result file."""
 
     configuration: Configuration
     seed: int
-    fold: int
+    fold: int | None
+    test_session: str | None = None
 
     @property
     def key(self) -> str:
+        if self.test_session is not None:
+            return f"{self.configuration.key}/seed{self.seed}-test-session-{quote(self.test_session, safe='')}"
         return f"{self.configuration.key}/seed{self.seed}-fold{self.fold}"
 
     def path(self, output: Path) -> Path:
@@ -227,17 +237,27 @@ def cnn_exclusion(zones: tuple[int, int]) -> str:
 
 
 def rule_exclusion(
-    dataset: Dataset, zones: tuple[int, int], model: str, fraction: float, outer_folds: int
+    dataset: Dataset,
+    zones: tuple[int, int],
+    model: str,
+    fraction: float,
+    outer_folds: int,
+    training_points: np.ndarray | None = None,
 ) -> str | None:
     """The rule that leaves out a model with a training fraction on a zone grid, or None."""
     name = f"{zones[0]}x{zones[1]}"
-    points_per_zone = dataset.points_per_zone(zones)
+    points_per_zone = dataset.points_per_zone(zones, training_points)
     if fraction < 1.0 and points_per_zone <= 1:
         return (
             f"training fraction below 1 on the zone grid {name}: each zone is one point, so a smaller "
             "training set cannot keep whole points and every zone"
         )
     if model in CNN_MODELS and points_per_zone <= 1:
+        if training_points is not None:
+            return (
+                f"cnn on the zone grid {name}: each training zone has one point, "
+                "so a point-grouped validation set cannot contain known zones"
+            )
         return cnn_exclusion(zones)
     if model in CNN_MODELS and fraction < 1.0:
         points = len(dataset.labels) * (outer_folds - 1) / outer_folds  # about, in one outer training part
@@ -258,6 +278,8 @@ def build_grid(
     time_options: tuple[bool, ...] = (False, True),
     train_fractions: tuple[float, ...] = (1.0,),
     outer_folds: int = 5,
+    *,
+    test_session: str | None = None,
 ) -> Grid:
     """Every configuration that was requested and that the data allows, and why the others are left out.
 
@@ -271,7 +293,13 @@ def build_grid(
     Each of `train_fractions` gives its own configuration. A training fraction below 1 is left out on a
     zone grid with one point per zone, and the CNN is left out where the fraction leaves one point per
     zone in the training part of `outer_folds` folds.
+
+    With `test_session`, the CNN rule checks the points of the training sessions only.
     """
+    training_points = None
+    if test_session is not None:
+        train, _ = dataset.session_split(test_session)
+        training_points = np.unique(dataset.point[train])
     subsets = [c for n in range(1, len(dataset.boards) + 1) for c in itertools.combinations(dataset.boards, n)]
     if quick:
         subsets = [s for s in subsets if s in {dataset.boards[:1], dataset.boards[:2], dataset.boards}]
@@ -295,7 +323,7 @@ def build_grid(
                     for reason in reasons:
                         grid.missing[reason] = grid.missing.get(reason, 0) + 1
                     continue
-                reason = rule_exclusion(dataset, zone_grid, model, fraction, outer_folds)
+                reason = rule_exclusion(dataset, zone_grid, model, fraction, outer_folds, training_points)
                 if reason:
                     grid.excluded[reason] = grid.excluded.get(reason, 0) + 1
                 else:
@@ -320,7 +348,10 @@ def outer_fold_count(dataset: Dataset, zones: tuple[int, int], plan: Plan) -> in
 
 
 def build_units(configurations: list[Configuration], plan: Plan, dataset: Dataset) -> list[Unit]:
-    """Every configuration, seed and outer fold. `dataset` gives the number of outer folds of each zone grid."""
+    """Every configuration and seed, for each outer fold or the held-out session."""
+    if plan.test_session is not None:
+        dataset.session_split(plan.test_session)
+        return [Unit(c, seed, None, plan.test_session) for c in configurations for seed in plan.seeds]
     folds = {c.zones: outer_fold_count(dataset, c.zones, plan) for c in configurations}
     return [Unit(c, seed, fold) for c in configurations for seed in plan.seeds for fold in range(folds[c.zones])]
 
@@ -375,7 +406,8 @@ def load_raw(source: str) -> tuple[dict, list[str]]:
     the label list (`p<column>_<row>`). The keys `imu_<board>` and `t_<board>` are optional.
     A configuration that needs a missing key is reported by `build_grid`.
 
-    `touchwood.dataset.load_recordings` returns the microphone and IMU windows, and the onset times
+    `touchwood.dataset.load_recordings` returns the session of each tap in `group`.
+    `keep_tap_points` preserves it when it filters taps. The loader also returns the onset times
     from the sync frames or, without them, from the host arrival times (NaN, with time_source
     `unavailable`, when the boards of a take share no usable clock). By default it drops the taps
     without a valid IMU window, so no IMU row is NaN. A continuous take is labelled through its labels
@@ -513,6 +545,7 @@ class Dataset:
         self.source = source
         self.taps = len(raw["y"])
         self.point = np.asarray(raw["y"])
+        self.sessions = np.asarray(raw.get("group", []), dtype=str)
         self.boards = tuple(sorted(k[len("audio_") :] for k in raw if k.startswith("audio_")))
         if not self.boards:
             raise ValueError("the dataset has no microphone window (key audio_<board>)")
@@ -530,9 +563,22 @@ class Dataset:
             self._zone_cache[zones] = np.array([zone_of_label(label, POINT_GRID, zones) for label in self.labels])
         return self._zone_cache[zones]
 
-    def points_per_zone(self, zones: tuple[int, int]) -> int:
+    def points_per_zone(self, zones: tuple[int, int], points: np.ndarray | None = None) -> int:
         """The largest number of tap points in one zone of the grid."""
-        return int(np.bincount(self.zone_of_point(zones)).max())
+        zone_of_point = self.zone_of_point(zones)
+        return int(np.bincount(zone_of_point if points is None else zone_of_point[points]).max())
+
+    def session_split(self, test_session: str) -> tuple[np.ndarray, np.ndarray]:
+        """Return the training and test rows for a held-out session."""
+        if self.sessions.shape != (self.taps,):
+            raise ValueError("cross-session evaluation needs a recording session for every tap")
+        held_out = self.sessions == test_session
+        if not held_out.any():
+            available = ", ".join(np.unique(self.sessions))
+            raise ValueError(f"no taps in test session {test_session!r}. Available sessions: {available}")
+        if held_out.all():
+            raise ValueError(f"no training taps outside test session {test_session!r}")
+        return np.flatnonzero(~held_out), np.flatnonzero(held_out)
 
     def for_configuration(self, configuration: Configuration) -> ConfigurationData:
         return ConfigurationData(self, configuration)
@@ -959,7 +1005,7 @@ def augment_cnn_inputs(
 
 
 def cnn_validation_split(data: ConfigurationData, train: np.ndarray, seed: int) -> tuple[np.ndarray, np.ndarray]:
-    """Fit taps and validation taps (early stop) of the CNN inside `train`, grouped like the outer folds."""
+    """Fit taps and validation taps (early stop) of the CNN inside `train`, grouped by point."""
     held_out = inner_folds(data.y, data.groups, train, CNN_VALIDATION_FOLDS, seed)
     if not held_out:
         raise ValueError("the training set holds too few taps of each zone to hold out a validation set")
@@ -1057,17 +1103,27 @@ LEARNERS = {name: cnn_fit_predict if name in CNN_MODELS else sklearn_fit_predict
 
 
 def select_parameters(
-    data: ConfigurationData, train: np.ndarray, seed: int, plan: Plan, groups: np.ndarray | None = None
+    data: ConfigurationData,
+    train: np.ndarray,
+    seed: int,
+    plan: Plan,
+    groups: np.ndarray | None = None,
+    *,
+    folds_allowed: bool = True,
 ) -> tuple[dict, float | None, list[dict], int]:
     """Inner loop: the combination with the best mean accuracy on the inner folds.
 
     Sees `train` only. `groups` replaces the groups of the inner folds (see `selection_groups`).
     On a tie, the first combination in the grid wins. If `train` is too small
-    for inner folds (one tap per zone), the first combination is taken without a score.
+    for inner folds, or `folds_allowed` is false, the first combination is taken without a score.
     Returns (parameters, inner accuracy or None, one entry per combination, number of inner folds).
     """
     learner = LEARNERS[data.configuration.model]
-    folds = inner_folds(data.y, data.groups if groups is None else groups, train, plan.inner_folds, seed)
+    folds = (
+        inner_folds(data.y, data.groups if groups is None else groups, train, plan.inner_folds, seed)
+        if folds_allowed
+        else []
+    )
     if not folds:
         return parameter_combinations(data.configuration.model, plan)[0], None, [], 0
     results = []
@@ -1082,17 +1138,32 @@ def select_parameters(
 
 
 def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
-    """Run one unit: select hyperparameters on the training part, then score the outer test fold."""
+    """Choose hyperparameters on the training part, then score the test taps."""
     started = time.perf_counter()
     configuration = unit.configuration
     data = dataset.for_configuration(configuration)
-    # The outer folds depend on the seed and the zone grid only: all configurations share them.
-    outer_folds = outer_fold_count(dataset, configuration.zones, plan)
-    train, test = make_folds(data.y, data.groups, outer_folds, unit.seed)[unit.fold]
-    train = training_subset(data, train, unit.seed, unit.fold, configuration.train_fraction)
-    groups, inner_grouping = selection_groups(data, train, configuration.train_fraction)
+    session_fields = {}
+    if unit.test_session is None:
+        # All configurations share the outer folds for one seed and zone grid.
+        outer_folds = outer_fold_count(dataset, configuration.zones, plan)
+        train, test = make_folds(data.y, data.groups, outer_folds, unit.seed)[unit.fold]
+        train = training_subset(data, train, unit.seed, unit.fold, configuration.train_fraction)
+        groups, inner_grouping = selection_groups(data, train, configuration.train_fraction)
+        grouping = data.grouping
+        folds_allowed = True
+    else:
+        train, test = dataset.session_split(unit.test_session)
+        outer_folds = 0
+        groups, inner_grouping = dataset.point, "point"
+        grouping = "session"
+        folds_allowed = dataset.points_per_zone(configuration.zones, np.unique(groups[train])) > 1
+        session_fields = {
+            "test_session": unit.test_session,
+            "train_sessions": np.unique(dataset.sessions[train]).tolist(),
+            "requested_seeds": len(plan.seeds),
+        }
     parameters, inner_accuracy, inner_results, inner_count = select_parameters(
-        data, train, 1000 * unit.seed + unit.fold, plan, groups
+        data, train, 1000 * unit.seed + (unit.fold or 0), plan, groups, folds_allowed=folds_allowed
     )
     prediction = LEARNERS[configuration.model](data, parameters, train, test, unit.seed, plan)
     truth = data.y[test]
@@ -1112,7 +1183,7 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         "outer_folds": outer_folds,
         "inner_folds": inner_count,
         "quick": plan.quick,
-        "grouping": data.grouping,
+        "grouping": grouping,
         "inner_grouping": inner_grouping,
         "n_zones": data.n_zones,
         "n_train": len(train),
@@ -1129,6 +1200,7 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         "seconds": time.perf_counter() - started,
         "dataset": {"source": dataset.source, "taps": dataset.taps},
         "host": platform.node(),
+        **session_fields,
     }
 
 

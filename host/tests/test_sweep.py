@@ -426,6 +426,89 @@ def test_sharding_covers_each_unit_exactly_once(dataset):
         S.shard_units(units, PLAN, 3, 3)
 
 
+@pytest.mark.parametrize("test_session", ("first", "second"))
+def test_cross_session_inner_folds_and_cnn_validation_use_only_training_taps(monkeypatch, test_session):
+    dataset = make_dataset(sessions=("first", "second"), boards=("A",), imu=False, times=False)
+    plan = S.Plan(outer_folds=1, inner_folds=2, seeds=(0, 1), quick=True, test_session=test_session)
+    configuration = S.Configuration(("A",), "microphone", False, (4, 2), "cnn")
+    units = S.build_units([configuration], plan, dataset)
+    assert [unit.key for unit in units] == [
+        f"{configuration.key}/seed{seed}-test-session-{test_session}" for seed in plan.seeds
+    ]
+    assert all(unit.fold is None for unit in units)
+    training = set(np.flatnonzero(dataset.sessions != test_session))
+    testing = set(np.flatnonzero(dataset.sessions == test_session))
+    calls = []
+
+    def learner(data, parameters, train, test, seed, plan):
+        fit, validation = S.cnn_validation_split(data, train, seed)
+        assert set(fit) | set(validation) == set(train)
+        assert not set(dataset.point[fit]) & set(dataset.point[validation])
+        assert set(train) <= training
+        if set(test) != testing:
+            assert set(train) | set(test) == training
+            assert not set(dataset.point[train]) & set(dataset.point[test])
+        calls.append((set(train), set(test)))
+        return data.y[test]
+
+    monkeypatch.setitem(S.LEARNERS, "cnn", learner)
+    result = S.evaluate_unit(dataset, units[0], plan)
+    assert calls[-1] == (training, testing)
+    assert len(calls) == 1 + 2 * len(S.parameter_combinations("cnn", plan))
+    assert result["test_session"] == test_session
+    assert result["train_sessions"] == [name for name in ("first", "second") if name != test_session]
+    assert (result["grouping"], result["inner_grouping"]) == ("session", "point")
+    assert (result["fold"], result["outer_folds"], result["inner_folds"]) == (None, 0, 2)
+    assert (result["n_train"], result["n_test"], result["accuracy"]) == (len(training), len(testing), 1.0)
+
+
+def test_default_units_still_pool_sessions_and_group_the_same_point_across_them():
+    dataset = make_dataset(sessions=("first", "second"), boards=("A",), imu=False, times=False)
+    configuration = S.Configuration(("A",), "microphone", False, (4, 2), "knn")
+    plan = S.Plan(outer_folds=3, seeds=(0,), quick=True)
+    units = S.build_units([configuration], plan, dataset)
+    assert [unit.key for unit in units] == [f"{configuration.key}/seed0-fold{fold}" for fold in range(3)]
+    data = dataset.for_configuration(configuration)
+    for train, test in S.make_folds(data.y, data.groups, 3, 0):
+        assert not set(dataset.point[train]) & set(dataset.point[test])
+        assert set(dataset.sessions[train]) == set(dataset.sessions[test]) == {"first", "second"}
+    result = S.evaluate_unit(dataset, units[0], plan)
+    assert "test_session" not in result and "train_sessions" not in result
+    assert result["grouping"] == "point"
+    assert result["n_train"] + result["n_test"] == dataset.taps
+
+
+def test_cross_session_allows_the_finest_grid_with_fixed_hyperparameters():
+    dataset = make_dataset(sessions=("first", "second"), boards=("A",), imu=False, times=False)
+    plan = S.Plan(seeds=(0,), quick=True, test_session="second")
+    grid = S.build_grid(dataset, [(16, 8)], ["knn", *S.CNN_MODELS], sensors=("microphone",), test_session="second")
+    assert [configuration.model for configuration in grid.configurations] == ["knn"]
+    assert sum(grid.excluded.values()) == len(S.CNN_MODELS)
+    (unit,) = S.build_units(grid.configurations, plan, dataset)
+    result = S.evaluate_unit(dataset, unit, plan)
+    assert result["inner_folds"] == 0
+    assert result["chosen_parameters"] == S.parameter_combinations("knn", plan)[0]
+    assert result["n_test"] == dataset.taps // 2
+
+
+def test_test_session_command_line_checks_the_sessions_and_training_fraction(monkeypatch, capsys):
+    script = sweep_script()
+    dataset = make_dataset(sessions=("first", "second"), boards=("A",), imu=False, times=False)
+    monkeypatch.setattr(S, "load_raw", lambda _: (dataset.raw, dataset.labels))
+    arguments = ["--list", "--test-session", "second", "--seeds", "2", "--sensors", "microphone", "--models", "knn"]
+    assert script.main(arguments) == 0
+    assert "units in the sweep: 2" in capsys.readouterr().out
+    assert script.main([*arguments, "--test-session", "missing"]) == 2
+    assert "Available sessions: first, second" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as error:
+        script.main([*arguments, "--train-fractions", "1.0"])
+    assert error.value.code == 2
+    assert "--test-session and --train-fractions cannot be used together" in capsys.readouterr().err
+    one_session = make_dataset(sessions=("second",), boards=("A",), imu=False, times=False)
+    with pytest.raises(ValueError, match="no training taps"):
+        one_session.session_split("second")
+
+
 def test_a_restart_skips_the_existing_results(dataset, tmp_path):
     units = cheap_units(dataset)
     first = S.run(dataset, units, PLAN, tmp_path, log=lambda _: None)
@@ -595,11 +678,17 @@ def test_labels_that_are_not_tap_points_are_dropped():
     from touchwood.sweep import keep_tap_points
 
     labels = ["p00_00", "pilot_corners", "p01_00", "noise_silence"]
-    raw = {"y": np.array([0, 1, 2, 1, 3, 0]), "audio_A": np.arange(6 * 4).reshape(6, 4), "fs": 16_000}
+    raw = {
+        "y": np.array([0, 1, 2, 1, 3, 0]),
+        "audio_A": np.arange(6 * 4).reshape(6, 4),
+        "group": np.repeat(("first", "second"), 3),
+        "fs": 16_000,
+    }
     out, kept = keep_tap_points(raw, labels)
     assert kept == ["p00_00", "p01_00"]
     assert out["y"].tolist() == [0, 1, 0]
     assert out["audio_A"][:, 0].tolist() == [0, 8, 20]
+    assert out["group"].tolist() == ["first", "first", "second"]
     assert out["fs"] == 16_000
 
 

@@ -13,7 +13,7 @@ A **configuration** is:
 - the model (see "Models");
 - the training fraction: 1 (default) or less (option `--train-fractions`, see "Learning curve").
 
-A **unit of work** is one configuration, one seed and one outer fold. Each unit writes one JSON file: accuracy, balanced accuracy, the confusion matrix, the chosen hyperparameters and the time.
+A **unit of work** is one configuration, one seed and one outer fold or held-out session. Each unit writes one JSON file with accuracy, balanced accuracy, the confusion matrix, the chosen hyperparameters and the time.
 
 ### Models
 
@@ -63,6 +63,23 @@ The outer folds measure the accuracy. The inner folds choose the hyperparameters
 - No CNN model runs on this grid. A CNN stops its training early on a validation set, and a training set with one tap per zone cannot give one. `--list` shows these configurations as left out by a rule.
 
 The data access is in `load_raw` in `src/touchwood/sweep.py`. `--data synthetic` generates a stand-in dataset that has the shape of the first session. It is not a result.
+
+### Held-out recording session
+
+The loader uses the recording folder name as the session name of each tap. The default sweep pools the loaded sessions. Its point groups use the point label, so taps with the same label in different sessions stay together on grids that group by point. The default unit keys stay the same.
+
+Use `--test-session` to test on every tap that the loader kept from one session. The other sessions supply the training taps. The inner folds and the validation set for CNN early stopping use only those training taps and group by point. There are no outer folds. Each configuration and seed has one unit. The key ends in `seed<seed>-test-session-<name>`. Each result records `train_sessions` and `test_session`. This mode uses the full training set and rejects `--train-fractions`.
+
+```sh
+.venv/bin/python scripts/sweep.py --data data/raw --output ~/sweep/held-out \
+    --test-session 20261208_table1_s2 --zones 4x2,8x4,16x8
+```
+
+With two sessions, repeat the command with `--test-session 20261201_table1_s1` to evaluate the reverse direction. Both directions can use the same output folder. Keep the input sessions fixed when you resume a run. Adding another training session changes the training data and reuses the same keys.
+
+The grid 16 x 8 tests new recordings at the same squares. Both taps from each test square stay in the held-out session. Each training zone still has only one point. Point-grouped inner folds would leave out entire zones, so the sweep uses the first hyperparameter combination. It leaves out the CNN models because point-grouped validation cannot supply taps from known zones.
+
+Session 1 measures time differences from host arrival times. Session 2 uses USB start-of-frame sync frames. Results with time differences include the effect of this clock change along with any other change between the sessions. The sweep uses the time differences as the loader supplies them.
 
 ## Before the first job
 
@@ -137,7 +154,7 @@ The command writes three files into the result folder:
 
 - `units.csv`: one row for each unit;
 - `configurations.csv`: the mean and the standard deviation of the accuracy for each configuration, sorted, with a `complete` column. The standard deviation is empty for a configuration with one unit;
-- `summary.md`: the best configurations, the comparisons 1 board against 2 against 3, microphone against IMU against both, and with against without time differences, and the learning curve. All of them use the complete configurations only (all outer folds and seeds done). The summary tells how many configurations it left out. The rankings and the comparisons use the training fraction 1 only. The learning curve has one row for each zone grid, model and fraction: the best configuration, the mean over the configurations and the mean number of training taps. The rows of one zone grid and model use the same configurations, those that are complete at every fraction.
+- `summary.md`: the best configurations, the comparisons 1 board against 2 against 3, microphone against IMU against both, and with against without time differences, and the learning curve. These tables use complete within-session configurations (all outer folds and seeds done). The summary tells how many configurations it left out. The rankings and the comparisons use the training fraction 1 only. The learning curve has one row for each zone grid, model and fraction: the best configuration, the mean over the configurations and the mean number of training taps. The rows of one zone grid and model use the same configurations, those that are complete at every fraction. The cross-session table shows the best and mean accuracy of complete configurations for each direction, zone grid and model. When the input folders also contain within-session results, it compares both accuracies over the matching configurations.
 
 To merge folders from several runs, give all of them: `summarise_sweep.py results/run1 results/run2 --output results/all`.
 

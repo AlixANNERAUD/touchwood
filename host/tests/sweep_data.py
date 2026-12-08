@@ -13,17 +13,22 @@ def make_dataset(
     imu: bool = True,
     times: bool = True,
     missing_time: float = 0.0,
+    sessions: tuple[str, ...] = (),
 ) -> Dataset:
     """16 x 8 tap points, `taps_per_point` taps each, in the format of `touchwood.sweep.load_raw`."""
     generator = np.random.default_rng(seed)
     columns, rows = POINT_GRID
     labels = sorted(f"p{c:02d}_{r:02d}" for r in range(rows) for c in range(columns))
     point = np.repeat(np.arange(len(labels)), taps_per_point)
+    taps_in_session = len(point)
+    point = np.tile(point, len(sessions) or 1)
     column = np.array([int(labels[p][1:3]) for p in point])
     row = np.array([int(labels[p][4:6]) for p in point])
     n = len(point)
     t = np.arange(AUDIO_LEN) / 16_000
     raw = {"y": point}
+    if sessions:
+        raw["group"] = np.repeat(sessions, taps_in_session)
     for i, b in enumerate(boards):
         frequency = 400 + 150 * (column + i)[:, None]
         raw[f"audio_{b}"] = 800 * np.sin(2 * np.pi * frequency * t) * np.exp(-t * 300) * (1 + row[:, None] / 4)
