@@ -130,6 +130,7 @@ def test_skipped_square_marks_the_whole_row_low(tmp_path, monkeypatch):
     affected = [row for row in rows if row["label"].endswith("_01")]
     assert len(affected) == 6
     assert all(row["confidence"] == "low" and "row has 3 detected squares" in row["reason"] for row in affected)
+    assert all("row has 3 matched squares" in row["reason"] for row in affected)
 
 
 def test_order_checks_flag_a_shift_even_with_the_expected_square_count():

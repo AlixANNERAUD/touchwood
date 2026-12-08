@@ -113,8 +113,9 @@ Method:
    the model, or more than 0.5 ms from the other taps of the square. low: more than 5
    standard deviations from the model, or a square with an unexpected number of taps.
    With shared time, confidence is also low for each tap in a row with an unexpected
-   square count, when the other rows strongly support a one-column shift, or for a time
-   difference greater than the board spacing allows at 350 m/s plus 0.35 ms of onset allowance.
+   detected or matched square count, when the other rows strongly support a one-column
+   shift, or for a time difference greater than the board spacing allows at 350 m/s
+   plus 0.35 ms of onset allowance.
 
 Limitations:
 
@@ -140,6 +141,7 @@ import csv
 import glob
 import itertools
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -864,6 +866,7 @@ def main() -> None:
     waveform_check(boards, squares, match, grid, args)
 
     # Labels and confidence.
+    matched_by_row = Counter(grid[match[match >= 0], 1])
     kept_rows, used = [], set()
     for square_events, j, c in zip(squares, match, cost):
         if j < 0:
@@ -880,6 +883,9 @@ def main() -> None:
             unusual_row = shared_clock and counts_by_row[row] != args.columns
             if unusual_row:
                 notes.append(f"row has {counts_by_row[row]} detected squares, expected {args.columns}")
+            unmatched_position = shared_clock and matched_by_row[row] != args.columns
+            if unmatched_position:
+                notes.append(f"row has {matched_by_row[row]} matched squares, expected {args.columns}")
             shifted_row = row in shifted_rows
             if shifted_row:
                 notes.append("other rows support a one-column shift")
@@ -904,6 +910,7 @@ def main() -> None:
                 z > 5
                 or len(square_events) != args.taps
                 or unusual_row
+                or unmatched_position
                 or shifted_row
                 or excessive_delay
                 or row in regrouped
