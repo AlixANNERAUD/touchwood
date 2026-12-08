@@ -36,6 +36,23 @@ def test_recordings_without_sync_frames_still_load(tmp_path):
     assert "audio_A" in raw and np.isfinite(raw["t_A"]).all() and np.isfinite(raw["t_B"]).all()
 
 
+def test_recording_with_empty_sync_arrays_uses_host_time(tmp_path):
+    rng = np.random.default_rng(12)
+    boards = {
+        name: board_arrays(rng, start_ms=start_ms, timer_ppm=0, taps=[0.6, 1.2], delay_ms=0, blocks=150)
+        for name, start_ms in (("A", 0), ("B", 28))
+    }
+    for fields in boards.values():
+        for name in fields:
+            if name.startswith("sync_"):
+                fields[name] = fields[name][:0]
+    write_take(tmp_path, "s1", "p00_00", "101010", boards)
+
+    raw, _ = load_recordings(tmp_path)
+    assert raw["time_source"].tolist() == ["host_arrival_time", "host_arrival_time"]
+    assert np.isfinite(raw["t_A"]).all() and np.isfinite(raw["t_B"]).all()
+
+
 def test_mixed_sync_and_host_time_does_not_mix_clocks(tmp_path):
     rng = np.random.default_rng(11)
     a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0, sync=True)

@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 from simulation import board_arrays, write_take
 
-from touchwood.dataset import load_recordings, prepare
+from touchwood import dataset
+from touchwood.dataset import IMU_PRE, load_recordings, prepare
 from touchwood.model import IMU_LEN
 
 
@@ -52,6 +53,23 @@ def test_take_without_imu_is_loadable_and_prepare_skips_it(tmp_path):
     raw, _ = load_recordings(tmp_path, boards=("A", "B"))
     assert "imu_A" not in raw
     assert "imu_A" not in prepare(raw, ("A", "B"), use_imu=True)
+
+
+def test_imu_fits_do_not_survive_the_take_when_an_array_dictionary_id_is_reused(tmp_path, monkeypatch):
+    rng = np.random.default_rng(52)
+    for offset in (0, 100, 200):
+        fields = _with_imu(
+            board_arrays(rng, start_ms=0, timer_ppm=0, taps=[1.0], delay_ms=0, blocks=150),
+            2400,
+        )
+        fields["imu_frame_timestamp"] += offset * 1000
+        fields["imu"][1000 - offset, 0] = 1000
+        write_take(tmp_path, "s1", "p00_00", f"{offset:06d}", {"A": fields})
+
+    # Simulate Python reusing the first dictionary's identifier after it is released.
+    monkeypatch.setattr(dataset, "id", lambda fields: int(fields["imu_frame_timestamp"][0] == 199_000), raising=False)
+    raw, _ = load_recordings(tmp_path)
+    assert np.argmax(raw["imu_A"][:, :, 0], axis=1).tolist() == [IMU_PRE] * 3
 
 
 def test_confidence_filter_and_sync_priority(tmp_path):

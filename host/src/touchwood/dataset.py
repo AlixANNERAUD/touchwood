@@ -134,7 +134,6 @@ def load_recordings(
     labels = sorted(set(labels))
     out = defaultdict(list)
     time_sources: list[str] = []
-    imu_maps: dict[int, tuple[np.ndarray, np.ndarray] | None] = {}
     rejected_gap = False
 
     def label_rows(session: str, label: str) -> list[dict[str, str]] | None:
@@ -164,7 +163,7 @@ def load_recordings(
         index = np.asarray(array_index, dtype=np.float64)
         block = np.clip(np.floor(index / BLOCK).astype(int), 0, len(sequence) - 1)
         offset = np.zeros(len(sequence), dtype=np.float64)
-        if "sync_seq" in data and "sync_block" in data:
+        if len(data.get("sync_seq", ())) and len(data.get("sync_block", ())):
             sync_sequence = np.asarray(data["sync_seq"], dtype=np.int64)
             sync_block = np.asarray(data["sync_block"], dtype=np.int64)
             order = np.argsort(sync_sequence)
@@ -204,6 +203,7 @@ def load_recordings(
         return np.pad(window, [(left, right), (0, 0)], mode="edge")
 
     for (session, label, stamp), per_board in kept.items():
+        imu_maps: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         files = {board: dict(np.load(per_board[board])) for board in boards}
         gap_reason = None
         for board in boards:
