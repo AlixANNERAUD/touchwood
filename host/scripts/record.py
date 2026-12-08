@@ -35,7 +35,7 @@ import serial
 from touchwood.protocol import TYPE_INFO, Decoder, encode
 from touchwood.recording import Take, consume_frame, lock_is_live, write_journal_header, write_journal_record
 from touchwood.sync import ALIGN_TOLERANCE_MS, align, fit_clock, usable
-from touchwood.taps import detect_onsets, match_onsets
+from touchwood.taps import GUIDED_POINT_LABEL, detect_guided_onsets, detect_onsets, match_onsets
 
 FS = 16_000
 SYNC_JITTER_WARN_US = 50.0  # a fast spread of the SOF times above this is not a USB host controller clock
@@ -143,10 +143,13 @@ class BoardReader(threading.Thread):
                         self.journal = None
             return self.take.finish()
 
-    def live_taps(self) -> int:
+    def live_taps(self, guided: bool = False) -> int:
         with self.lock:
             blocks = list(self.take.audio)
+            use_guided_detector = guided and len(self.take.sync_seq) > 0
         audio = np.concatenate(blocks) if blocks else np.empty(0, np.int16)
+        if use_guided_detector:
+            return len(detect_guided_onsets(audio, FS))
         if len(audio) <= self._live_processed:
             return len(self._live_onsets)
         if self._live_processed < FS // 2 and len(audio) > FS // 2:
@@ -193,9 +196,13 @@ def imu_expected(info: str) -> bool:
     return int(fields.get("imu_fs", "0")) > 0
 
 
-def check_take(takes: dict[str, Take], readers: dict, target: int | None) -> tuple[dict, list[str]]:
+def check_take(
+    takes: dict[str, Take], readers: dict, target: int | None, *, guided_point: bool = False
+) -> tuple[dict, list[str]]:
     """Quality report of one take. Returns (stats for takes.csv, list of warnings)."""
     stats, warnings, onsets = {}, [], {}
+    guided = guided_point and all(len(take.sync_seq) for take in takes.values())
+    detector = detect_guided_onsets if guided else detect_onsets
     for b, take in takes.items():
         audio, seq = take.audio, take.seq
         dropped = int(np.sum(np.diff(seq.astype(np.int64)) - 1)) if len(seq) > 1 else 0
@@ -210,7 +217,7 @@ def check_take(takes: dict[str, Take], readers: dict, target: int | None) -> tup
         if take.imu_overruns:
             warnings.append(f"board {b}: IMU FIFO overrun in {take.imu_overruns} frames (firmware too slow)")
         clipped = float(np.mean(np.abs(audio.astype(np.int32)) >= 32000)) if len(audio) else 0.0
-        onsets[b] = detect_onsets(audio, FS)
+        onsets[b] = detector(audio, FS)
         stats[f"taps_{b}"], stats[f"dropped_{b}"] = len(onsets[b]), dropped
         if len(audio) == 0:
             warnings.append(f"board {b}: no audio received (firmware? cable?)")
@@ -218,7 +225,7 @@ def check_take(takes: dict[str, Take], readers: dict, target: int | None) -> tup
             warnings.append(f"board {b}: {dropped} dropped blocks (USB too slow, close other apps)")
         if clipped > 1e-4:
             warnings.append(f"board {b}: clipping on {clipped:.2%} of samples (tap softer)")
-        if target and abs(len(onsets[b]) - target) > max(2, target // 10):
+        if target and abs(len(onsets[b]) - target) > (0 if guided else max(2, target // 10)):
             warnings.append(f"board {b}: {len(onsets[b])} taps detected, {target} expected (double taps? too soft?)")
     clocks = {}
     for b, take in takes.items():
@@ -423,6 +430,7 @@ def record_one(
             raise
     t_end = time.monotonic() + args.seconds
     first = next(iter(readers.values()))
+    guided_point = prompt and GUIDED_POINT_LABEL.fullmatch(label) is not None
     interrupted = False
     take_note = ""
     try:
@@ -433,7 +441,7 @@ def record_one(
                 print(f"\n  WARNING board {errors[0][0]} disconnected: {errors[0][1]}")
                 take_note = f"board {errors[0][0]} disconnected"
                 break
-            n = first.live_taps()
+            n = first.live_taps(guided=guided_point)
             print(f"\r  recording {label}: {n} taps, {t_end - time.monotonic():4.1f} s left ", end="", flush=True)
             if prompt and args.taps and n >= args.taps:
                 time.sleep(1.0)
@@ -555,7 +563,7 @@ def main() -> None:
                 takes, interrupted, stamp, journals, take_note = record_one(
                     label, readers, args, prompt=guided, session_dir=session_dir
                 )
-                stats, warnings = check_take(takes, readers, args.taps if guided else None)
+                stats, warnings = check_take(takes, readers, args.taps if guided else None, guided_point=bool(grid))
                 print("  " + ", ".join(f"{k}={v}" for k, v in stats.items()))
                 for w in warnings:
                     print("  ⚠", w)

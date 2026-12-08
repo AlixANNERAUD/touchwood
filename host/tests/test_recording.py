@@ -5,10 +5,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from simulation import board_arrays, write_take
 
+from touchwood.dataset import load_recordings
 from touchwood.protocol import FLAG_OVERRUN, SYNC, TYPE_AUDIO, TYPE_IMU, TYPE_SYNC, Decoder, encode
 from touchwood.recording import Take, consume_frame, read_journal, write_journal_header, write_journal_record
-from touchwood.taps import pair_onsets
+from touchwood.taps import detect_onsets, pair_onsets
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 import record
@@ -36,6 +38,35 @@ def test_pair_onsets_matches_reference_on_random_inputs():
             a = np.sort(rng.integers(0, 100_000, count))
             b = np.sort(rng.integers(0, 100_000, count))
             np.testing.assert_array_equal(pair_onsets(a, b), old_pair_onsets(a, b))
+
+
+def test_guided_quality_check_and_loader_reject_table_ringing(tmp_path):
+    generator = np.random.default_rng(42)
+    seconds = (0.6, 1.55, 2.45, 3.4, 4.3)
+    frames = {}
+    takes = {}
+    for board, start_ms in (("A", 0), ("B", 28)):
+        fields = board_arrays(generator, start_ms=start_ms, timer_ppm=0, taps=list(seconds), delay_ms=0, blocks=320)
+        ringing_time = np.arange(800) / 16000
+        ringing = (2000 * np.sin(2 * np.pi * 140 * ringing_time) * np.exp(-ringing_time / 0.02)).astype(np.int16)
+        for tap in seconds:
+            for echo in (0.13, 0.26, 0.39):
+                sample = round((tap + echo - start_ms / 1000) * 16000)
+                fields["audio"][sample : sample + len(ringing)] += ringing
+        assert len(detect_onsets(fields["audio"])) > len(seconds)
+        frames[board] = fields
+        takes[board] = Take().finish()
+        for name, value in fields.items():
+            if name not in ("fs", "info"):
+                setattr(takes[board], name, value)
+    readers = {board: SimpleNamespace(info=fields["info"]) for board, fields in frames.items()}
+    quality, warnings = record.check_take(takes, readers, len(seconds), guided_point=True)
+    assert quality["taps_A"] == quality["taps_B"] == quality["paired"] == len(seconds)
+    assert not any("taps detected" in warning for warning in warnings)
+    write_take(tmp_path, "guided", "p01_02", "150001", frames)
+    raw, labels = load_recordings(tmp_path, drop_invalid_imu=False)
+    assert labels == ["p01_02"]
+    assert len(raw["y"]) == quality["paired"]
 
 
 def test_journal_replay_preserves_take_fields(tmp_path):

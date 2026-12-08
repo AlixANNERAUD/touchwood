@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
+from scipy.signal import butter, find_peaks, sosfiltfilt
+
+GUIDED_HIGH_PASS_HZ = 300  # The table rings below 200 Hz.
+GUIDED_IMPACT_DB = 35.0  # The high-pass peak must stand above the background noise.
+GUIDED_MIN_SPACING_S = 0.15  # Merge closely spaced peaks from the same impact.
+GUIDED_RINGING_S = 0.5
+GUIDED_RINGING_DROP_DB = 18.0  # Reject much weaker peaks during the decay of a detected impact.
+GUIDED_ONSET_SEARCH_S = 0.03  # Allow the high-pass peak to follow the initial broadband rise.
+GUIDED_POINT_LABEL = re.compile(r"p\d+_\d+")
 
 
 def frame_energy(x: np.ndarray, hop: int = 32) -> np.ndarray:
@@ -32,6 +43,36 @@ def detect_onsets(
         if t - last >= refractory_s * fs:
             onsets.append(t)
             last = t
+    return np.asarray(onsets, dtype=int)
+
+
+def detect_guided_onsets(x: np.ndarray, fs: int = 16_000, hop: int = 32) -> np.ndarray:
+    """Find impacts in one guided recording and suppress the table's ringing."""
+    if len(x) < hop * 3:
+        return np.empty(0, dtype=int)
+    high_pass = butter(4, GUIDED_HIGH_PASS_HZ, "highpass", fs=fs, output="sos")
+    energy = 10 * np.log10(frame_energy(sosfiltfilt(high_pass, x), hop) + 1e-9)
+    floor = np.median(energy)
+    peaks, _ = find_peaks(energy, height=floor + GUIDED_IMPACT_DB, distance=max(1, GUIDED_MIN_SPACING_S * fs / hop))
+    broadband = 10 * np.log10(frame_energy(x, hop) + 1e-9)
+    above = broadband > np.median(broadband) + 15.0
+    rises = np.flatnonzero(above & ~np.r_[False, above[:-1]])
+    onsets = []
+    previous = None
+    for peak in peaks:
+        if (
+            previous is not None
+            and (peak - previous) * hop < GUIDED_RINGING_S * fs
+            and energy[peak] < energy[previous] - GUIDED_RINGING_DROP_DB
+        ):
+            continue
+        # Use the unfiltered rise near the peak to avoid a tail before the impact from the filter.
+        search = int(GUIDED_ONSET_SEARCH_S * fs / hop)
+        start = max(0, peak - search)
+        earlier_rises = rises[(rises >= start) & (rises <= peak)]
+        frame = earlier_rises[0] if len(earlier_rises) else peak
+        onsets.append(frame * hop)
+        previous = peak
     return np.asarray(onsets, dtype=int)
 
 

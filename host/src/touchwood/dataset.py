@@ -25,7 +25,7 @@ import numpy as np
 
 from .model import AUDIO_LEN, IMU_AXES, IMU_LEN
 from .sync import BLOCK, align, fit_take, lower_envelope_fit, usable
-from .taps import cut_windows, detect_onsets, match_onsets
+from .taps import GUIDED_POINT_LABEL, cut_windows, detect_guided_onsets, detect_onsets, match_onsets
 
 FS = 16_000
 PRE = 80  # samples kept before the onset (5 ms)
@@ -91,7 +91,9 @@ def load_recordings(
     the loader requires every take to contain all boards found in the selected folders.
 
     A ``<label>_labels.csv`` file next to a take defines each tap and its per-board onset. This
-    supports continuous takes. Other takes use onset detection and matching. IMU windows start
+    supports continuous takes. Other takes use onset detection and matching. For guided
+    point takes with sync frames on every board, the detector filters the table ringing
+    before it finds the impacts. IMU windows start
     ``IMU_PRE`` samples before the audio onset and contain ``IMU_LEN`` samples. A missing window
     is filled with NaN. The timestamp fits align audio and IMU to about two IMU samples. Boards
     without IMU fields have no IMU output. Takes with sequence gaps are rejected.
@@ -241,7 +243,11 @@ def load_recordings(
             if unknown:
                 raise ValueError(f"{session}/{label}_{stamp}: unknown confidence values {unknown}")
         else:
-            detected = {board: detect_onsets(signal, FS) for board, signal in audio.items()}
+            guided = GUIDED_POINT_LABEL.fullmatch(label) and all(
+                len(data.get("sync_seq", ())) for data in files.values()
+            )
+            detector = detect_guided_onsets if guided else detect_onsets
+            detected = {board: detector(signal, FS) for board, signal in audio.items()}
             onsets = match_onsets(detected, FS, tol_s)
             point_labels = np.full(len(onsets[boards[0]]), label)
             confidence = np.full(len(point_labels), "ungraded")
