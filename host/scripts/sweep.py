@@ -8,8 +8,8 @@
 
 A configuration is a board subset, a sensor choice (microphone, IMU, both), the use of time
 differences between the boards, a zone grid, a model and a training fraction. A unit of work is a configuration, a
-seed and an outer fold or held-out session. Each unit writes one JSON file under `--output`. A unit with a result
-file is skipped: run the same command again to continue after a stop.
+seed and an outer fold, held-out session or held-out condition. Each unit writes one JSON file under `--output`.
+Run the same command again to continue after a stop. A unit with a valid result file is skipped.
 
 Every process of one sweep must use the same options (data, zones, models, sensors, time
 differences, skip-missing, seeds, folds, test session, training fractions, epochs, quick). Only `--shard`,
@@ -199,12 +199,12 @@ def print_grid(grid: S.Grid) -> None:
             print(f"  {count} configuration(s) {title}: {reason}")
 
 
-def print_listing(grid, units, plan, output, workers, shard, shards, skip_missing) -> None:
+def print_listing(grid, units, plan, output, workers, shard, shards, skip_missing, *, tap_selection) -> None:
     print_grid(grid)
     if grid.missing and not skip_missing:
         print("a run stops with an error until you request fewer sensors, or give --skip-missing")
     mine = S.shard_units(units, plan, shard, shards)
-    todo, done = S.pending_units(mine, output)
+    todo, done = S.pending_units(mine, output, tap_selection=tap_selection)
     measured = S.measured_unit_seconds(output)
     print(f"units in the sweep: {len(units)}")
     print(f"units in shard {shard} of {shards}: {len(mine)} ({done} done, {len(todo)} to run)")
@@ -267,28 +267,40 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     try:
         units = S.build_units(grid.configurations, plan, dataset)
+        if arguments.list:
+            print_listing(
+                grid,
+                units,
+                plan,
+                output,
+                arguments.workers,
+                arguments.shard,
+                arguments.shards,
+                arguments.skip_missing,
+                tap_selection=dataset.tap_selection,
+            )
+            return 0
     except ValueError as error:  # for example too few taps per zone for the outer folds
         print(error, file=sys.stderr)
         return 2
-    if arguments.list:
-        print_listing(
-            grid, units, plan, output, arguments.workers, arguments.shard, arguments.shards, arguments.skip_missing
-        )
-        return 0
     print_grid(grid)
     mine = S.shard_units(units, plan, arguments.shard, arguments.shards)
     started_at = process_start if arguments.started_at is None else arguments.started_at
-    report = S.run(
-        dataset,
-        mine,
-        plan,
-        output,
-        arguments.workers,
-        arguments.stop_after,
-        arguments.log_every,
-        started_at=started_at,
-        units_per_worker=arguments.units_per_worker or None,
-    )
+    try:
+        report = S.run(
+            dataset,
+            mine,
+            plan,
+            output,
+            arguments.workers,
+            arguments.stop_after,
+            arguments.log_every,
+            started_at=started_at,
+            units_per_worker=arguments.units_per_worker or None,
+        )
+    except S.TapSelectionMismatch as error:
+        print(error, file=sys.stderr)
+        return 2
     print(
         f"done {report.done}, already done {report.skipped}, failed {len(report.failed)}, not started {report.not_started}"
     )

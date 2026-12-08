@@ -74,6 +74,28 @@ def write_fake(folder, result):
     path.write_text(json.dumps(result))
 
 
+@pytest.mark.parametrize(
+    "selection",
+    [{"conditions": ["knuckle"]}, {"condition_aliases": {"finger": "knuckle"}}, {"min_confidence": "high"}],
+)
+def test_summary_rejects_mixed_selections_before_deduplication(summarise, tmp_path, selection):
+    legacy = fake_result(folds=1)
+    write_fake(tmp_path / "legacy", legacy)
+    write_fake(tmp_path / "filtered", dict(legacy, dataset=selection))
+    with pytest.raises(SystemExit, match="tap selection mismatch"):
+        summarise.read_units([tmp_path / "legacy", tmp_path / "filtered"])
+    write_fake(tmp_path / "legacy", dict(fake_result(model="logreg"), dataset=selection))
+    with pytest.raises(SystemExit, match="tap selection mismatch"):
+        summarise.read_units([tmp_path / "legacy"])
+
+
+def test_summary_accepts_legacy_and_explicit_default_selection(summarise, tmp_path):
+    write_fake(tmp_path, fake_result(fold=0))
+    defaults = {"conditions": None, "condition_aliases": {}, "min_confidence": "low"}
+    write_fake(tmp_path, dict(fake_result(fold=1), dataset=defaults))
+    assert len(summarise.read_units([tmp_path])) == 2
+
+
 def test_only_complete_configurations_are_ranked_and_a_single_unit_has_no_spread(summarise, tmp_path):
     for fold in range(2):  # complete: 2 folds x 1 seed
         within = fake_result(fold=fold, accuracy=0.6)
@@ -133,7 +155,7 @@ def test_cross_session_table_matches_configurations_and_keeps_directions_separat
     write_cross("first", "second", ("B",), 0.98, zones="16x8", seeds=2)
     units = summarise.read_units([tmp_path])
     configurations = summarise.per_configuration(units)
-    table = summarise.cross_session_table(configurations).set_index(["test_session", "zones"])
+    table = summarise.held_out_table(configurations, "session").set_index(["test_session", "zones"])
     row = table.loc[("second", "4x2")]
     assert row["train_sessions"] == "first"
     assert (row["configurations"], row["cross_best"], row["cross_mean"]) == pytest.approx((3, 0.9, 1.7 / 3))
@@ -151,6 +173,43 @@ def test_cross_session_table_matches_configurations_and_keeps_directions_separat
     cross = units[units["test_session"] != ""]
     cross_only = summarise.render(cross, summarise.per_configuration(cross))
     assert "## Cross-session evaluation" in cross_only and "## Number of boards" not in cross_only
+
+
+def test_held_out_condition_summary_reports_single_tap_accuracy_and_matches_outer_folds(summarise, tmp_path):
+    def write_condition(condition, boards, accuracy, *, zones="4x2", seeds=1):
+        result = fake_result(boards=boards, zones=zones, accuracy=accuracy, fold=None, folds=0)
+        name, _ = result["unit"].split("/")
+        result.update(unit=f"{name}/seed0-test-condition-{condition}", test_condition=condition, requested_seeds=seeds)
+        write_fake(tmp_path, result)
+
+    write_fake(tmp_path, fake_result(boards=("A",), folds=1, accuracy=0.8))
+    write_fake(tmp_path, fake_result(boards=("A",), folds=1, accuracy=0.6, zones="16x8"))
+    write_condition("knuckle", ("A",), 0.3)
+    write_condition("knuckle", ("B",), 0.4)
+    write_condition("knuckle", ("C",), 0.99, seeds=2)
+    write_condition("finger", ("A",), 0.5)
+    write_condition("finger", ("A",), 0.2, zones="16x8")
+
+    units = summarise.read_units([tmp_path])
+    configurations = summarise.per_configuration(units)
+    table = summarise.held_out_table(configurations, "condition").set_index(["test_condition", "zones"])
+    row = table.loc[("knuckle", "4x2")]
+    assert (row["configurations"], row["cross_best"], row["cross_mean"]) == pytest.approx((2, 0.4, 0.35))
+    assert (row["matched"], row["matched_cross_mean"], row["within_mean"]) == pytest.approx((1, 0.3, 0.8))
+    assert table.loc[("finger", "4x2"), "cross_best"] == 0.5
+
+    summary = summarise.render(units, configurations)
+    assert "units: 7, configurations: 7" in summary and "incomplete configurations: 1" in summary
+    _, section = summary.split("## Held-out condition evaluation")
+    assert "0.350" in section and "0.800" in section and "0.990" not in section
+    assert "outer-fold baseline for 16x8 uses the twin-tap split" in section
+    assert summarise.SEEN_SQUARE_CAVEAT in summary
+
+    held_out = units[units["test_condition"] != ""]
+    condition_only = summarise.render(held_out, summarise.per_configuration(held_out))
+    assert "units: 5, configurations: 5" in condition_only and "incomplete configurations: 1" in condition_only
+    assert "## Held-out condition evaluation" in condition_only and "0.350" in condition_only
+    assert "## Single taps and double taps" not in condition_only and "## Number of boards" not in condition_only
 
 
 def test_double_tap_summary_keeps_test_conditions_separate_and_weights_by_pair_count(summarise, tmp_path):

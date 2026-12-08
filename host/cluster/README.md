@@ -89,11 +89,11 @@ Session 1 measures time differences from host arrival times. Session 2 uses USB 
 
 ### Tap conditions and confidence
 
-The loader reads each take's condition from the matching label and stamp in the session's `takes.csv`. A missing condition has the value `unknown`. By default, the sweep uses all conditions except `none`. The loader already skips noise takes.
+The loader reads each take's condition from the matching label and stamp in the session's `takes.csv`. A missing condition has the value `unknown`. By default, the sweep uses all conditions except `none`. The current two sessions include 256 `screwdriver_handle` taps out of 2177 taps. The loader skips noise takes.
 
-Use `--conditions knuckle,finger` to select conditions. Use `--condition-alias finger=knuckle` to treat `finger` as `knuckle` during selection and evaluation. The operator thinks the taps recorded as `finger` in session 1 were knuckle taps and is uncertain. Use the alias when you want to test that assumption. You can give one alias per recorded condition, and each tap uses at most one alias. Use the effective names in `--conditions` and `--test-condition`.
+Use `--conditions knuckle,finger` to select the hand taps. For taps recorded as knuckle only, use `--conditions knuckle`. The operator thinks the taps recorded as `finger` in session 1 were knuckle taps and is uncertain. To include those taps under that assumption, use `--conditions knuckle --condition-alias finger=knuckle`. You can give one alias per recorded condition, and each tap uses at most one alias. Use recorded names as alias sources. Use the effective names in `--conditions` and `--test-condition`.
 
-With `--min-confidence medium`, the sweep keeps medium and high confidence taps. With `high`, it keeps high confidence taps. The default `low` keeps every grade. Taps without a grade, such as guided taps, have the value `ungraded` and pass every threshold.
+With `--min-confidence medium`, the sweep keeps medium and high confidence taps. With `high`, it keeps high confidence taps. The default `low` keeps every grade. Taps without a grade have the value `ungraded` and pass every threshold. All 256 taps in session 1 have a grade (234 high, 21 medium, 1 low). In the current data, only the 167 guided taps in session 2 are ungraded.
 
 Use `--test-condition` to test on every eligible tap of one condition. The other selected conditions supply the training taps. The inner folds and the validation set for CNN early stopping use only training taps and group by point. The rules for a grid with one training point per zone are the same as for `--test-session`. Each configuration and seed has one unit. The key ends in `seed<seed>-test-condition-<name>`. This mode uses the full training set and rejects `--test-session` and `--train-fractions`.
 
@@ -103,7 +103,7 @@ Use `--test-condition` to test on every eligible tap of one condition. The other
     --test-condition screwdriver_handle
 ```
 
-Each result records the effective training and test conditions and the selection options. Use a new output folder when you change `--conditions`, `--condition-alias` or `--min-confidence`. The filters do not change the unit keys, so reusing a folder can skip changed units. Merge only folders that use the same recordings and filters.
+Each result records the effective training and test conditions and the selection options. Use a new output folder when you change `--conditions`, `--condition-alias` or `--min-confidence`. The sweep and the summary stop if the recorded selection options differ. Result files without these options use the defaults. When you merge results, use folders with the same recordings.
 
 ### Double-tap evaluation
 
@@ -189,6 +189,8 @@ The command writes three files into the result folder:
 To merge folders from several runs, give all of them: `summarise_sweep.py results/run1 results/run2 --output results/all`.
 
 The double-tap table in `summary.md` compares the single-tap and double-tap accuracy on the same taps. It shows each zone grid and model with eligible pairs, with separate rows for each training fraction and held-out session or condition. Each configuration must be complete. Its accuracy counts all its scored pairs across folds and seeds. The table gives equal weight to each configuration in a row.
+
+The held-out condition table reports the best and mean accuracy of complete configurations by test condition, zone grid and model. When the input also contains outer-fold results, it compares accuracy for the matching configurations. The outer folds pool the selected conditions. The summary shows unit counts and incomplete configuration counts across all evaluation modes.
 
 ## Time estimate
 

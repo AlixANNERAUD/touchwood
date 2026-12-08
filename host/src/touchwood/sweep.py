@@ -223,6 +223,20 @@ class MissingDataError(ValueError):
     """A requested sensor or time difference is not in the data."""
 
 
+class TapSelectionMismatch(ValueError):
+    """A result folder contains files written with different tap selection options."""
+
+
+def tap_selection_options(metadata: dict) -> dict:
+    """Read the recorded selection options, using the defaults for older results."""
+    conditions = metadata.get("conditions")
+    return {
+        "conditions": sorted(set(conditions)) if conditions is not None else None,
+        "condition_aliases": metadata.get("condition_aliases", {}),
+        "min_confidence": metadata.get("min_confidence", "low"),
+    }
+
+
 @dataclass
 class Grid:
     """The configurations of a sweep, and the ones left out with the reason.
@@ -665,9 +679,25 @@ class Dataset:
         if min_confidence not in CONFIDENCE_LEVELS:
             raise ValueError(f"min_confidence must be one of {', '.join(CONFIDENCE_LEVELS)}")
         aliases = dict(condition_aliases or {})
-        self.tap_selection = {"conditions": conditions, "condition_aliases": aliases, "min_confidence": min_confidence}
+        self.tap_selection = tap_selection_options(
+            {"conditions": conditions, "condition_aliases": aliases, "min_confidence": min_confidence}
+        )
         recorded = raw.get("condition", np.full(len(raw["y"]), "unknown"))
+        unknown_sources = sorted(aliases.keys() - set(recorded))
+        if unknown_sources:
+            raise ValueError(
+                f"unknown condition alias sources: {', '.join(unknown_sources)}. "
+                f"Recorded conditions: {', '.join(sorted(set(recorded)))}"
+            )
         effective = np.asarray([aliases.get(name, name) for name in recorded], dtype=str)
+        if conditions is not None:
+            available = set(effective)
+            unknown_conditions = sorted(set(conditions) - available)
+            if unknown_conditions:
+                raise ValueError(
+                    f"unknown selected conditions: {', '.join(unknown_conditions)}. "
+                    f"Available conditions after aliases: {', '.join(sorted(available))}"
+                )
         selected = effective != "none" if conditions is None else np.isin(effective, conditions)
         if "confidence" in raw:
             selected &= confidence_mask(raw["confidence"], min_confidence)
@@ -1488,6 +1518,15 @@ def read_result(path: Path) -> dict | None:
     return result
 
 
+def check_result_tap_selection(path: Path, result: dict, expected: dict) -> None:
+    recorded = tap_selection_options(result.get("dataset", {}))
+    if recorded != expected:
+        raise TapSelectionMismatch(
+            f"tap selection mismatch in {path}. Recorded {recorded}, requested {expected}. "
+            "Use the same condition and confidence options or choose a new output folder."
+        )
+
+
 # --------------------------------------------------------------------------- execution
 
 
@@ -1511,8 +1550,11 @@ def _work(unit: Unit) -> tuple[str, float, str | None]:
     started = time.perf_counter()
     try:
         path = unit.path(_WORKER.output)
-        if read_result(path) is None:
+        result = read_result(path)
+        if result is None:
             write_result(path, evaluate_unit(_WORKER.dataset, unit, _WORKER.plan))
+        else:
+            check_result_tap_selection(path, result, _WORKER.dataset.tap_selection)
     except Exception as error:  # noqa: BLE001 - one failed unit must not stop the others
         return unit.key, time.perf_counter() - started, f"{type(error).__name__}: {error}"
     return unit.key, time.perf_counter() - started, None
@@ -1526,12 +1568,20 @@ class RunReport:
     not_started: int = 0
 
 
-def pending_units(units: list[Unit], output: Path) -> tuple[list[Unit], int]:
+def pending_units(units: list[Unit], output: Path, *, tap_selection: dict | None = None) -> tuple[list[Unit], int]:
     """The units without a valid result file, and the number of units with one.
 
     A file that is partial or corrupt does not count: its unit runs again.
+    Every readable result in the output folder must use the requested tap selection.
     """
-    todo = [u for u in units if read_result(u.path(output)) is None]
+    selection = tap_selection_options(tap_selection or {})
+    completed = set()
+    for path in Path(output).glob("*/*.json"):
+        result = read_result(path)
+        if result is not None:
+            check_result_tap_selection(path, result, selection)
+            completed.add(path)
+    todo = [unit for unit in units if unit.path(output) not in completed]
     return todo, len(units) - len(todo)
 
 
@@ -1563,7 +1613,7 @@ def run(
     """
     job_start = time.time() if started_at is None else started_at
     output = Path(output)
-    todo, skipped = pending_units(units, output)
+    todo, skipped = pending_units(units, output, tap_selection=dataset.tap_selection)
     report = RunReport(skipped=skipped)
     log(f"{len(units)} units in this run, {skipped} already done, {len(todo)} to run, {workers} worker(s)")
     started = time.monotonic()

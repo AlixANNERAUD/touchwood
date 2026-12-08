@@ -679,6 +679,21 @@ def test_condition_command_line_rejects_conflicting_options(monkeypatch, capsys)
     assert "--test-condition and --train-fractions cannot be used together" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("option", "value", "message"),
+    [
+        ("--conditions", "knukle,screwdriver_handle", "unknown selected conditions: knukle"),
+        ("--condition-alias", "knukle=knuckle", "unknown condition alias sources: knukle"),
+    ],
+)
+def test_unknown_conditions_are_rejected(monkeypatch, capsys, option, value, message):
+    script = sweep_script()
+    dataset = make_dataset(boards=("A",), conditions=("knuckle", "screwdriver_handle"))
+    monkeypatch.setattr(S, "load_raw", lambda _: (dataset.raw, dataset.labels))
+    assert script.main(["--list", option, value]) == 2
+    assert message in capsys.readouterr().err
+
+
 def test_taps_split_across_outer_folds_cannot_form_test_pairs(monkeypatch):
     dataset = make_dataset(boards=("A",), conditions=("knuckle",))
     even = np.arange(0, dataset.taps, 2)
@@ -722,6 +737,47 @@ def test_a_restart_skips_the_existing_results(dataset, tmp_path):
     assert (third.done, third.skipped) == (1, len(units) - 1)
     assert removed.exists()
     assert not list(tmp_path.glob("*/.*.part"))  # no half-written file stays
+
+
+def test_resume_and_listing_reject_different_tap_selection(tmp_path, monkeypatch, capsys):
+    script = sweep_script()
+    dataset = make_dataset(boards=("A",), conditions=("knuckle", "finger", "screwdriver_handle"))
+    monkeypatch.setattr(S, "load_raw", lambda _: (dataset.raw, dataset.labels))
+    arguments = [
+        "--test-condition",
+        "knuckle",
+        "--seeds",
+        "1",
+        "--sensors",
+        "microphone",
+        "--models",
+        "knn",
+        "--output",
+        str(tmp_path),
+    ]
+    assert script.main(arguments) == 0
+    (result,) = tmp_path.glob("*/*.json")
+    original = result.read_bytes()
+    for changed in (
+        ["--condition-alias", "finger=knuckle"],
+        ["--min-confidence", "high"],
+        ["--conditions", "knuckle,finger"],
+    ):
+        for mode in ([], ["--list"]):
+            assert script.main([*arguments, *changed, *mode]) == 2
+            assert "tap selection mismatch" in capsys.readouterr().err
+            assert result.read_bytes() == original
+    # Even a different model cannot add incompatible results to the folder.
+    arguments[arguments.index("knn")] = "logreg"
+    assert script.main([*arguments, "--min-confidence", "high"]) == 2
+    assert "tap selection mismatch" in capsys.readouterr().err
+    assert list(tmp_path.glob("*/*.json")) == [result]
+
+
+def test_resume_treats_missing_tap_selection_as_default(dataset, tmp_path):
+    (unit, other) = cheap_units(dataset)[:2]
+    S.write_result(unit.path(tmp_path), {"accuracy": 1.0, "confusion_matrix": [[1]], "dataset": {"taps": 256}})
+    assert S.pending_units([unit, other], tmp_path, tap_selection=dataset.tap_selection) == ([other], 1)
 
 
 def test_a_stopped_run_continues_where_it_stopped(dataset, tmp_path):

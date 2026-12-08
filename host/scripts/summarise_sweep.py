@@ -4,7 +4,7 @@
     uv run python scripts/summarise_sweep.py results/node0 results/node1 --output results/summary
 
 Files written to `--output` (default: the first result folder):
-- `units.csv`: one row per unit (configuration, seed, outer fold or held-out session);
+- `units.csv`: one row per unit (configuration, seed, outer fold, held-out session or held-out condition);
 - `configurations.csv`: one row per configuration, with the mean and the spread of the
   accuracy and of the balanced accuracy over its units, sorted by mean accuracy;
 - `learning_curve.csv`: the learning-curve table of `summary.md`, written only when a result has a
@@ -12,8 +12,8 @@ Files written to `--output` (default: the first result folder):
 - `summary.md`: the best configurations, the comparison tables and the learning curve. They use only
   the complete configurations (all outer folds and seeds done). The incomplete ones stay in
   `configurations.csv` with `complete` false. The rankings and the comparisons use the training
-  fraction 1 only. The learning curve compares the fractions. A cross-session table shows
-  the results for each held-out session and the within-session results for matching configurations.
+  fraction 1 only. The learning curve compares the fractions. The held-out tables compare
+  session and condition results with outer-fold results for matching configurations.
   The double-tap table compares single-tap and double-tap scores on the same taps.
 
 A result file that is partial or corrupt is ignored and counted in the output.
@@ -28,6 +28,8 @@ import json
 from pathlib import Path
 
 import pandas as pd
+
+from touchwood.sweep import tap_selection_options
 
 METRICS = ("accuracy", "balanced_accuracy")
 KEYS = ["zones", "model", "boards", "sensors", "time_differences", "train_fraction"]
@@ -52,6 +54,8 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
     """
     rows = {}
     ignored = 0
+    expected_selection = None
+    first_path = None
     for folder in folders:
         for path in sorted(Path(folder).glob("*/*.json")):
             try:
@@ -91,9 +95,19 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
                     "seconds": result["seconds"],
                     "quick": result.get("quick", False),
                 }
-                rows[result["unit"]] = row
+                selection = tap_selection_options(result.get("dataset", {}))
             except (OSError, ValueError, KeyError, TypeError):
                 ignored += 1
+                continue
+            if expected_selection is None:
+                first_path, expected_selection = path, selection
+            elif selection != expected_selection:
+                raise SystemExit(
+                    f"tap selection mismatch between {first_path} and {path}. "
+                    f"Found {expected_selection} and {selection}. "
+                    "Merge only results with the same condition and confidence options."
+                )
+            rows[result["unit"]] = row
     if not rows:
         raise SystemExit(f"no valid result file found ({ignored} ignored)")
     frame = pd.DataFrame(list(rows.values()))
@@ -226,13 +240,14 @@ def learning_curve(units: pd.DataFrame, configurations: pd.DataFrame) -> pd.Data
     return pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
 
 
-def cross_session_table(configurations: pd.DataFrame) -> pd.DataFrame:
-    """Best and mean cross-session accuracy, with a comparison on matching configurations."""
+def held_out_table(configurations: pd.DataFrame, kind: str) -> pd.DataFrame:
+    """Best and mean held-out accuracy and outer-fold accuracy for matching configurations."""
+    test_field = f"test_{kind}"
     complete = configurations[configurations["complete"] & (configurations["train_fraction"] == 1.0)]
-    cross = complete[complete["test_session"] != ""]
+    cross = complete[complete[test_field] != ""]
     baseline = complete[within_folds(complete)][KEYS + ["accuracy_mean"]]
     paired = cross.merge(baseline, on=KEYS, suffixes=("", "_within"))
-    groups = SESSION_KEYS + ["zones", "model"]
+    groups = (SESSION_KEYS if kind == "session" else [test_field]) + ["zones", "model"]
     all_results = cross.groupby(groups).agg(
         configurations=("accuracy_mean", "size"),
         cross_best=("accuracy_mean", "max"),
@@ -247,7 +262,8 @@ def cross_session_table(configurations: pd.DataFrame) -> pd.DataFrame:
     )
     table = all_results.join(matched_results).reset_index()
     table["matched"] = table["matched"].fillna(0).astype(int)
-    table["train_sessions"] = table["train_sessions"].map(lambda names: ", ".join(json.loads(names)))
+    if kind == "session":
+        table["train_sessions"] = table["train_sessions"].map(lambda names: ", ".join(json.loads(names)))
     return table
 
 
@@ -281,25 +297,28 @@ def table_block(table: pd.DataFrame) -> list[str]:
     return lines
 
 
-def cross_session_block(units: pd.DataFrame, configurations: pd.DataFrame) -> list[str]:
-    """The cross-session section, if the inputs have any cross-session results."""
-    if not (configurations["test_session"] != "").any():
+def held_out_block(units: pd.DataFrame, configurations: pd.DataFrame, kind: str) -> list[str]:
+    """Show held-out results when the inputs include this evaluation."""
+    test_field = f"test_{kind}"
+    held_out = units[test_field] != ""
+    if not held_out.any():
         return []
-    table = cross_session_table(configurations)
-    lines = ["", "## Cross-session evaluation", ""]
-    if units.loc[units["test_session"] != "", "quick"].any():
-        lines += ["Some cross-session units use `--quick` to check the pipeline.", ""]
+    table = held_out_table(configurations, kind)
+    title = "Cross-session evaluation" if kind == "session" else "Held-out condition evaluation"
+    lines = ["", f"## {title}", ""]
+    if units.loc[held_out, "quick"].any():
+        lines += ["Some units in this table use `--quick` to check the pipeline.", ""]
     if table.empty:
         return lines + ["No complete configuration."]
     lines += [
-        "Each run tests on all eligible taps of the held-out session. The cross columns use all complete configurations.",
-        "The matched columns compare cross-session and within-session accuracy over the same configurations.",
-        "Within-session folds pool eligible taps from the loaded sessions. The cross-session fits exclude the held-out session.",
+        f"Each run tests on all eligible taps of the held-out {kind}. The cross columns use all complete configurations.",
+        f"The matched columns compare held-out {kind} accuracy and outer-fold accuracy over the same configurations.",
+        f"The outer folds pool eligible taps from all selected {kind}s. The held-out fits exclude the test {kind}.",
         "",
         markdown_table(table),
     ]
     if ((table["zones"] == "16x8") & (table["matched"] > 0)).any():
-        lines += ["", "The within-session baseline for 16x8 uses the twin-tap split described above."]
+        lines += ["", "The outer-fold baseline for 16x8 uses the twin-tap split described above."]
     return lines
 
 
@@ -334,15 +353,13 @@ def double_tap_block(configurations: pd.DataFrame) -> list[str]:
 
 def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
     """The Markdown summary. The rankings, the comparisons and the learning curve use complete configurations only."""
-    extra_sections = cross_session_block(units, configurations) + double_tap_block(configurations)
-    units = units[within_folds(units)]
-    configurations = configurations[within_folds(configurations)]
-    if units.empty:
-        return "\n".join(["# Sweep summary", *extra_sections]) + "\n"
-    complete = configurations[configurations["complete"]]
+    extra_sections = (
+        held_out_block(units, configurations, "session")
+        + held_out_block(units, configurations, "condition")
+        + double_tap_block(configurations)
+    )
     reduced = int((~(configurations["train_fraction"] == 1.0)).sum())
-    incomplete = len(configurations) - len(complete)
-    complete = complete[complete["train_fraction"] == 1.0]
+    incomplete = int((~configurations["complete"]).sum())
     lines = ["# Sweep summary", ""]
     lines += [
         (
@@ -351,10 +368,10 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
         ),
         (
             f"- incomplete configurations: {incomplete} "
-            "(fewer units than outer folds x seeds). They are left out of the rankings and the comparisons "
+            "(missing folds or seeds). They are left out of the rankings and the comparisons "
             "below. They stay in `configurations.csv`."
         ),
-        "- accuracy is the share of correct zones on the outer test folds; chance level is 1 over the number of zones",
+        "- accuracy is the share of correct zones on the test taps. Chance level is 1 over the number of zones",
         "- the spread is the standard deviation over the units; it is empty (`-`) for a configuration with one unit",
     ]
     if reduced:
@@ -370,6 +387,11 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
     unseen = units["unseen_test_taps"].sum()
     if unseen:
         lines.append(f"- {int(unseen)} test taps belong to a zone that no training tap had (counted as errors)")
+    units = units[within_folds(units)]
+    configurations = configurations[within_folds(configurations)]
+    if units.empty:
+        return "\n".join(lines + extra_sections) + "\n"
+    complete = configurations[configurations["complete"] & (configurations["train_fraction"] == 1.0)]
     if "16x8" in set(units["zones"]):
         lines += ["", SEEN_SQUARE_CAVEAT]
     for zones, group in complete.groupby("zones", sort=False):
@@ -442,8 +464,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--output", type=Path, help="folder for the tables (default: the first result folder)")
     arguments = parser.parse_args(argv)
     output = arguments.output or arguments.folders[0]
-    output.mkdir(parents=True, exist_ok=True)
     units = read_units(arguments.folders)
+    output.mkdir(parents=True, exist_ok=True)
     configurations = per_configuration(units)
     units.sort_values("unit").to_csv(output / "units.csv", index=False)
     configurations.to_csv(output / "configurations.csv", index=False)
