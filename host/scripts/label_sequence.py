@@ -184,7 +184,9 @@ RHYTHM_MIN_S = 0.25
 TIME_DIFFERENCE_MATCH_MS = 0.5
 IMPACT_DB = 12.0  # accelerometer peak above its noise: the event is an impact on the table
 ROW_JUMP_MS = 1.0
-ROW_CONTEXT_SQUARES = 3  # Check row boundaries and require three samples for a column shift check.
+ROW_CONTEXT_SQUARES = (
+    3  # Share three samples because both checks need repeat support; row context clamps at columns // 2.
+)
 COLUMN_SHIFT_COST_RATIO = 0.75  # Require both independent checks to improve by at least a quarter.
 PICK_NOISE_FACTOR = 8.0
 PICK_PEAK_FRACTION = 0.05
@@ -664,7 +666,7 @@ def shared_rows(features, starts, columns, rows, missing_rows):
         raise SystemExit(
             f"invalid row sizes {sizes.tolist()}: expected {columns} squares per row within two squares. "
             "Use --missing-row <row> if a whole row was skipped, or --trim-setup-taps "
-            "if extra taps before the first square make the first row too long."
+            "if extra taps at either end make an edge row too long."
         )
     expected = rows - len(missing_rows)
     if len(sizes) == rows and not missing_rows:
@@ -688,8 +690,9 @@ def shared_rows(features, starts, columns, rows, missing_rows):
             f"detected {len(sizes)} rows, expected {expected}. Check row boundaries and specify absent rows with --missing-row"
         )
     if missing_rows:
+        missing_row_text = ", ".join(str(row) for row in missing_rows)
         print(
-            f"Accepted --missing-row {missing_rows[0]}. The declaration is checked only against a clear "
+            f"Accepted --missing-row {missing_row_text}. The declaration is checked only against a clear "
             "timing jump when one exists, and otherwise is not checked. A wrong row writes wrong labels."
         )
     return np.delete(np.arange(rows), missing_rows)
@@ -1098,7 +1101,7 @@ def verify_order(model, squares, features, match, grid, centres, args, check_shi
         if check_shift:
             for shift in (-1, 1):
                 shifted = cols + shift
-                # Require a neighbour reference for both columns.
+                # Compare the same squares and require a neighbour reference for both columns.
                 valid = np.array(
                     [
                         0 <= q < args.columns and reference(c) is not None and reference(q) is not None

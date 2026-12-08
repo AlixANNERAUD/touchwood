@@ -10,7 +10,8 @@ from scipy.signal import butter, find_peaks, sosfiltfilt
 GUIDED_HIGH_PASS_HZ = 300  # The table rings below 200 Hz.
 GUIDED_IMPACT_DB = 35.0  # The high-pass peak must stand above the background noise.
 GUIDED_MIN_SPACING_S = 0.15  # Merge closely spaced peaks from the same impact.
-GUIDED_RINGING_S = 0.5  # The table rings for about 0.5 s after a tap.
+GUIDED_RINGING_S = 0.5  # Reject weaker peaks while the table rings after a tap.
+GUIDED_ONSET_SEARCH_S = 0.5  # Limit onset search because the table rings for about 0.5 s.
 GUIDED_RINGING_DROP_DB = 18.0  # Reject much weaker peaks during the decay of a detected impact.
 GUIDED_BROADBAND_RISE_DB = 15.0  # Use a lower threshold for the onset after confirming a high-pass impact.
 GUIDED_IMPACT_QUIET_S = 0.02  # Brief dips in both bands can occur within one impact.
@@ -56,6 +57,8 @@ def detect_guided_onsets(x: np.ndarray, fs: int = 16_000, hop: int = 32) -> np.n
     energy = 10 * np.log10(frame_energy(sosfiltfilt(high_pass, x), hop) + 1e-9)
     floor = np.median(energy)
     peaks, _ = find_peaks(energy, height=floor + GUIDED_IMPACT_DB, distance=max(1, GUIDED_MIN_SPACING_S * fs / hop))
+    impact = energy >= floor + GUIDED_IMPACT_DB
+    impact_rises = np.flatnonzero(impact & ~np.r_[False, impact[:-1]])
     broadband = 10 * np.log10(frame_energy(x, hop) + 1e-9)
     above = broadband > np.median(broadband) + GUIDED_BROADBAND_RISE_DB
     rises = np.flatnonzero(above & ~np.r_[False, above[:-1]])
@@ -72,9 +75,15 @@ def detect_guided_onsets(x: np.ndarray, fs: int = 16_000, hop: int = 32) -> np.n
             continue
         # Find the first broadband rise in the same activity, even if a later peak is stronger.
         start = starts[np.searchsorted(starts, peak, side="right") - 1]
-        start = max(start, peak - round(GUIDED_RINGING_S * fs / hop))
-        rise = np.searchsorted(rises, start)
-        frame = rises[rise] if rise < len(rises) and rises[rise] <= peak else start
+        search_start = max(start, peak - round(GUIDED_ONSET_SEARCH_S * fs / hop))
+        # Keep the accepted peak's high-pass onset if no broadband rise is inside the search window.
+        peak_rise = np.searchsorted(impact_rises, peak, side="right") - 1
+        frame = impact_rises[peak_rise] if peak_rise >= 0 else peak
+        rise = np.searchsorted(rises, search_start)
+        if onsets:
+            rise = max(rise, np.searchsorted(rises, onsets[-1] // hop, side="right"))
+        if rise < len(rises) and rises[rise] <= peak:
+            frame = rises[rise]
         sample = frame * hop
         if start * hop >= round(TAP_PRE_SECONDS * fs) and (not onsets or sample > onsets[-1]):
             onsets.append(sample)
