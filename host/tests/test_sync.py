@@ -149,6 +149,22 @@ def test_noisy_sof_capture():
     clocks = {"A": fit(a), "B": fit(b)}
     align(clocks)
     assert clocks["A"].usb_rms_us == pytest.approx(20.0, rel=0.2)
+    assert clocks["A"].usb_jitter_us == pytest.approx(20.0, rel=0.2)
+    assert worst_difference_us(a, b, clocks["A"], clocks["B"], TAPS) < TOLERANCE_US
+
+
+def test_a_slow_drift_of_the_host_frame_clock_cancels_in_the_time_differences():
+    # Measured on 8 December 2026: in a take of 15 minutes, the SOF residuals of two boards were
+    # 92 us rms each, but 0.9 us rms on their difference. The drift is common to the boards.
+    rng = np.random.default_rng(11)
+    a = simulate(rng, start_ms=0.0, timer_ppm=+40, sof_wander_us=100.0)
+    b = simulate(rng, start_ms=0.0, timer_ppm=-25, sof_wander_us=100.0)
+    clocks = {"A": fit(a), "B": fit(b)}
+    align(clocks)
+    assert clocks["A"].usb_rms_us > 30.0 and clocks["B"].usb_rms_us > 30.0
+    # The simulated fast jitter is 1 us (the default of `simulate`).
+    assert clocks["A"].usb_jitter_us == pytest.approx(1.0, rel=0.3)
+    assert clocks["B"].usb_jitter_us == pytest.approx(1.0, rel=0.3)
     assert worst_difference_us(a, b, clocks["A"], clocks["B"], TAPS) < TOLERANCE_US
 
 

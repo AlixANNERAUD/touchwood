@@ -5,7 +5,10 @@
 
 It prints, for each board, how well the sync frames fit their lines (residuals in microseconds), and
 the rate of the audio clock against the board timer (near zero: both come from the same crystal) and of the
-board timer against the host frame clock (tens of parts per million). Then, for the taps that all boards heard, it prints
+board timer against the host frame clock (tens of parts per million). The SOF residuals (`usb rms us`) reached
+92 microseconds in a take of 15 minutes measured on 8 December 2026: the host frame clock drifts slowly, the same for all boards, and the drift
+cancels in the time differences. `usb jitter us` is the fast part of the residuals. It must stay at a few microseconds.
+Then, for the taps that all boards heard, it prints
 the difference between the times at which two boards received each tap, for each pair of boards.
 
 Validation (physical): put two boards side by side, touching each other, and tap on the table at an
@@ -74,17 +77,19 @@ def main() -> None:
     data = {board_name(f): np.load(f) for f in files}
     audio = {b: d["audio"] for b, d in data.items()}
     clocks = {}
-    print("board  sync  rejected  audio/timer ppm  timer/host ppm  audio rms us  usb rms us  usb error us")
+    print(
+        "board  sync  rejected  audio/timer ppm  timer/host ppm  audio rms us  usb rms us  usb jitter us  usb error us"
+    )
     for b, d in data.items():
         clock = fit_take(d)
         if clock is None:
             print(f"{b:5}  no usable sync frames: recorded without synchronisation")
             continue
         clocks[b] = clock
-        error = clock.usb_rms_us / np.sqrt(clock.sof_points)
+        error = clock.usb_jitter_us / np.sqrt(clock.sof_points)
         print(
             f"{b:5}  {clock.points:4}  {clock.rejected:8}  {clock.audio_ppm:+15.1f}  {clock.usb_ppm:+14.1f}"
-            f"  {clock.audio_rms_us:12.2f}  {clock.usb_rms_us:10.2f}  {error:12.3f}"
+            f"  {clock.audio_rms_us:12.2f}  {clock.usb_rms_us:10.2f}  {clock.usb_jitter_us:13.2f}  {error:12.3f}"
         )
         for warning in clock.warnings:
             print(f"       warning: {warning}")

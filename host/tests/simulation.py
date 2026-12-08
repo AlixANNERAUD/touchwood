@@ -54,6 +54,7 @@ def simulate(
     dropped: tuple[int, ...] = (),
     lost: tuple[int, ...] = (),
     sof_jitter_us: float = 1.0,
+    sof_wander_us: float = 0.0,
     outlier_rate: float = 0.0,
     host_offset_s: float = 1000.0,
 ) -> SimulatedBoard:
@@ -65,6 +66,9 @@ def simulate(
     `audio_ppm` defaults to `timer_ppm`, as on the board where both clocks come from the same
     crystal. `dropped` lists block sequence numbers that never reach the host.
 
+    `sof_wander_us` is the amplitude of a slow drift of the host frame clock: frame `n` starts at
+    host time `n + wander(n)`, with one sine period over 8 seconds. It is the same for every board.
+
     `lost` lists hardware block indices lost to a microphone overrun: when two buffer ends come
     before the driver polls, a single callback delivers block L - 1 (its data is intact) and the
     PDM overwrites block L. The sequence numbers stay contiguous, and block L - 1 has no sync
@@ -75,6 +79,9 @@ def simulate(
     audio_ppm = timer_ppm if audio_ppm is None else audio_ppm
     timer_rate = TICKS_PER_MS * (1 + timer_ppm * 1e-6)
     sample_ms = 1000.0 / 16_000 / (1 + audio_ppm * 1e-6)
+
+    def wander_ms(host_ms):
+        return sof_wander_us * 1e-3 * np.sin(2 * np.pi * host_ms / 8000.0)
 
     def ticks(host_ms):
         return round(timer_start + timer_rate * (host_ms - start_ms)) % TICK_WRAP
@@ -98,10 +105,12 @@ def simulate(
         arrival.append(host_offset_s + (callback_ms + 0.3 + rng.normal(0, 0.2)) * 1e-3)
         if hb in no_sync:
             continue
-        n = int(np.floor(callback_ms))  # latest SOF packet
-        if callback_ms - n < 0.01:
+        n = int(np.floor(callback_ms - wander_ms(callback_ms)))  # latest SOF packet
+        start_of_frame_ms = n + wander_ms(n)
+        if callback_ms - start_of_frame_ms < 0.01:
             continue  # the firmware waits for a SOF packet older than 10 us
-        sof_ms = n + rng.normal(0, sof_jitter_us * 1e-3) + 0.0003  # fixed delay of the port, same for all boards
+        # Fixed delay of the port (0.3 us), the same for all boards.
+        sof_ms = start_of_frame_ms + rng.normal(0, sof_jitter_us * 1e-3) + 0.0003
         frame = (first_frame + n) % FRAME_WRAP
         sof_ticks = ticks(sof_ms)
         if outlier_rate and rng.random() < outlier_rate:

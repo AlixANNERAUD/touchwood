@@ -97,7 +97,7 @@ class BoardClock:
     frame_ticks: float  # timer ticks of that frame
     ticks_per_frame: float  # about 16000
     audio_rms_us: float  # spread of the block end times around their line
-    usb_rms_us: float  # spread of the SOF times around their line
+    usb_rms_us: float  # spread of the SOF times around their line (includes the slow drift of the host frame clock)
     points: int  # sync frames used for the audio fit
     sof_points: int  # sync frames used for the SOF fit
     rejected: int  # sync frames rejected as outliers (in either fit)
@@ -108,6 +108,12 @@ class BoardClock:
     host_origin: float | None = None  # virtual sample number of the host time fit
     host_time: float | None = None  # host time (s) at that sample
     host_per_sample: float | None = None  # host seconds per sample
+    # Fast spread of the SOF times: rms difference of consecutive residuals, divided by the square
+    # root of 2 (NaN with fewer than 2 points). A slow drift of the host frame clock is the same for
+    # all boards and cancels in the time differences. It changes `usb_rms_us` but not this value.
+    # Limitation: a delay that changes slowly on one board only does not show here either. Only the
+    # tap differences of `scripts/sync_check.py` show it.
+    usb_jitter_us: float = float("nan")
 
     @property
     def audio_ppm(self) -> float:
@@ -278,6 +284,9 @@ def fit_clock(
         rejected=int((~ok_audio).sum() + (~ok_usb).sum()) + int((~valid).sum()),
         hidden_lost=int(offset.max() - offset.min()),
     )
+    usb_residual = sof_u[ok_usb] - (a_usb + b_usb * unwrapped_frame[ok_usb])
+    if len(usb_residual) > 1:
+        clock.usb_jitter_us = float(np.sqrt(np.mean(np.diff(usb_residual) ** 2) / 2)) / SYNC_TIMER_HZ * 1e6
     _check_fit(clock, len(valid), int((~valid).sum()), ok_audio, ok_usb, sample_end, end_u, a_audio, b_audio)
     if audio_host_time is not None and len(audio_host_time) == len(audio_seq):
         host_x = BLOCK * (audio_block + 1).astype(np.float64)

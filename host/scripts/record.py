@@ -38,7 +38,7 @@ from touchwood.sync import ALIGN_TOLERANCE_MS, align, fit_clock, usable
 from touchwood.taps import detect_onsets, match_onsets
 
 FS = 16_000
-SYNC_RMS_WARN_US = 50.0  # a spread of the SOF times above this is not a USB host controller clock
+SYNC_JITTER_WARN_US = 50.0  # a fast spread of the SOF times above this is not a USB host controller clock
 DATA = Path(__file__).resolve().parents[1] / "data" / "raw"
 
 
@@ -240,8 +240,10 @@ def check_take(takes: dict[str, Take], readers: dict, target: int | None) -> tup
             warnings.append(f"board {b}: too few usable sync frames ({len(take.sync_seq)})")
             continue
         warnings.extend(f"board {b}: {w}" for w in clock.warnings)
-        if clock.usb_rms_us > SYNC_RMS_WARN_US:
-            warnings.append(f"board {b}: SOF times spread by {clock.usb_rms_us:.0f} us (boards behind a hub?)")
+        if clock.usb_jitter_us > SYNC_JITTER_WARN_US:
+            warnings.append(
+                f"board {b}: SOF times jitter by {clock.usb_jitter_us:.0f} us (check the USB path: hub, second controller)"
+            )
         elif clock.reliable:
             clocks[b] = clock
     if len(clocks) >= 2:
