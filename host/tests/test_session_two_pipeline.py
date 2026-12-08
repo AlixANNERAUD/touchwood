@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from simulation import board_arrays, write_take
 
 from touchwood.dataset import IMU_PRE, load_recordings
@@ -64,15 +65,63 @@ def simulate_take(generator, seconds, delays, *, imu_offset_ms, sync=True, drift
     return boards
 
 
-def label_pass(folder, label, monkeypatch, positions=POSITIONS):
+def label_pass(folder, label, monkeypatch, positions=POSITIONS, rows=ROWS, options=()):
     script = SCRIPTS / "label_sequence.py"
     boards = " ".join(f"{name}={x},{y}" for name, (x, y) in positions.items())
-    arguments = ["--columns", str(COLUMNS), "--rows", str(ROWS), "--pitch", str(PITCH), "--boards", boards]
+    arguments = ["--columns", str(COLUMNS), "--rows", str(rows), "--pitch", str(PITCH), "--boards", boards, *options]
     with monkeypatch.context() as environment:
         environment.setattr(sys, "argv", [str(script), str(folder), label, *arguments])
         runpy.run_path(str(script), run_name="__main__")
     with (folder / f"{label}_labels.csv").open(newline="") as handle:
         return list(csv.DictReader(handle))
+
+
+def label_simulated_grid(tmp_path, monkeypatch, missing=(), taps=2, setup=False, options=()):
+    positions = {"A": (20, 80), "B": (140, 80), "C": (50, 20), "D": (110, 20)}
+    points = [(c, r) for r in range(4) for c in range(COLUMNS) if (c, r) not in missing]
+    times = (2.8 if setup else 0.6) + np.arange(len(points)) * 1.4
+    seconds = (times[:, None] + np.arange(taps) * 0.22).ravel()
+    centres = (np.repeat(points, taps, axis=0) + 0.5) * PITCH
+    if setup:
+        seconds = np.r_[0.6, seconds]
+        centres = np.vstack([[155, 20], centres])
+    delays = {board: np.linalg.norm(centres - position, axis=1) * 10 / 440 for board, position in positions.items()}
+    fields = simulate_take(np.random.default_rng(42), seconds, delays, imu_offset_ms=50)
+    write_take(tmp_path, NEW_SESSION, "continuous", "150001", fields)
+    rows = label_pass(tmp_path / NEW_SESSION, "continuous", monkeypatch, positions, rows=4, options=options)
+    return rows, [f"p{c:02d}_{r:02d}" for c, r in points for _ in range(taps)]
+
+
+@pytest.mark.parametrize("missing_row", [0, 1, 3])
+def test_missing_row_requires_operator_input(tmp_path, monkeypatch, missing_row):
+    missing = [(c, missing_row) for c in range(COLUMNS)]
+    with pytest.raises(SystemExit, match="specify absent rows with --missing-row"):
+        label_simulated_grid(tmp_path, monkeypatch, missing)
+    assert not list(tmp_path.rglob("*_labels.csv"))
+    rows, expected = label_simulated_grid(tmp_path, monkeypatch, missing, options=("--missing-row", str(missing_row)))
+    assert [row["label"] for row in rows] == expected
+
+
+def test_merged_rows_are_rejected_even_with_a_named_missing_row():
+    shared_rows = runpy.run_path(str(SCRIPTS / "label_sequence.py"))["shared_rows"]
+    with pytest.raises(SystemExit, match="invalid row sizes"):
+        shared_rows({}, None, [0, 16, 48, 64], None, 16, 4, [3])
+
+
+def test_skipped_square_marks_the_whole_row_low(tmp_path, monkeypatch):
+    rows, _ = label_simulated_grid(tmp_path, monkeypatch, missing=[(2, 1)])
+    affected = [row for row in rows if row["label"].endswith("_01")]
+    assert len(affected) == 6
+    assert all(row["confidence"] == "low" and "row has 3 detected squares" in row["reason"] for row in affected)
+
+
+def test_three_taps_per_square_and_opt_in_setup_trimming(tmp_path, monkeypatch):
+    rows, expected = label_simulated_grid(
+        tmp_path, monkeypatch, taps=3, setup=True, options=("--taps", "3", "--trim-setup-taps")
+    )
+    assert [row["label"] for row in rows] == expected
+    rejected = (tmp_path / NEW_SESSION / "continuous_rejected.csv").read_text()
+    assert rejected.count("isolated run outside the tapping sequence") == 1
 
 
 def test_shared_clock_labels_four_boards_and_irregular_groups(tmp_path, monkeypatch):
