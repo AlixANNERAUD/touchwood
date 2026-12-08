@@ -222,7 +222,8 @@ raw, zones = merge_points(raw, labels, points=(16, 8), zones=(4, 2))
 inputs = prepare(raw, boards=("A", "C"), use_imu=False)
 ```
 
-`load_recordings` also reads a continuous take when `<label>_labels.csv` is next to its NPZ files.
+`load_recordings` also reads a continuous take when `<label>_<stamp>_labels.csv` or
+`<label>_labels.csv` is next to its NPZ files.
 The CSV supplies the point label and the refined onset sample for each board. The loader cuts the
 audio window from that onset and returns point labels in the `labels` list. It cuts a 100-sample IMU
 window with a four-sample pre-roll from the IMU sample nearest the audio onset when all IMU
@@ -230,6 +231,15 @@ timestamp fields are present. A tap without a complete IMU window gets a NaN win
 without any IMU data has no `imu_<board>` field and remains loadable. `prepare(..., use_imu=True)`
 uses these windows. Set `min_confidence="medium"` or `min_confidence="high"` to drop lower-confidence
 labelled taps. The default keeps all taps.
+
+Each tap has a `group` (the session), `take_label` and `take_stamp` from its file name.
+The loader reads `condition` from the row with that label and stamp in the session's `takes.csv`.
+A missing row or empty condition gives `unknown`. The `confidence` field has the label grade.
+Guided taps and labelled taps without a grade use `ungraded` and pass all confidence thresholds.
+Two consecutive rows for the same square form a pair if they are the only two in that run.
+`tap_pair` stores the zero-based index of the first row in the take's labels file, or `-1` for
+an unpaired tap. The loader assigns pair indices before it filters taps.
+Point and zone classes describe location. Tap conditions are available as metadata.
 
 The loader uses sync frames for `t_<board>` when they are valid. Without sync frames, it uses the
 lower-envelope fit of `audio_host_time` against sample index. `time_source` gives the source for
@@ -260,7 +270,6 @@ uncertainty, so the loader maps it to `imu_frame_seq + imu_frame_len - 1`.
 
 - A continuous take needs its labels CSV beside the NPZ files. Other takes use automatic onset detection.
 - `prepare(..., use_imu=True)` never changes the number of rows: it raises `ValueError` if a row is marked false by `imu_valid` or has a non-finite IMU value. `load_recordings` drops such taps by default.
-- It ignores the tap condition. Finger and knuckle taps of one point are in the same class. The condition of each take is in `takes.csv`.
 - Without `boards=`, it requires every board name found under `data/raw`. Move old sessions with other board names (for example the two-board `A`/`B` tests) out of `data/raw`.
 - `notebooks/02_training.ipynb` does not call `merge_points` yet: with point data, it trains one class per point. Add the zone grid and the board subset there before training.
 

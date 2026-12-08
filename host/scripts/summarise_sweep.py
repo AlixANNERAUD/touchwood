@@ -14,6 +14,7 @@ Files written to `--output` (default: the first result folder):
   `configurations.csv` with `complete` false. The rankings and the comparisons use the training
   fraction 1 only. The learning curve compares the fractions. A cross-session table shows
   the results for each held-out session and the within-session results for matching configurations.
+  The double-tap table compares single-tap and double-tap scores on the same taps.
 
 A result file that is partial or corrupt is ignored and counted in the output.
 
@@ -31,6 +32,7 @@ import pandas as pd
 METRICS = ("accuracy", "balanced_accuracy")
 KEYS = ["zones", "model", "boards", "sensors", "time_differences", "train_fraction"]
 SESSION_KEYS = ["train_sessions", "test_session"]
+EVALUATION_KEYS = [*SESSION_KEYS, "test_condition"]
 TOP = 15
 SENSOR_ORDER = ["microphone", "imu", "both"]
 
@@ -69,9 +71,16 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
                     "train_sessions": json.dumps(result.get("train_sessions", []), ensure_ascii=False),
                     "test_session": result.get("test_session", ""),
                     "test_sessions": json.dumps(result.get("test_sessions", []), ensure_ascii=False),
+                    "test_condition": result.get("test_condition", ""),
+                    "train_conditions": json.dumps(result.get("train_conditions", []), ensure_ascii=False),
+                    "test_conditions": json.dumps(result.get("test_conditions", []), ensure_ascii=False),
                     "requested_seeds": result.get("requested_seeds", 0),
                     "accuracy": result["accuracy"],
                     "balanced_accuracy": result["balanced_accuracy"],
+                    "double_tap_accuracy": result.get("double_tap_accuracy"),
+                    "single_tap_accuracy_on_pairs": result.get("single_tap_accuracy_on_pairs"),
+                    "n_double_tap_pairs": result.get("n_double_tap_pairs", 0),
+                    "double_tap_skip_reason": result.get("double_tap_skip_reason"),
                     "n_test": result["n_test"],
                     "n_train": result.get("n_train"),
                     "train_fraction": result.get("train_fraction", 1.0),
@@ -92,11 +101,21 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
     return frame
 
 
+def within_folds(table: pd.DataFrame) -> pd.Series:
+    return (table["test_session"] == "") & (table["test_condition"] == "")
+
+
 def per_configuration(units: pd.DataFrame) -> pd.DataFrame:
     """Mean and spread of the metrics over the units of each configuration, sorted by mean accuracy."""
     # Within-session folds can contain different sessions in their training parts.
-    units = units.assign(train_sessions=units["train_sessions"].where(units["test_session"] != "", "[]"))
-    keys = KEYS + SESSION_KEYS + ["n_boards"]
+    scored_pairs = units["n_double_tap_pairs"].where(units["double_tap_accuracy"].notna(), 0)
+    units = units.assign(
+        train_sessions=units["train_sessions"].where(units["test_session"] != "", "[]"),
+        scored_pairs=scored_pairs,
+        correct_pairs=units["double_tap_accuracy"].astype(float) * scored_pairs,
+        correct_single=units["single_tap_accuracy_on_pairs"].astype(float) * 2 * scored_pairs,
+    )
+    keys = KEYS + EVALUATION_KEYS + ["n_boards"]
     grouped = units.groupby(keys, sort=False)
     table = grouped.agg(
         units=("accuracy", "size"),
@@ -104,11 +123,17 @@ def per_configuration(units: pd.DataFrame) -> pd.DataFrame:
         accuracy_std=("accuracy", "std"),
         balanced_accuracy_mean=("balanced_accuracy", "mean"),
         balanced_accuracy_std=("balanced_accuracy", "std"),
+        n_double_tap_pairs=("n_double_tap_pairs", "sum"),
+        scored_pairs=("scored_pairs", "sum"),
+        correct_pairs=("correct_pairs", "sum"),
+        correct_single=("correct_single", "sum"),
         seconds_mean=("seconds", "mean"),
         outer_folds=("outer_folds", "first"),
         requested_seeds=("requested_seeds", "max"),
     ).reset_index()
-    seed_keys = ["zones", *SESSION_KEYS]
+    table["double_tap_accuracy"] = table.pop("correct_pairs") / table["scored_pairs"]
+    table["single_tap_accuracy_on_pairs"] = table.pop("correct_single") / (2 * table["scored_pairs"])
+    seed_keys = ["zones", *EVALUATION_KEYS]
     seeds = units.groupby(seed_keys)["seed"].nunique().rename("seeds")
     table = table.join(seeds, on=seed_keys)
     table["seeds"] = table[["seeds", "requested_seeds"]].max(axis=1)
@@ -170,9 +195,9 @@ def learning_curve(units: pd.DataFrame, configurations: pd.DataFrame) -> pd.Data
     model. `n_train_mean` is the mean number of training taps of their units. The zone grid 16x8 has
     no training fraction below 1, so it is left out.
     """
-    units = units[units["test_session"] == ""]
+    units = units[within_folds(units)]
     complete = configurations[
-        configurations["complete"] & (configurations["zones"] != "16x8") & (configurations["test_session"] == "")
+        configurations["complete"] & (configurations["zones"] != "16x8") & within_folds(configurations)
     ]
     training = units.groupby(KEYS, sort=False)["n_train"].mean().rename("n_train_mean")
     by_tap = (
@@ -205,7 +230,7 @@ def cross_session_table(configurations: pd.DataFrame) -> pd.DataFrame:
     """Best and mean cross-session accuracy, with a comparison on matching configurations."""
     complete = configurations[configurations["complete"] & (configurations["train_fraction"] == 1.0)]
     cross = complete[complete["test_session"] != ""]
-    baseline = complete[complete["test_session"] == ""][KEYS + ["accuracy_mean"]]
+    baseline = complete[within_folds(complete)][KEYS + ["accuracy_mean"]]
     paired = cross.merge(baseline, on=KEYS, suffixes=("", "_within"))
     groups = SESSION_KEYS + ["zones", "model"]
     all_results = cross.groupby(groups).agg(
@@ -278,13 +303,42 @@ def cross_session_block(units: pd.DataFrame, configurations: pd.DataFrame) -> li
     return lines
 
 
+def double_tap_block(configurations: pd.DataFrame) -> list[str]:
+    """Compare single and paired scores over the same taps of each complete configuration."""
+    scored = configurations[configurations["complete"] & (configurations["scored_pairs"] > 0)]
+    if scored.empty:
+        return []
+    table = (
+        scored.groupby(["zones", "model", "train_fraction", "test_session", "test_condition"])
+        .agg(
+            configurations=("scored_pairs", "size"),
+            scored_pairs=("scored_pairs", "sum"),
+            single_tap_accuracy=("single_tap_accuracy_on_pairs", "mean"),
+            double_tap_accuracy=("double_tap_accuracy", "mean"),
+        )
+        .reset_index()
+    )
+    lines = [
+        "",
+        "## Single taps and double taps",
+        "",
+        "Both scores use the taps in complete test pairs from the same configurations.",
+        "Scores count each test pair within its configuration, then give equal weight to each configuration.",
+        "",
+        markdown_table(table),
+    ]
+    if ((table["zones"] == "16x8") & within_folds(table)).any():
+        lines += ["", SEEN_SQUARE_CAVEAT]
+    return lines
+
+
 def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
     """The Markdown summary. The rankings, the comparisons and the learning curve use complete configurations only."""
-    cross_block = cross_session_block(units, configurations)
-    units = units[units["test_session"] == ""]
-    configurations = configurations[configurations["test_session"] == ""]
+    extra_sections = cross_session_block(units, configurations) + double_tap_block(configurations)
+    units = units[within_folds(units)]
+    configurations = configurations[within_folds(configurations)]
     if units.empty:
-        return "\n".join(["# Sweep summary", *cross_block]) + "\n"
+        return "\n".join(["# Sweep summary", *extra_sections]) + "\n"
     complete = configurations[configurations["complete"]]
     reduced = int((~(configurations["train_fraction"] == 1.0)).sum())
     incomplete = len(configurations) - len(complete)
@@ -305,8 +359,8 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
     ]
     if reduced:
         lines.append(
-            f"- {reduced} configurations have a training fraction below 1. They appear in the learning curve only; "
-            "the rankings and the other comparisons use the training fraction 1"
+            f"- {reduced} configurations have a training fraction below 1. The rankings and the comparisons "
+            "by board, sensor, time differences and augmentation use the training fraction 1"
         )
     ignored = units.attrs.get("ignored", 0)
     if ignored:
@@ -379,7 +433,7 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
                 "",
             ]
         lines += table_block(curve)
-    return "\n".join(lines + cross_block) + "\n"
+    return "\n".join(lines + extra_sections) + "\n"
 
 
 def main(argv: list[str] | None = None) -> None:

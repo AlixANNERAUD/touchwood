@@ -58,6 +58,20 @@ def training_fractions(text: str) -> tuple[float, ...]:
     return values
 
 
+def condition_names(text: str) -> tuple[str, ...]:
+    names = tuple(name.strip() for name in text.split(","))
+    if not all(names):
+        raise argparse.ArgumentTypeError("each condition name must be nonempty")
+    return tuple(sorted(set(names)))
+
+
+def condition_alias(text: str) -> tuple[str, str]:
+    names = tuple(name.strip() for name in text.split("="))
+    if len(names) != 2 or not all(names):
+        raise argparse.ArgumentTypeError("use RECORDED=EFFECTIVE for each condition alias")
+    return names
+
+
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data", default=str(HOST / "data" / "raw"), help='recordings root or "synthetic"')
@@ -67,7 +81,26 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seeds", type=int, default=3, help="number of seeds, 0 to N-1 (default 3)")
     parser.add_argument("--outer-folds", type=int, default=5)
     parser.add_argument("--inner-folds", type=int, default=3)
-    parser.add_argument("--test-session", help="test on this session and train on all other recording sessions")
+    holdout = parser.add_mutually_exclusive_group()
+    holdout.add_argument("--test-session", help="test on this session and train on all other recording sessions")
+    holdout.add_argument("--test-condition", help="test on this condition and train on other selected conditions")
+    parser.add_argument(
+        "--conditions", type=condition_names, help="comma-separated tap conditions (default all except none)"
+    )
+    parser.add_argument(
+        "--condition-alias",
+        action="append",
+        type=condition_alias,
+        default=[],
+        metavar="RECORDED=EFFECTIVE",
+        help="rename a recorded condition before selection and splitting (repeatable)",
+    )
+    parser.add_argument(
+        "--min-confidence",
+        choices=S.CONFIDENCE_LEVELS,
+        default="low",
+        help="minimum label grade (default low)",
+    )
     parser.add_argument(
         "--train-fractions",
         type=training_fractions,
@@ -118,8 +151,15 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     arguments = parser.parse_args(argv)
     if arguments.units_per_worker < 0:
         parser.error("--units-per-worker must be 0 (never replace a worker) or more")
-    if arguments.test_session is not None and arguments.train_fractions is not None:
-        parser.error("--test-session and --train-fractions cannot be used together")
+    held_out = S.holdout_for(arguments.test_session, arguments.test_condition)
+    if held_out is not None and arguments.train_fractions is not None:
+        parser.error(f"--test-{held_out[0]} and --train-fractions cannot be used together")
+    aliases = {}
+    for recorded, effective in arguments.condition_alias:
+        if recorded in aliases and aliases[recorded] != effective:
+            parser.error(f"conflicting aliases for condition {recorded!r}")
+        aliases[recorded] = effective
+    arguments.condition_alias = aliases
     if arguments.train_fractions is None:
         arguments.train_fractions = (1.0,)
     return arguments
@@ -128,7 +168,10 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
 def plan_from(arguments: argparse.Namespace) -> S.Plan:
     if arguments.quick:
         return dataclasses.replace(
-            S.Plan.quick_plan(), train_fractions=arguments.train_fractions, test_session=arguments.test_session
+            S.Plan.quick_plan(),
+            train_fractions=arguments.train_fractions,
+            test_session=arguments.test_session,
+            test_condition=arguments.test_condition,
         )
     seeds = tuple(range(arguments.seeds))
     return S.Plan(
@@ -138,6 +181,7 @@ def plan_from(arguments: argparse.Namespace) -> S.Plan:
         arguments.cnn_epochs,
         train_fractions=arguments.train_fractions,
         test_session=arguments.test_session,
+        test_condition=arguments.test_condition,
     )
 
 
@@ -191,7 +235,13 @@ def main(argv: list[str] | None = None) -> int:
     time_options = {"both": (False, True), "with": (True,), "without": (False,)}[arguments.time_differences]
     print(f"loading {arguments.data}", flush=True)
     try:
-        dataset = S.Dataset(*S.load_raw(arguments.data), source=arguments.data)
+        dataset = S.Dataset(
+            *S.load_raw(arguments.data),
+            source=arguments.data,
+            conditions=arguments.conditions,
+            condition_aliases=arguments.condition_alias,
+            min_confidence=arguments.min_confidence,
+        )
         zones = [S.parse_zones(z) for z in arguments.zones.split(",")]
         grid = S.build_grid(
             dataset,
@@ -203,6 +253,7 @@ def main(argv: list[str] | None = None) -> int:
             plan.train_fractions,
             plan.outer_folds,
             test_session=plan.test_session,
+            test_condition=plan.test_condition,
         )
     except (ValueError, FileNotFoundError) as error:
         print(error, file=sys.stderr)

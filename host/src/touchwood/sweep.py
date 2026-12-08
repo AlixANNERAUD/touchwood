@@ -1,7 +1,7 @@
 """Sweep of tap-localisation models with nested cross-validation.
 
 A *configuration* is a board subset, a sensor choice, the use of time differences, a zone grid
-and a model. A *unit of work* is a configuration, a seed and an outer fold or held-out session.
+and a model. A *unit of work* is a configuration, a seed and an outer fold, held-out session or held-out condition.
 Each unit writes one JSON file, so a stopped job restarts and continues (see `run`).
 
 Nested cross-validation: the outer folds measure the accuracy. The inner folds, built from the
@@ -9,7 +9,7 @@ training part of one outer fold only, choose the hyperparameters. All folds are 
 point (the taps of one square never sit on both sides of a split) and stratified by zone where
 possible. When every zone holds a single point (the 16 x 8 grid), grouping by point would hide
 every test zone from the training set. The folds then group by tap (see `ConfigurationData.grouping`).
-With a held-out session, the inner folds and the CNN validation set use the other sessions only.
+With a held-out session or condition, the inner folds and the CNN validation set use only the training taps.
 
 The data access is in `load_raw`. It is the only function to change when the loader changes.
 
@@ -27,6 +27,7 @@ import platform
 import re
 import time
 import warnings
+from collections import defaultdict
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from functools import cached_property
@@ -46,6 +47,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.svm import LinearSVC
 
 from .features import audio_features, imu_features, time_differences
+from .taps import CONFIDENCE_LEVELS, confidence_mask
 
 POINT_GRID = (16, 8)  # columns and rows of the tap points (host/DATASET.md)
 SENSORS = ("microphone", "imu", "both")
@@ -123,6 +125,16 @@ ZONE_COST = {(4, 2): 1.0, (8, 4): 2.0, (16, 8): 0.1}
 # --------------------------------------------------------------------------- plan and units
 
 
+def holdout_for(test_session: str | None, test_condition: str | None) -> tuple[str, str] | None:
+    if test_session is not None and test_condition is not None:
+        raise ValueError("a held-out session and a held-out condition cannot be combined")
+    if test_session is not None:
+        return "session", test_session
+    if test_condition is not None:
+        return "condition", test_condition
+    return None
+
+
 @dataclass(frozen=True)
 class Plan:
     """The options that define the work list. Every shard must use the same plan."""
@@ -134,10 +146,12 @@ class Plan:
     quick: bool = False
     train_fractions: tuple[float, ...] = (1.0,)
     test_session: str | None = None
+    test_condition: str | None = None
 
     def __post_init__(self) -> None:
-        if self.test_session is not None and self.train_fractions != (1.0,):
-            raise ValueError("a held-out session requires the full training set")
+        holdout = holdout_for(self.test_session, self.test_condition)
+        if holdout is not None and self.train_fractions != (1.0,):
+            raise ValueError(f"a held-out {holdout[0]} requires the full training set")
 
     @staticmethod
     def quick_plan() -> Plan:
@@ -170,17 +184,20 @@ class Configuration:
 
 @dataclass(frozen=True)
 class Unit:
-    """The configuration, seed and outer fold or held-out session of one result file."""
+    """The configuration, seed and outer fold, session or condition of one result file."""
 
     configuration: Configuration
     seed: int
     fold: int | None
     test_session: str | None = None
+    test_condition: str | None = None
 
     @property
     def key(self) -> str:
-        if self.test_session is not None:
-            return f"{self.configuration.key}/seed{self.seed}-test-session-{quote(self.test_session, safe='')}"
+        holdout = holdout_for(self.test_session, self.test_condition)
+        if holdout is not None:
+            kind, name = holdout
+            return f"{self.configuration.key}/seed{self.seed}-test-{kind}-{quote(name, safe='')}"
         return f"{self.configuration.key}/seed{self.seed}-fold{self.fold}"
 
     def path(self, output: Path) -> Path:
@@ -243,7 +260,7 @@ def rule_exclusion(
     fraction: float,
     outer_folds: int,
     points: np.ndarray | None = None,
-    cross_session: bool = False,
+    held_out: bool = False,
 ) -> str | None:
     """The rule that leaves out a model with a training fraction on a zone grid, or None."""
     name = f"{zones[0]}x{zones[1]}"
@@ -254,7 +271,7 @@ def rule_exclusion(
             "training set cannot keep whole points and every zone"
         )
     if model in CNN_MODELS and points_per_zone <= 1:
-        if cross_session:
+        if held_out:
             return (
                 f"cnn on the zone grid {name}: each training zone has one point, "
                 "so a point-grouped validation set cannot contain known zones"
@@ -282,6 +299,7 @@ def build_grid(
     outer_folds: int = 5,
     *,
     test_session: str | None = None,
+    test_condition: str | None = None,
 ) -> Grid:
     """Every configuration that was requested and that the data allows, and why the others are left out.
 
@@ -296,11 +314,12 @@ def build_grid(
     zone grid with one point per zone, and the CNN is left out where the fraction leaves one point per
     zone in the training part of `outer_folds` folds.
 
-    With `test_session`, both sides need taps recorded by all selected boards.
-    The CNN rule checks the points of the training sessions only.
+    With `test_session` or `test_condition`, both sides need taps recorded by all selected
+    boards. The CNN rule checks the training points only.
     """
-    if test_session is not None:
-        dataset.session_split(test_session)
+    holdout = holdout_for(test_session, test_condition)
+    if holdout is not None:
+        dataset.held_out_split(*holdout)
     subsets = [c for n in range(1, len(dataset.boards) + 1) for c in itertools.combinations(dataset.boards, n)]
     if quick:
         subsets = [s for s in subsets if s in {dataset.boards[:1], dataset.boards[:2], dataset.boards}]
@@ -318,13 +337,14 @@ def build_grid(
         points = dataset.subset_points(rows)
         if not len(board_rows):
             excluded = f"no taps have all boards {', '.join(subset)}"
-        elif test_session is not None:
-            train_boards, test_boards = dataset.session_split(test_session, board_rows)
+        elif holdout is not None:
+            kind, name = holdout
+            train_boards, test_boards = dataset.held_out_split(kind, name, board_rows)
             if not len(train_boards) or not len(test_boards):
-                side = "the training sessions" if not len(train_boards) else f"test session {test_session!r}"
+                side = f"the training {kind}s" if not len(train_boards) else f"test {kind} {name!r}"
                 excluded = f"no taps in {side} have all boards {', '.join(subset)}"
             else:
-                train, test = dataset.session_split(test_session, rows)
+                train, test = dataset.held_out_split(kind, name, rows)
                 split_without_imu = uses_imu and (not len(train) or not len(test))
                 points = np.unique(dataset.point[train])
         for with_time in time_options:
@@ -347,9 +367,7 @@ def build_grid(
                     for reason in reasons:
                         grid.missing[reason] = grid.missing.get(reason, 0) + 1
                     continue
-                reason = rule_exclusion(
-                    dataset, zone_grid, model, fraction, outer_folds, points, test_session is not None
-                )
+                reason = rule_exclusion(dataset, zone_grid, model, fraction, outer_folds, points, holdout is not None)
                 if reason:
                     grid.excluded[reason] = grid.excluded.get(reason, 0) + 1
                 else:
@@ -376,15 +394,14 @@ def outer_fold_count(dataset: Dataset, zones: tuple[int, int], plan: Plan, rows:
 
 
 def build_units(configurations: list[Configuration], plan: Plan, dataset: Dataset) -> list[Unit]:
-    """Every configuration and seed, for each outer fold or the held-out session."""
-    if plan.test_session is not None:
-        dataset.session_split(plan.test_session)
+    """Every configuration and seed, for each outer fold, held-out session or held-out condition."""
+    holdout = holdout_for(plan.test_session, plan.test_condition)
+    if holdout is not None:
+        dataset.held_out_split(*holdout)
         return [
-            Unit(c, seed, None, plan.test_session)
+            Unit(c, seed, None, plan.test_session, plan.test_condition)
             for c in configurations
-            if all(
-                len(side) for side in dataset.session_split(plan.test_session, dataset.rows_for(c.boards, c.uses_imu))
-            )
+            if all(len(side) for side in dataset.held_out_split(*holdout, dataset.rows_for(c.boards, c.uses_imu)))
             for seed in plan.seeds
         ]
     combinations = {(c.zones, c.boards, c.uses_imu) for c in configurations}
@@ -451,6 +468,9 @@ def load_raw(source: str) -> tuple[dict, list[str]]:
     A configuration that needs a missing key is reported by `build_grid`.
 
     Each session loads with its own boards. `group` holds the session of each tap.
+    `take_label` and `take_stamp` identify the take within its session. `condition` has the
+    recorded condition or `unknown`. `confidence` has the label grade or `ungraded`.
+    `tap_pair` identifies pairs within each take. The value -1 marks an unpaired tap.
     In a combined dataset, `available_audio_<board>` and `available_imu_<board>` mark
     which taps have windows when that board or sensor is missing from some sessions.
     Each configuration uses only taps with windows from every selected board and sensor.
@@ -504,10 +524,17 @@ def combine_recordings(recordings: list[tuple[dict, list[str]]]) -> tuple[dict, 
     keys = sorted({key for session in sessions for key in session} - {"y"})
     for key in keys:
         example = next(session[key] for session in sessions if key in session)
-        fill = np.nan if key.startswith("t_") else 0
+        fill = {
+            "condition": "unknown",
+            "confidence": "ungraded",
+            "take_label": "",
+            "take_stamp": "",
+            "tap_pair": -1,
+        }.get(key, np.nan if key.startswith("t_") else 0)
+        dtype = None if isinstance(fill, str) else example.dtype
         raw[key] = np.concatenate(
             [
-                session[key] if key in session else np.full((size, *example.shape[1:]), fill, dtype=example.dtype)
+                session[key] if key in session else np.full((size, *example.shape[1:]), fill, dtype=dtype)
                 for session, size in zip(sessions, sizes)
             ]
         )
@@ -625,13 +652,38 @@ class Dataset:
     before the cross-validation leaks nothing.
     """
 
-    def __init__(self, raw: dict, labels: list[str], source: str = "unknown"):
+    def __init__(
+        self,
+        raw: dict,
+        labels: list[str],
+        source: str = "unknown",
+        *,
+        conditions: tuple[str, ...] | None = None,
+        condition_aliases: dict[str, str] | None = None,
+        min_confidence: str = "low",
+    ):
+        if min_confidence not in CONFIDENCE_LEVELS:
+            raise ValueError(f"min_confidence must be one of {', '.join(CONFIDENCE_LEVELS)}")
+        aliases = dict(condition_aliases or {})
+        self.tap_selection = {"conditions": conditions, "condition_aliases": aliases, "min_confidence": min_confidence}
+        recorded = raw.get("condition", np.full(len(raw["y"]), "unknown"))
+        effective = np.asarray([aliases.get(name, name) for name in recorded], dtype=str)
+        selected = effective != "none" if conditions is None else np.isin(effective, conditions)
+        if "confidence" in raw:
+            selected &= confidence_mask(raw["confidence"], min_confidence)
+        if not selected.any():
+            raise ValueError("no taps match the condition and confidence filters")
+        self._filtered = not selected.all()
+        if self._filtered:
+            raw = {key: value[selected] for key, value in raw.items()}
         self.raw = raw
         self.labels = labels
         self.source = source
         self.taps = len(raw["y"])
         self.point = np.asarray(raw["y"])
         self.sessions = np.asarray(raw.get("group", []), dtype=str)
+        self.conditions = effective[selected]
+        self.pairs = self._find_pairs()
         self.boards = tuple(sorted(k[len("audio_") :] for k in raw if k.startswith("audio_")))
         if not self.boards:
             raise ValueError("the dataset has no microphone window (key audio_<board>)")
@@ -669,7 +721,17 @@ class Dataset:
 
     def subset_points(self, rows: np.ndarray) -> np.ndarray | None:
         """Points of a restricted set of rows. None keeps the original full-dataset rules."""
-        return None if len(rows) == self.taps else np.unique(self.point[rows])
+        return None if len(rows) == self.taps and not self._filtered else np.unique(self.point[rows])
+
+    def _find_pairs(self) -> np.ndarray:
+        """Find complete pairs after dataset filtering. Their indices are rows of the dataset."""
+        members = defaultdict(list)
+        if "tap_pair" in self.raw:
+            keys = zip(self.sessions, self.raw["take_label"], self.raw["take_stamp"], self.raw["tap_pair"], self.point)
+            for row, (session, label, stamp, pair, point) in enumerate(keys):
+                if pair >= 0:
+                    members[session, label, stamp, pair, point].append(row)
+        return np.asarray([rows for rows in members.values() if len(rows) == 2], dtype=int).reshape(-1, 2)
 
     def session_names(self, rows: np.ndarray) -> list[str]:
         """Names of the recording sessions represented in the rows."""
@@ -677,17 +739,22 @@ class Dataset:
 
     def session_split(self, test_session: str, rows: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
         """Split eligible rows. With no row filter, also require both sessions to have taps."""
+        return self.held_out_split("session", test_session, rows)
+
+    def held_out_split(self, kind: str, name: str, rows: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Split by session or effective condition. Validate both sides when no row filter is given."""
+        values = self.sessions if kind == "session" else self.conditions
         if rows is not None:
-            held_out = self.sessions[rows] == test_session
+            held_out = values[rows] == name
             return rows[~held_out], rows[held_out]
-        if self.sessions.shape != (self.taps,):
+        if values.shape != (self.taps,):
             raise ValueError("cross-session evaluation needs a recording session for every tap")
-        held_out = self.sessions == test_session
+        held_out = values == name
         if not held_out.any():
-            available = ", ".join(np.unique(self.sessions))
-            raise ValueError(f"no taps in test session {test_session!r}. Available sessions: {available}")
+            available = ", ".join(np.unique(values))
+            raise ValueError(f"no taps in test {kind} {name!r}. Available {kind}s: {available}")
         if held_out.all():
-            raise ValueError(f"no training taps outside test session {test_session!r}")
+            raise ValueError(f"no training taps outside test {kind} {name!r}")
         return np.flatnonzero(~held_out), np.flatnonzero(held_out)
 
     def for_configuration(self, configuration: Configuration) -> ConfigurationData:
@@ -896,9 +963,23 @@ def sklearn_pipeline(model: str, parameters: dict, seed: int, block_sizes: tuple
     raise ValueError(f"unknown model {model!r}")
 
 
+@dataclass(frozen=True)
+class ScoredPrediction:
+    labels: np.ndarray
+    classes: np.ndarray
+    scores: np.ndarray | None
+
+
 def sklearn_fit_predict(
-    data: ConfigurationData, parameters: dict, train: np.ndarray, test: np.ndarray, seed: int, plan: Plan
-) -> np.ndarray:
+    data: ConfigurationData,
+    parameters: dict,
+    train: np.ndarray,
+    test: np.ndarray,
+    seed: int,
+    plan: Plan,
+    *,
+    return_scores: bool = False,
+) -> np.ndarray | ScoredPrediction:
     model = data.configuration.model
     if model == "riemann":
         matrix, block_sizes = data.covariances
@@ -910,7 +991,18 @@ def sklearn_fit_predict(
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # convergence notices of the linear models
         estimator.fit(matrix[train], data.y[train])
-    return estimator.predict(matrix[test])
+    test_matrix = matrix[test]
+    labels = estimator.predict(test_matrix)
+    if not return_scores:
+        return labels
+    scores = None
+    if hasattr(estimator, "predict_proba"):
+        scores = estimator.predict_proba(test_matrix)
+    elif hasattr(estimator, "decision_function"):
+        scores = estimator.decision_function(test_matrix)
+        if scores.ndim == 1:
+            scores = np.column_stack((-scores, scores))
+    return ScoredPrediction(labels, estimator.classes_, scores)
 
 
 def limit_tensorflow_threads() -> None:
@@ -1135,8 +1227,15 @@ def cnn_validation_split(data: ConfigurationData, train: np.ndarray, seed: int) 
 
 
 def cnn_fit_predict(
-    data: ConfigurationData, parameters: dict, train: np.ndarray, test: np.ndarray, seed: int, plan: Plan
-) -> np.ndarray:
+    data: ConfigurationData,
+    parameters: dict,
+    train: np.ndarray,
+    test: np.ndarray,
+    seed: int,
+    plan: Plan,
+    *,
+    return_scores: bool = False,
+) -> np.ndarray | ScoredPrediction:
     """Train the CNN on `train` and predict `test`.
 
     One fold of up to `CNN_VALIDATION_FOLDS` folds of `train` (about 17 percent when every zone has
@@ -1202,9 +1301,10 @@ def cnn_fit_predict(
             keras.callbacks.ReduceLROnPlateau("val_loss", factor=0.5, patience=max(CNN_PATIENCE // 2, 1)),
         ],
     )
-    prediction = model.predict(pick(test), verbose=0, batch_size=128)["zone"].argmax(axis=1)
+    scores = model.predict(pick(test), verbose=0, batch_size=128)["zone"]
+    prediction = scores.argmax(axis=1)
     keras.backend.clear_session()
-    return prediction
+    return ScoredPrediction(prediction, np.arange(data.n_zones), scores) if return_scores else prediction
 
 
 # A learner is `fit_predict(data, parameters, train, test, seed, plan) -> predictions for the `test` taps`.
@@ -1254,8 +1354,9 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
     started = time.perf_counter()
     configuration = unit.configuration
     data = dataset.for_configuration(configuration)
-    session_fields = {}
-    if unit.test_session is None:
+    holdout = holdout_for(unit.test_session, unit.test_condition)
+    holdout_fields = {}
+    if holdout is None:
         # Configurations with the same eligible taps share the folds for one seed and grid.
         rows = data.rows
         outer_folds = outer_fold_count(dataset, configuration.zones, plan, rows)
@@ -1266,22 +1367,49 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         grouping = data.grouping
         folds_allowed = True
     else:
-        train, test = dataset.session_split(unit.test_session, data.rows)
+        kind, name = holdout
+        train, test = dataset.held_out_split(kind, name, data.rows)
         if not len(train) or not len(test):
-            raise ValueError(f"{unit.key} needs eligible taps in both training and test sessions")
+            raise ValueError(f"{unit.key} needs eligible taps on both sides of the {kind} split")
         outer_folds = 0
         groups, inner_grouping = dataset.point, "point"
-        grouping = "session"
+        data.groups = groups  # The CNN validation split also uses point groups.
+        grouping = kind
         folds_allowed = dataset.points_per_zone(configuration.zones, np.unique(groups[train])) > 1
-        session_fields = {
-            "test_session": unit.test_session,
+        holdout_fields = {
+            f"test_{kind}": name,
             "requested_seeds": len(plan.seeds),
         }
     parameters, inner_accuracy, inner_results, inner_count = select_parameters(
         data, train, 1000 * unit.seed + (unit.fold or 0), plan, groups, folds_allowed=folds_allowed
     )
-    prediction = LEARNERS[configuration.model](data, parameters, train, test, unit.seed, plan)
     truth = data.y[test]
+    # Map dataset rows to prediction rows. A pair counts only if both rows are in this test set.
+    test_index = np.full(dataset.taps, -1)
+    test_index[test] = np.arange(len(test))
+    pairs = test_index[dataset.pairs]
+    pairs = pairs[(pairs >= 0).all(axis=1)]
+    learner = LEARNERS[configuration.model]
+    double_tap = {
+        "n_double_tap_pairs": len(pairs),
+        "double_tap_accuracy": None,
+        "single_tap_accuracy_on_pairs": None,
+        "double_tap_skip_reason": "no complete pairs in the test set",
+    }
+    if len(pairs):
+        scored = learner(data, parameters, train, test, unit.seed, plan, return_scores=True)
+        prediction = scored.labels
+        if scored.scores is not None:
+            combined = scored.classes[scored.scores[pairs].mean(axis=1).argmax(axis=1)]
+            double_tap.update(
+                double_tap_accuracy=float(accuracy_score(truth[pairs[:, 0]], combined)),
+                single_tap_accuracy_on_pairs=float((prediction[pairs] == truth[pairs]).mean()),
+                double_tap_skip_reason=None,
+            )
+        else:
+            double_tap["double_tap_skip_reason"] = "model provides no class scores"
+    else:
+        prediction = learner(data, parameters, train, test, unit.seed, plan)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)  # zones absent from the test fold
         balanced = balanced_accuracy_score(truth, prediction)
@@ -1306,6 +1434,8 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         "n_test": len(test),
         "train_sessions": dataset.session_names(train),
         "test_sessions": dataset.session_names(test),
+        "train_conditions": np.unique(dataset.conditions[train]).tolist(),
+        "test_conditions": np.unique(dataset.conditions[test]).tolist(),
         "unseen_test_taps": int((~np.isin(truth, data.y[train])).sum()),
         "missing_time_fraction": data.missing_time_fraction,
         "accuracy": float(accuracy_score(truth, prediction)),
@@ -1315,9 +1445,10 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         "inner_accuracy": inner_accuracy,
         "inner_results": inner_results,
         "seconds": time.perf_counter() - started,
-        "dataset": {"source": dataset.source, "taps": dataset.taps},
+        "dataset": {"source": dataset.source, "taps": dataset.taps, **dataset.tap_selection},
         "host": platform.node(),
-        **session_fields,
+        **holdout_fields,
+        **double_tap,
     }
 
 

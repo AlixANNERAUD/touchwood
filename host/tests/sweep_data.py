@@ -16,8 +16,9 @@ def make_dataset(
     times: bool = True,
     missing_time: float = 0.0,
     sessions: tuple[str, ...] = (),
+    conditions: tuple[str, ...] = (),
 ) -> Dataset:
-    """16 x 8 tap points, `taps_per_point` taps each, in the format of `touchwood.sweep.load_raw`."""
+    """Make one take per condition, or one per session if only sessions are given."""
     from touchwood.model import AUDIO_LEN, IMU_AXES, IMU_LEN
 
     generator = np.random.default_rng(seed)
@@ -25,6 +26,8 @@ def make_dataset(
     labels = sorted(f"p{c:02d}_{r:02d}" for r in range(rows) for c in range(columns))
     point = np.repeat(np.arange(len(labels)), taps_per_point)
     taps_in_session = len(point)
+    if conditions and not sessions:
+        sessions = ("synthetic",) * len(conditions)
     point = np.tile(point, len(sessions) or 1)
     column = np.array([int(labels[p][1:3]) for p in point])
     row = np.array([int(labels[p][4:6]) for p in point])
@@ -33,6 +36,15 @@ def make_dataset(
     raw = {"y": point}
     if sessions:
         raw["group"] = np.repeat(sessions, taps_in_session)
+    if conditions:
+        raw["condition"] = np.repeat(conditions, taps_in_session)
+        raw["take_label"] = np.full(n, "continuous")
+        raw["take_stamp"] = np.repeat(np.arange(len(conditions)).astype(str), taps_in_session)
+        raw["confidence"] = np.tile(
+            np.resize(["high", "medium", "high", "low", "ungraded", "high"], taps_in_session), len(conditions)
+        )
+        pair = np.repeat(np.arange(len(labels)) * 2, 2) if taps_per_point == 2 else np.full(taps_in_session, -1)
+        raw["tap_pair"] = np.tile(pair, len(conditions))
     for i, b in enumerate(boards):
         frequency = 400 + 150 * (column + i)[:, None]
         raw[f"audio_{b}"] = 800 * np.sin(2 * np.pi * frequency * t) * np.exp(-t * 300) * (1 + row[:, None] / 4)

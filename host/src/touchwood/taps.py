@@ -17,6 +17,12 @@ GUIDED_BROADBAND_RISE_DB = 15.0  # Use a lower threshold for the onset after con
 GUIDED_IMPACT_QUIET_S = 0.02  # Brief dips in both bands can occur within one impact.
 TAP_PRE_SECONDS = 0.005  # The dataset window includes audio before the attack.
 GUIDED_POINT_LABEL = re.compile(r"p\d+_\d+")
+CONFIDENCE_LEVELS = ("low", "medium", "high")
+
+
+def confidence_mask(confidence: np.ndarray, minimum: str) -> np.ndarray:
+    """Keep ungraded taps and all grades at or above the minimum."""
+    return np.isin(confidence, (*CONFIDENCE_LEVELS[CONFIDENCE_LEVELS.index(minimum) :], "ungraded"))
 
 
 def frame_energy(x: np.ndarray, hop: int = 32) -> np.ndarray:

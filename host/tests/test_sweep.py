@@ -586,6 +586,113 @@ def test_test_session_command_line_checks_the_sessions_and_training_fraction(mon
         one_session.session_split("second")
 
 
+def test_condition_and_confidence_filters_preserve_ungraded_taps_and_original_metadata():
+    dataset = make_dataset(boards=("A",), conditions=("finger", "knuckle", "none", "screwdriver_handle"))
+    assert set(dataset.conditions) == {"finger", "knuckle", "screwdriver_handle"}
+    filtered = S.Dataset(
+        dataset.raw,
+        dataset.labels,
+        conditions=("knuckle",),
+        condition_aliases={"finger": "knuckle"},
+        min_confidence="medium",
+    )
+    expected = np.isin(dataset.raw["condition"], ["knuckle", "finger"]) & (dataset.raw["confidence"] != "low")
+    assert filtered.taps == expected.sum()
+    assert set(filtered.raw["condition"]) == {"finger", "knuckle"}
+    assert set(filtered.conditions) == {"knuckle"}
+    assert set(filtered.raw["confidence"]) == {"ungraded", "medium", "high"}
+    assert len(filtered.pairs) < filtered.taps / 2
+    with pytest.raises(ValueError, match="no training taps outside test condition"):
+        filtered.held_out_split("condition", "knuckle")
+    with pytest.raises(ValueError, match="no taps in test condition"):
+        filtered.held_out_split("condition", "finger")
+
+
+def test_held_out_condition_uses_grouped_training_and_scores_only_complete_test_pairs(monkeypatch):
+    complete = make_dataset(boards=("A",), conditions=("knuckle", "screwdriver_handle"))
+    raw = dict(complete.raw)
+    available = np.ones(complete.taps, dtype=bool)
+    available[complete.taps // 2] = False  # One of the test pairs loses a tap.
+    raw["available_audio_A"] = available
+    dataset = S.Dataset(raw, complete.labels)
+    plan = S.Plan(seeds=(0,), inner_folds=2, quick=True, test_condition="screwdriver_handle")
+    grid = S.build_grid(dataset, [(4, 2)], ["cnn"], sensors=("microphone",), test_condition=plan.test_condition)
+    (unit,) = S.build_units(grid.configurations, plan, dataset)
+    assert unit.key == "A-microphone-notime-4x2-cnn/seed0-test-condition-screwdriver_handle"
+    first_test = dataset.taps // 2
+    training = set(range(first_test))
+    testing = set(range(first_test + 1, dataset.taps))
+
+    def learner(data, parameters, train, test, seed, plan, *, return_scores=False):
+        fit, validation = S.cnn_validation_split(data, train, seed)
+        assert set(fit) | set(validation) == set(train) <= training
+        assert not set(dataset.point[fit]) & set(dataset.point[validation])
+        truth = data.y[test]
+        if not return_scores:
+            assert set(train) | set(test) == training
+            assert not set(dataset.point[train]) & set(dataset.point[test])
+            return truth
+        assert set(train) == training and set(test) == testing
+        classes = np.arange(data.n_zones)[::-1]
+        other = (truth + 1) % data.n_zones
+        correct_score = np.where(test % 2 == 0, 0.9, 0.4)
+        scores = np.zeros((len(test), len(classes)))
+        scores[np.arange(len(test)), len(classes) - 1 - truth] = correct_score
+        scores[np.arange(len(test)), len(classes) - 1 - other] = 1 - correct_score
+        return S.ScoredPrediction(classes[scores.argmax(axis=1)], classes, scores)
+
+    monkeypatch.setitem(S.LEARNERS, "cnn", learner)
+    result = S.evaluate_unit(dataset, unit, plan)
+    assert result["test_condition"] == "screwdriver_handle"
+    assert result["train_conditions"] == ["knuckle"] and result["test_conditions"] == ["screwdriver_handle"]
+    assert (result["grouping"], result["inner_grouping"], result["inner_folds"]) == ("condition", "point", 2)
+    assert result["n_train"] == len(training) and result["n_test"] == len(testing)
+    assert result["n_double_tap_pairs"] == first_test // 2 - 1
+    assert result["double_tap_accuracy"] == 1.0 and result["single_tap_accuracy_on_pairs"] == 0.5
+    assert result["accuracy"] == pytest.approx((first_test / 2 - 1) / len(testing))
+
+
+def test_condition_command_line_rejects_conflicting_options(monkeypatch, capsys):
+    script = sweep_script()
+    dataset = make_dataset(boards=("A",), conditions=("knuckle", "screwdriver_handle"))
+    monkeypatch.setattr(S, "load_raw", lambda _: (dataset.raw, dataset.labels))
+    arguments = [
+        "--list",
+        "--test-condition",
+        "screwdriver_handle",
+        "--seeds",
+        "2",
+        "--models",
+        "knn",
+        "--sensors",
+        "microphone",
+    ]
+    assert script.main(arguments) == 0
+    assert "units in the sweep: 2" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as error:
+        script.main([*arguments, "--test-session", "synthetic"])
+    assert error.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as error:
+        script.main([*arguments, "--train-fractions", "0.5"])
+    assert error.value.code == 2
+    assert "--test-condition and --train-fractions cannot be used together" in capsys.readouterr().err
+
+
+def test_taps_split_across_outer_folds_cannot_form_test_pairs(monkeypatch):
+    dataset = make_dataset(boards=("A",), conditions=("knuckle",))
+    even = np.arange(0, dataset.taps, 2)
+    odd = even + 1
+    monkeypatch.setattr(S, "make_folds", lambda *_: [(even, odd), (odd, even)])
+    configuration = S.Configuration(("A",), "microphone", False, (16, 8), "knn")
+    plan = S.Plan(outer_folds=2, inner_folds=0, seeds=(0,), quick=True)
+    for unit in S.build_units([configuration], plan, dataset):
+        result = S.evaluate_unit(dataset, unit, plan)
+        assert result["n_double_tap_pairs"] == 0
+        assert result["double_tap_accuracy"] is None
+        assert result["double_tap_skip_reason"] == "no complete pairs in the test set"
+
+
 def test_a_restart_skips_the_existing_results(dataset, tmp_path):
     units = cheap_units(dataset)
     first = S.run(dataset, units, PLAN, tmp_path, log=lambda _: None)

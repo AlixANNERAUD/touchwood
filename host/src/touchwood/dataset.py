@@ -8,6 +8,10 @@ Raw dataset format (a dict of numpy arrays, N taps):
     t_<b>      (N,) float                   onset time of board b on one shared clock, in milliseconds
                                             (optional, see `load_recordings`)
     confidence (N,) str                     label confidence or ``ungraded``
+    condition  (N,) str                     take condition or ``unknown``
+    take_label (N,) str                     take label from the filename
+    take_stamp (N,) str                     take stamp from the filename
+    tap_pair   (N,) int                     first label row of the pair within its take, or -1
     imu_valid  (N,) bool                    the IMU windows of every board with IMU data are finite
 
 `load_recordings` never mixes USB and host clocks within one take. It uses host time for every
@@ -19,18 +23,27 @@ from __future__ import annotations
 
 import csv
 from collections import defaultdict
+from itertools import groupby
 from pathlib import Path
 
 import numpy as np
 
 from .model import AUDIO_LEN, IMU_AXES, IMU_LEN
 from .sync import BLOCK, align, fit_take, lower_envelope_fit, usable
-from .taps import GUIDED_POINT_LABEL, TAP_PRE_SECONDS, cut_windows, detect_guided_onsets, detect_onsets, match_onsets
+from .taps import (
+    CONFIDENCE_LEVELS,
+    GUIDED_POINT_LABEL,
+    TAP_PRE_SECONDS,
+    confidence_mask,
+    cut_windows,
+    detect_guided_onsets,
+    detect_onsets,
+    match_onsets,
+)
 
 FS = 16_000
 PRE = round(TAP_PRE_SECONDS * FS)
 IMU_PRE = 4  # IMU samples kept before the audio onset
-CONFIDENCE_LEVELS = {"low": 0, "medium": 1, "high": 2, "ungraded": -1}
 LOGE_SCALE = 4.5  # log10(32768) ≈ 4.5, maps the log peak of an int16 window to ~[0, 1]
 
 
@@ -90,8 +103,11 @@ def load_recordings(
     Set `session` to load only the recording folder with that name. When `boards` is None,
     the loader requires every take to contain all boards found in the selected folders.
 
-    A ``<label>_labels.csv`` file next to a take defines each tap and its per-board onset. This
-    supports continuous takes. Other takes use onset detection and matching. For guided
+    A ``<label>_<stamp>_labels.csv`` or ``<label>_labels.csv`` file next to a take defines each
+    tap and its per-board onset. Each run of exactly two rows with the same point label defines
+    a pair before any windows or confidence grades are filtered. The session, label and stamp
+    identify the take. The condition comes from the matching row in ``takes.csv``.
+    Other takes use onset detection and matching. For guided
     point takes with sync frames on every board, the detector filters the table ringing
     before it finds the impacts. IMU windows start
     ``IMU_PRE`` samples before the audio onset and contain ``IMU_LEN`` samples. A missing window
@@ -102,7 +118,8 @@ def load_recordings(
     ``audio_host_time`` against sample index supplies the time. ``time_source`` records
     ``sync_frames``, ``host_arrival_time`` or ``unavailable`` for each tap. Missing
     host times produce NaN. ``min_confidence`` can be ``low``, ``medium``, or ``high`` and filters labelled
-    taps. The default keeps every tap. Per-point takes use ``ungraded``. A tap whose IMU
+    taps. The default keeps every tap. Taps without a grade use ``ungraded`` and pass every
+    confidence threshold. A tap whose IMU
     window is missing or rejected (window outside the IMU stream, take without IMU data, or a board
     with an IMU FIFO overrun in that take) has NaN rows and ``imu_valid`` False. Such taps are dropped
     by default, with every other per-tap array, so their audio goes too. Set
@@ -114,7 +131,7 @@ def load_recordings(
     is the window without a margin. The margin never changes the set of taps: the window without
     the margin must fit in the stream, and a margin past a stream edge repeats the edge sample.
     """
-    if min_confidence not in (None, "low", "medium", "high"):
+    if min_confidence is not None and min_confidence not in CONFIDENCE_LEVELS:
         raise ValueError("min_confidence must be low, medium, high, or None")
     takes = defaultdict(dict)
     for path in sorted(Path(root).glob("*/*.npz")):
@@ -132,25 +149,31 @@ def load_recordings(
         else:
             session, label, stamp = key
             print(f"skip {session}/{label}_{stamp}: boards {sorted(per_board)}, needs {list(boards)}")
-    labels = []
-    for session, label, _ in kept:
-        path = Path(root) / session / f"{label}_labels.csv"
+    conditions = {}
+    for session in sorted({key[0] for key in kept}):
+        path = Path(root) / session / "takes.csv"
         if path.exists():
             with path.open(newline="") as handle:
-                labels.extend(row["label"] for row in csv.DictReader(handle))
+                for row in csv.DictReader(handle):
+                    conditions[session, row.get("label"), row.get("stamp")] = (row.get("condition") or "").strip()
+    labels = []
+    labelled_takes = {}
+    for session, label, stamp in kept:
+        folder = Path(root) / session
+        path = folder / f"{label}_{stamp}_labels.csv"
+        if not path.exists():
+            path = folder / f"{label}_labels.csv"
+        if path.exists():
+            with path.open(newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            labelled_takes[session, label, stamp] = rows
+            labels.extend(row["label"] for row in rows)
         else:
             labels.append(label)
     labels = sorted(set(labels))
     out = defaultdict(list)
     time_sources: list[str] = []
     rejected_gap = False
-
-    def label_rows(session: str, label: str) -> list[dict[str, str]] | None:
-        path = Path(root) / session / f"{label}_labels.csv"
-        if not path.exists():
-            return None
-        with path.open(newline="") as handle:
-            return list(csv.DictReader(handle))
 
     def host_fit(data: dict) -> tuple[float, float] | None:
         if "audio_host_time" not in data or "seq" not in data or len(data["audio_host_time"]) < 2:
@@ -231,17 +254,22 @@ def load_recordings(
             continue
         audio = {board: files[board]["audio"] for board in boards}
         clocks = {board: fit_take(files[board]) for board in boards}
-        rows = label_rows(session, label)
+        rows = labelled_takes.get((session, label, stamp))
         if rows is not None:
             missing = [board for board in boards if any(f"onset_{board}" not in row for row in rows)]
             if missing:
                 raise ValueError(f"{session}/{label}_{stamp}: labels CSV has no onset columns for boards {missing}")
             onsets = {board: np.array([float(row[f"onset_{board}"]) for row in rows]) for board in boards}
             point_labels = np.asarray([row["label"] for row in rows])
-            confidence = np.asarray([row.get("confidence", "ungraded").strip().lower() or "ungraded" for row in rows])
-            unknown = sorted(set(confidence) - set(CONFIDENCE_LEVELS))
+            confidence = np.asarray([(row.get("confidence") or "").strip().lower() or "ungraded" for row in rows])
+            unknown = sorted(set(confidence) - {*CONFIDENCE_LEVELS, "ungraded"})
             if unknown:
                 raise ValueError(f"{session}/{label}_{stamp}: unknown confidence values {unknown}")
+            pair = np.full(len(rows), -1)
+            for point, run in groupby(range(len(rows)), key=point_labels.__getitem__):
+                indices = list(run)
+                if len(indices) == 2 and GUIDED_POINT_LABEL.fullmatch(point):
+                    pair[indices] = indices[0]
         else:
             guided = GUIDED_POINT_LABEL.fullmatch(label) and all(
                 len(data.get("sync_seq", ())) for data in files.values()
@@ -251,17 +279,10 @@ def load_recordings(
             onsets = match_onsets(detected, FS, tol_s)
             point_labels = np.full(len(onsets[boards[0]]), label)
             confidence = np.full(len(point_labels), "ungraded")
-        if min_confidence is not None:
-            confidence_ok = np.array(
-                [
-                    value == "ungraded" or CONFIDENCE_LEVELS[value] >= CONFIDENCE_LEVELS[min_confidence]
-                    for value in confidence
-                ]
-            )
-        else:
-            confidence_ok = np.ones(len(confidence), dtype=bool)
+            pair = np.full(len(point_labels), -1)
         ok = np.ones(len(onsets[boards[0]]), dtype=bool)
-        ok &= confidence_ok
+        if min_confidence is not None:
+            ok &= confidence_mask(confidence, min_confidence)
         for board in boards:
             ok &= (onsets[board] - PRE >= 0) & (onsets[board] - PRE + AUDIO_LEN <= len(audio[board]))
         host_fits = {board: host_fit(files[board]) for board in boards}
@@ -299,6 +320,10 @@ def load_recordings(
             out[f"imu_{board}"].append(np.stack(rows) if rows else np.empty((0, IMU_LEN + 2 * imu_margin, IMU_AXES)))
         out["y"].append(np.array([labels.index(value) for value in point_labels[ok]], dtype=int))
         out["confidence"].append(confidence[ok])
+        out["condition"].append(np.full(count, conditions.get((session, label, stamp)) or "unknown"))
+        out["take_label"].append(np.full(count, label))
+        out["take_stamp"].append(np.full(count, stamp))
+        out["tap_pair"].append(pair[ok])
         out["group"].append(np.full(count, session))
         source = "sync_frames" if all_sync else "host_arrival_time" if all_host else "unavailable"
         time_sources.extend([source] * count)
@@ -322,11 +347,7 @@ def load_recordings(
     raw["imu_valid"] = valid
     if drop_invalid_imu and not valid.all():
         print(f"dropped {int((~valid).sum())} taps without a valid IMU window (drop_invalid_imu=False keeps them)")
-        per_tap = {"y", "confidence", "group", "time_source", "imu_valid"}
-        raw = {
-            key: value[valid] if key in per_tap or key.startswith(("audio_", "imu_", "t_")) else value
-            for key, value in raw.items()
-        }
+        raw = subset(raw, valid)
     return raw, labels
 
 

@@ -153,6 +153,35 @@ def test_cross_session_table_matches_configurations_and_keeps_directions_separat
     assert "## Cross-session evaluation" in cross_only and "## Number of boards" not in cross_only
 
 
+def test_double_tap_summary_keeps_test_conditions_separate_and_weights_by_pair_count(summarise, tmp_path):
+    write_fake(tmp_path, fake_result(folds=1, accuracy=0.8))
+    for seed, pairs, single, double in [(0, 1, 0.5, 1.0), (1, 3, 0.0, 0.0)]:
+        held_out = fake_result(seed=seed, fold=None, folds=0, accuracy=0.2)
+        name, _ = held_out["unit"].split("/")
+        held_out.update(
+            unit=f"{name}/seed{seed}-test-condition-knuckle",
+            test_condition="knuckle",
+            n_double_tap_pairs=pairs,
+            single_tap_accuracy_on_pairs=single,
+            double_tap_accuracy=double,
+        )
+        write_fake(tmp_path, held_out)
+    units = summarise.read_units([tmp_path])
+    configurations = summarise.per_configuration(units)
+    assert len(configurations) == 2 and configurations["complete"].all()
+    condition = configurations.loc[configurations["test_condition"] == "knuckle"].iloc[0]
+    assert condition["scored_pairs"] == 4
+    assert condition["single_tap_accuracy_on_pairs"] == 0.125
+    assert condition["double_tap_accuracy"] == 0.25
+    summary = summarise.render(units, configurations)
+    comparison = summary.split("## Single taps and double taps")[1]
+    assert "knuckle | 1 | 4 | 0.125 | 0.250" in comparison
+    assert "0.800" not in comparison
+    held_out = units[units["test_condition"] != ""]
+    condition_only = summarise.render(held_out, summarise.per_configuration(held_out))
+    assert "## Single taps and double taps" in condition_only and "## Number of boards" not in condition_only
+
+
 def write_fraction(folder, fraction, accuracy, n_train, folds=2, done=2, **options):
     for fold in range(done):
         result = fake_result(fold=fold, accuracy=accuracy, folds=folds, **options)

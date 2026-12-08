@@ -37,6 +37,10 @@ def test_continuous_labels_host_time_and_imu(tmp_path):
             writer.writerow({"label": f"p00_0{index}", "tap": 1, "onset_A": onset_a, "onset_B": onset_b})
     raw, labels = load_recordings(tmp_path, boards=("A", "B"))
     assert labels == ["p00_01", "p00_02"]
+    assert raw["condition"].tolist() == ["unknown", "unknown"]
+    assert raw["confidence"].tolist() == ["ungraded", "ungraded"]
+    assert raw["take_label"].tolist() == ["continuous", "continuous"]
+    assert raw["take_stamp"].tolist() == ["1", "1"]
     assert raw["audio_A"].shape == (2, 800)
     assert raw["imu_A"].shape == (2, IMU_LEN, 6)
     assert int(np.nanargmax(np.abs(raw["imu_A"][0, :, 0]))) == 4
@@ -52,6 +56,8 @@ def test_take_without_imu_is_loadable_and_prepare_skips_it(tmp_path):
     write_take(tmp_path, "s1", "p00_00", "1", {"A": a, "B": b})
     raw, _ = load_recordings(tmp_path, boards=("A", "B"))
     assert "imu_A" not in raw
+    assert set(raw["confidence"]) == {"ungraded"}
+    assert set(raw["tap_pair"]) == {-1}
     assert "imu_A" not in prepare(raw, ("A", "B"), use_imu=True)
 
 
@@ -124,6 +130,27 @@ def test_confidence_filter_and_sync_priority(tmp_path):
     assert len(raw["y"]) == 1
     assert raw["confidence"].tolist() == ["high"]
     assert raw["time_source"].tolist() == ["sync_frames"]
+
+
+def test_take_metadata_matches_label_and_stamp_and_pairs_precede_filtering(tmp_path):
+    rng = np.random.default_rng(42)
+    board = board_arrays(rng, start_ms=0, timer_ppm=0, taps=[1, 2], delay_ms=0, sync=False)
+    for stamp in ("1", "2"):
+        write_take(tmp_path, "s1", "continuous", stamp, {"A": board})
+    folder = tmp_path / "s1"
+    (folder / "takes.csv").write_text("label,stamp,condition\ncontinuous,1,knuckle\nother,2,finger\n")
+    (folder / "continuous_1_labels.csv").write_text("label,confidence,onset_A\np00_00,low,16000\np00_00,high,32000\n")
+    (folder / "continuous_2_labels.csv").write_text(
+        "label,confidence,onset_A\np00_00,high,16000\np00_01,high,24000\np00_00,high,32000\n"
+    )
+    raw, labels = load_recordings(tmp_path)
+    assert raw["condition"].tolist() == ["knuckle", "knuckle", "unknown", "unknown", "unknown"]
+    assert raw["take_stamp"].tolist() == ["1", "1", "2", "2", "2"]
+    assert raw["tap_pair"].tolist() == [0, 0, -1, -1, -1]
+    assert sweep.Dataset(raw, labels).pairs.tolist() == [[0, 1]]
+    filtered, labels = load_recordings(tmp_path, min_confidence="high")
+    assert filtered["tap_pair"].tolist() == [0, -1, -1, -1]
+    assert len(sweep.Dataset(filtered, labels).pairs) == 0
 
 
 def test_sequence_gap_is_rejected_with_a_clear_error(tmp_path):

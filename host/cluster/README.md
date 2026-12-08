@@ -13,7 +13,7 @@ A **configuration** is:
 - the model (see "Models");
 - the training fraction: 1 (default) or less (option `--train-fractions`, see "Learning curve").
 
-A **unit of work** is one configuration, one seed and one outer fold or held-out session. Each unit writes one JSON file with accuracy, balanced accuracy, the confusion matrix, the chosen hyperparameters and the time.
+A **unit of work** is one configuration, one seed and one outer fold, held-out session or held-out condition. Each unit writes one JSON file with accuracy, balanced accuracy, the confusion matrix, the chosen hyperparameters and the time.
 
 ### Models
 
@@ -86,6 +86,30 @@ With two sessions, repeat the command with `--test-session 20261201_table1_s1` t
 The grid 16 x 8 tests new recordings at the same squares. Both taps from each test square stay in the held-out session. Each training zone still has only one point. Point-grouped inner folds would leave out entire zones, so the sweep uses the first hyperparameter combination. It leaves out the CNN models because point-grouped validation cannot supply taps from known zones.
 
 Session 1 measures time differences from host arrival times. Session 2 uses USB start-of-frame sync frames. Results with time differences include the effect of this clock change along with any other change between the sessions. The sweep uses the time differences as the loader supplies them.
+
+### Tap conditions and confidence
+
+The loader reads each take's condition from the matching label and stamp in the session's `takes.csv`. A missing condition has the value `unknown`. By default, the sweep uses all conditions except `none`. The loader already skips noise takes.
+
+Use `--conditions knuckle,finger` to select conditions. Use `--condition-alias finger=knuckle` to treat `finger` as `knuckle` during selection and evaluation. The operator thinks the taps recorded as `finger` in session 1 were knuckle taps and is uncertain. Use the alias when you want to test that assumption. You can give one alias per recorded condition, and each tap uses at most one alias. Use the effective names in `--conditions` and `--test-condition`.
+
+With `--min-confidence medium`, the sweep keeps medium and high confidence taps. With `high`, it keeps high confidence taps. The default `low` keeps every grade. Taps without a grade, such as guided taps, have the value `ungraded` and pass every threshold.
+
+Use `--test-condition` to test on every eligible tap of one condition. The other selected conditions supply the training taps. The inner folds and the validation set for CNN early stopping use only training taps and group by point. The rules for a grid with one training point per zone are the same as for `--test-session`. Each configuration and seed has one unit. The key ends in `seed<seed>-test-condition-<name>`. This mode uses the full training set and rejects `--test-session` and `--train-fractions`.
+
+```sh
+.venv/bin/python scripts/sweep.py --data data/raw --output ~/sweep/held-out-handle \
+    --conditions knuckle,screwdriver_handle --condition-alias finger=knuckle \
+    --test-condition screwdriver_handle
+```
+
+Each result records the effective training and test conditions and the selection options. Use a new output folder when you change `--conditions`, `--condition-alias` or `--min-confidence`. The filters do not change the unit keys, so reusing a folder can skip changed units. Merge only folders that use the same recordings and filters.
+
+### Double-tap evaluation
+
+In the labels file for a continuous take, a run of exactly two consecutive rows for one square forms a pair. The loader identifies pairs before it drops taps. A pair counts only if both taps have the required windows, pass the filters and occur in the same test set. In particular, tap-grouped outer folds can split a pair. The guided takes do not supply pairs.
+
+The sweep computes one prediction per pair from the mean class probabilities of its taps. The linear support vector machine uses the mean decision scores. The result file records `double_tap_accuracy`, `n_double_tap_pairs` and `single_tap_accuracy_on_pairs`. If there are no complete pairs in the test set or the model supplies no class scores, the file records `double_tap_skip_reason` and leaves the accuracies null. Existing result files are still valid. Use a fresh output folder to compute this metric for units that already have result files.
 
 ## Before the first job
 
@@ -163,6 +187,8 @@ The command writes three files into the result folder:
 - `summary.md`: the best configurations, the comparisons 1 board against 2 against 3, microphone against IMU against both, and with against without time differences, and the learning curve. These tables use complete within-session configurations (all outer folds and seeds done). The summary tells how many configurations it left out. The rankings and the comparisons use the training fraction 1 only. The learning curve has one row for each zone grid, model and fraction: the best configuration, the mean over the configurations and the mean number of training taps. The rows of one zone grid and model use the same configurations, those that are complete at every fraction. The cross-session table shows the best and mean accuracy of complete configurations for each direction, zone grid and model. When the input folders also contain within-session results, it compares both accuracies over the matching configurations.
 
 To merge folders from several runs, give all of them: `summarise_sweep.py results/run1 results/run2 --output results/all`.
+
+The double-tap table in `summary.md` compares the single-tap and double-tap accuracy on the same taps. It shows each zone grid and model with eligible pairs, with separate rows for each training fraction and held-out session or condition. Each configuration must be complete. Its accuracy counts all its scored pairs across folds and seeds. The table gives equal weight to each configuration in a row.
 
 ## Time estimate
 
