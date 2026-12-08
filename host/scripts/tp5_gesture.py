@@ -167,7 +167,7 @@ def parse_test_windows_h(path: Path) -> tuple[np.ndarray, np.ndarray]:
     """Read the `test_labels` and `test_windows` arrays of the TP's test_windows.h."""
     text = path.read_text()
     labels = re.search(r"test_labels\[[^\]]*\]\s*=\s*\{([^}]*)\}", text)
-    body = re.search(r"test_windows\[[^\]]*\]\[(\d+)\]\s*=\s*\{(.*)\};", text, re.S)
+    body = re.search(r"test_windows\[[^\]]*\]\[(\d+)\]\s*=\s*\{(.*)\};", text, re.DOTALL)
     if not labels or not body:
         raise ValueError(f"{path}: test_labels / test_windows not found")
     n_inputs = int(body.group(1))
