@@ -16,8 +16,8 @@ Output, in the session directory (or in --output):
 
 - <take label>_labels.csv: one row per kept tap. Columns: label, tap (1, 2, ... in the square),
   onset_<board> (refined onset, fractional sample index in the audio of that board),
-  host_time_s (host time of the earliest onset, seconds from the start of the take),
-  time_difference_<board>_A_ms (onset host time of the board minus the onset host time of board A),
+  host_time_s (earliest onset in seconds from the start of the take, in the selected time base),
+  time_difference_<board>_A_ms (onset time of the board minus the onset time of board A),
   level_<board>_db (high-pass level), accelerometer_<board>_db (accelerometer peak), confidence (high,
   medium, low) and reason (empty for high confidence).
 - <take label>_rejected.csv: one row per rejected event: time, boards that heard it, high-pass
@@ -25,48 +25,63 @@ Output, in the session directory (or in --output):
 
 Method:
 
-1. Time base. Each audio block has the host time when it arrived (`audio_host_time`). The
-   transfer delay is never negative, so the script fits a line to the lower envelope of host
-   time against sample index (5 % lowest residuals, iterated). In each tenth of the take, the
-   lowest residual is within 0.12 ms of the line. A constant transfer delay that differs
-   between boards stays in the time differences as a constant offset. The position model
-   (step 6) fits this offset.
+1. Time base. If every board has a usable fit, the script aligns the USB start-of-frame
+   counters. It uses this shared time for detection and for the refined onsets. Otherwise,
+   it uses the host arrival time of each audio block (`audio_host_time`). The transfer delay
+   is non-negative. The script fits the lower envelope of host time against sample index
+   (the lowest 5 % of the residuals, iterated). The position model fits the offset caused by
+   constant differences in transfer delay between boards.
 2. Candidate events. A zero-phase 300 Hz high-pass filter removes the low-frequency ringing of
    the table (below 200 Hz, for about 0.5 s after a tap, with weaker peaks every 0.13 s to
-   0.26 s that an energy detector takes for new events). A candidate is a frame of 2 ms where the high-pass energy is 10 dB above
-   the median floor and 8 dB above the minimum of the previous 60 ms. Of two candidates less
-   than 0.15 s apart, the weaker is removed. Candidates of different boards less than 30 ms
-   apart in host time are one event.
+   0.26 s that an energy detector takes for new events). With host time, a candidate is a
+   frame of 2 ms where the high-pass energy is 10 dB above the median floor and 8 dB above
+   the minimum of the previous 60 ms. Of two candidates less than 0.15 s apart, the script
+   removes the weaker candidate. It merges candidates from different boards within 30 ms.
+   With shared time, it interpolates the 2 ms energy frames onto one time grid. It detects
+   peaks of the median level across boards. The peaks must be 10 dB above the floor, have
+   at least 8 dB of prominence above the surrounding level and be at least 0.15 s apart.
 3. Features. For each board: peak high-pass level (dB above floor, first 20 ms), peak level
    of the 20-200 Hz band (dB above its floor; footsteps arrive through the legs and are low
    frequency), peak deviation of the accelerometer (dB above the noise of the 250 ms before)
-   and a refined onset. The centre of an event is the median over the boards of the first
-   frame, at most 30 ms after the coarse onset, within 10 dB of the maximum energy (the
-   coarse onset can be a weak contact before the tap). The refined onset uses a causal
-   300 Hz high-pass signal, searched +-15 ms around the centre. It is the first sample that
+   and a refined onset. With host time, the event centre is the median over the boards of
+   the first frame within 10 dB of the maximum energy in the 30 ms after the coarse onset.
+   With shared time, the script follows the median peak backwards for up to 30 ms. It uses
+   the start of the contiguous frames within 10 dB of the peak. The refined onset uses a causal 300 Hz
+   high-pass signal. The script searches 15 ms on each side of the centre with host time.
+   With shared time, it searches 6 ms on each side on every board, even without a coarse
+   rise on that board. If that search fails, it retries at 5 times the noise standard
+   deviation, then uses the 15 ms search at the original threshold. The onset is the first sample that
    exceeds 8 times the noise standard deviation (the 35 ms before the search window) and 5 %
    of the peak, and that is followed within 3 ms by 30 % of the peak. The second condition
    skips a weak contact just before the tap. Linear interpolation between samples gives a
    fraction of a sample.
-4. Taps. An event is a strong tap if all boards heard it and its lowest board level is
-   40 dB or more. An event is a weak tap if all boards heard it, its lowest board level is
-   25 dB or more, the accelerometer of at least one board shows an impact (12 dB or more
-   above its noise) and it is 0.25 s or more from all strong taps. In this take, all
-   strong taps have an accelerometer peak of 12.6 dB or more, and the events of 25 dB to
-   35 dB without a tap rhythm (speech, clicks) have 10.2 dB or less. Taps less than 0.6 s
-   apart are in the same square.
+4. Taps. A tap needs a refined onset on every board. With host time, a strong tap needs
+   40 dB or more on every board. With shared time it needs 35 dB or more on every board and
+   an accelerometer peak of at least 12 dB above noise on one board. A weak tap needs 25 dB
+   or more on every board, the same accelerometer peak, and at least 0.25 s from any strong
+   tap. The script considers weak taps from 10 s before the first strong tap to 5 s after
+   the last strong tap. It groups taps less than 0.6 s apart with host time. With shared
+   time, it groups gaps below 0.65 s. It extends the limit to 0.8 s when each time
+   difference is within 0.12 ms of the current square median.
 5. Rows. A square starts a new row when the time difference B - A (median of its taps) is
    more than 1 ms larger than in the previous square: a row ends at the right edge (near B)
-   and the next one starts at the left edge (near A). Rows with the expected number of squares
-   give the first labels.
+   and the next one starts at the left edge (near A). With shared time, the gap must also
+   be at least 0.65 s. If one row is absent, a jump between row median vectors over 1.5
+   times the next-largest jump marks the gap. If there is no clear jump, the script
+   compares the possible gaps with a distance model with separate horizontal and vertical
+   scale factors. The estimated row can be ambiguous.
 6. Position model. For each board X other than the first board R, the time difference is
    (|p - X| - |p - R|) / v + o_X + a polynomial of degree 2 in (x, y), fitted by least
    squares on the labelled squares (p: square centre, v: speed, o_X: offset). A dynamic
    programming alignment then matches the squares, in time order, to the grid positions, in
-   tap order. The alignment can skip a position (penalty) or mark a square as extra
-   (penalty). The cost of a match is the squared distance between the measured and predicted
-   time differences, in units of the residual standard deviation. The fit and the alignment
-   run three times. The first board must be the left board A and the second board must be the
+   tap order. The alignment can skip a position or mark a square as extra. The cost of
+   a match is the squared distance between the measured and predicted time differences,
+   in units of the residual standard deviation. The fit and the alignment run three
+   times. The first fit uses complete rows. With shared time, it can also start from rows
+   with one square fewer or more if no row is complete. It spreads these first positions
+   evenly across each row. It aligns within each detected row with a residual standard
+   deviation of at least 0.04 ms and a skip cost of 49. The first board must be the left
+   board A and the second board must be the
    right board B. The fitted speed is not identifiable from this model because its geometric term
    is nearly collinear with the degree-2 polynomial. It is not a physical result.
 7. Order check. For each row: the rank correlation of the time difference with the
@@ -90,8 +105,11 @@ Limitations:
   measurement spread. Two neighbouring squares in the same row differ by about 0.1 ms to
   0.4 ms, so a skipped square in the middle of a row is detected, but its exact position is
   less certain at the right edge, where the time differences change slowly.
-- The offsets o_X include a constant difference of transfer delay between the boards, so
-  the time differences are not pure propagation delays.
+- With host time, the offsets o_X include a constant difference of transfer delay
+  between the boards. With shared time, a tap can still have an uncertain onset when
+  one board hears several arrivals close together.
+- The shared-time alignment can place one missing row. It stops if the row count differs
+  by more than one or there are too few rows to place the gap.
 - The polynomial of the position model follows the edges of the table only partly: near
   the edges, residuals reach 5 standard deviations.
 - The levels depend on the force of the tap. The script uses them only to tell taps from
@@ -111,9 +129,10 @@ from pathlib import Path
 import numpy as np
 from scipy.ndimage import minimum_filter1d
 from scipy.optimize import least_squares
-from scipy.signal import butter, sosfilt, sosfiltfilt
+from scipy.signal import butter, find_peaks, sosfilt, sosfiltfilt
 
-from touchwood.sync import lower_envelope_fit
+from touchwood.sync import BoardClock, fit_take, lower_envelope_fit, usable
+from touchwood.sync import align as align_clocks
 
 FS = 16_000
 BLOCK = 256
@@ -125,8 +144,14 @@ CANDIDATE_LOOKBACK_S = 0.06
 CANDIDATE_SUPPRESSION_S = 0.15
 MERGE_TOLERANCE_S = 0.03
 STRONG_TAP_DB = 40.0
+SHARED_STRONG_TAP_DB = 35.0
+SHARED_PICK_HALF_WINDOW = 96  # 6 ms
+SHARED_PICK_NOISE_FACTOR = 5.0
 WEAK_TAP_DB = 25.0
 SAME_SQUARE_S = 0.6
+SHARED_SAME_SQUARE_S = 0.65
+SHARED_SAME_SQUARE_LIMIT_S = 0.8
+SHARED_TIME_DIFFERENCE_MATCH_MS = 0.12
 RHYTHM_MIN_S = 0.25
 TIME_DIFFERENCE_MATCH_MS = 0.5
 IMPACT_DB = 12.0  # accelerometer peak above its noise: the event is an impact on the table
@@ -141,6 +166,8 @@ TAP_PERIOD_PADDING_AFTER_S = 5.0
 REJECTION_PERIOD_PADDING_S = 1.0
 SKIP_PENALTY = 25.0  # cost of a grid position without a square (squared standard deviations)
 EXTRA_PENALTY = 25.0  # cost of a square without a grid position
+SHARED_SKIP_PENALTY = 49.0
+MISSING_ROW_JUMP_RATIO = 1.5
 
 
 def energy_db(x: np.ndarray, hop: int = HOP) -> np.ndarray:
@@ -149,7 +176,7 @@ def energy_db(x: np.ndarray, hop: int = HOP) -> np.ndarray:
 
 
 class Board:
-    """Audio and IMU of one board, with the host time base."""
+    """Audio, accelerometer and clock fits of one board."""
 
     def __init__(self, name: str, path: Path, position: tuple[float, float]):
         z = np.load(path)
@@ -164,6 +191,8 @@ class Board:
         host_slope, host_intercept, residual = lower_envelope_fit(block_end.astype(float), z["audio_host_time"])
         self.host_fit = np.array([host_slope, host_intercept])
         self.host_floor_ms = float(np.percentile(residual, 50) * 1e3)
+        self.clock = fit_take(z)
+        self.shared_block_time: np.ndarray | None = None
         # Board clock for the IMU: audio and IMU frames carry the board time in microseconds.
         audio_us = np.unwrap(z["audio_timestamp"].astype(np.float64), period=2.0**32)
         self.board_fit = np.polyfit(block_end.astype(float), audio_us, 1)
@@ -187,7 +216,19 @@ class Board:
     def host_time(self, n):
         return np.polyval(self.host_fit, n)
 
+    def time(self, n):
+        if self.shared_block_time is not None:
+            return self.clock.frames(n) / 1000
+        return self.host_time(n)
+
     def sample(self, t):
+        if self.shared_block_time is not None:
+            block = np.clip(
+                np.searchsorted(self.shared_block_time, t, side="right") - 1, 0, len(self.shared_block_time) - 1
+            )
+            return BLOCK * block + (t - self.shared_block_time[block]) * (
+                1000 * self.clock.ticks_per_frame / self.clock.ticks_per_sample
+            )
         return (t - self.host_fit[1]) / self.host_fit[0]
 
     def candidates(self) -> tuple[np.ndarray, np.ndarray]:
@@ -235,35 +276,54 @@ class Board:
         peak = np.abs(self.accel[a:b] - base).max()
         return float(20 * np.log10(peak / noise))
 
-    def pick_onset(self, center: float) -> float:
+    def pick_onset(
+        self, center: float, half_window: int = PICK_HALF_WINDOW, noise_factor: float = PICK_NOISE_FACTOR
+    ) -> float:
         """Refined onset (fractional sample) near sample `center`, see step 3 of the module docstring."""
         c = round(center)
-        lo = c - PICK_HALF_WINDOW
-        if lo - PICK_NOISE < 0 or c + PICK_HALF_WINDOW + PICK_MAIN > len(self.causal):
+        lo = c - half_window
+        if lo - PICK_NOISE < 0 or c + half_window + PICK_MAIN > len(self.causal):
             return float("nan")
         noise = self.causal[lo - PICK_NOISE : lo]
         mu, sd = noise.mean(), noise.std() + 1e-9
-        w = np.abs(self.causal[lo : c + PICK_HALF_WINDOW + PICK_MAIN] - mu)
-        peak = w[: 2 * PICK_HALF_WINDOW].max()
-        threshold = max(PICK_NOISE_FACTOR * sd, PICK_PEAK_FRACTION * peak)
+        w = np.abs(self.causal[lo : c + half_window + PICK_MAIN] - mu)
+        peak = w[: 2 * half_window].max()
+        threshold = max(noise_factor * sd, PICK_PEAK_FRACTION * peak)
         # The first crossing followed within 3 ms by 30 % of the peak: a weak contact before
         # the tap does not reach this level and is skipped.
-        for i in np.flatnonzero(w[: 2 * PICK_HALF_WINDOW] > threshold):
+        for i in np.flatnonzero(w[: 2 * half_window] > threshold):
             if i > 0 and w[i : i + PICK_MAIN].max() >= 0.3 * peak:
                 a0, a1 = w[i - 1], w[i]
                 return float(lo + i - 1 + (threshold - a0) / (a1 - a0))
         return float("nan")
 
 
+def use_shared_clock(boards: dict[str, Board]) -> bool:
+    """Use one time base for the entire take."""
+    clocks: dict[str, BoardClock] = {name: b.clock for name, b in boards.items() if b.clock is not None}
+    if len(clocks) != len(boards):
+        print("time base: host arrival times (missing usable sync frames)")
+        return False
+    reasons = usable(clocks, align_clocks(clocks))
+    if reasons:
+        print("time base: host arrival times (" + ", ".join(reasons) + ")")
+        return False
+    for name, clock in clocks.items():
+        boards[name].shared_block_time = clock.frames(np.arange(len(clock.audio_block)) * BLOCK) / 1000
+    print("time base: shared USB frame clock")
+    return True
+
+
 @dataclass
 class Event:
-    time: float  # host time of the earliest coarse onset (s)
+    time: float  # coarse event time in the selected clock (s)
     coarse: dict[str, int] = field(default_factory=dict)
     level: dict[str, float] = field(default_factory=dict)
     low: dict[str, float] = field(default_factory=dict)
     imu: dict[str, float] = field(default_factory=dict)
     onset: dict[str, float] = field(default_factory=dict)  # refined, fractional sample
-    onset_time: dict[str, float] = field(default_factory=dict)  # host time of the refined onset
+    onset_time: dict[str, float] = field(default_factory=dict)  # refined onset in the selected clock
+    retried: bool = False
     kind: str = ""  # strong, weak, or empty (rejected)
     reason: str = ""
     square: int = -1
@@ -273,7 +333,7 @@ class Event:
         return min(self.level.values())
 
     def time_difference(self, boards: list[str]) -> np.ndarray:
-        """Onset host time of each board after the first, minus that of the first board (ms)."""
+        """Onset time of each board after the first, minus that of the first board (ms)."""
         ref = self.onset_time[boards[0]]
         return np.array([(self.onset_time[b] - ref) * 1e3 for b in boards[1:]])
 
@@ -283,7 +343,7 @@ def find_events(boards: dict[str, Board]) -> list[Event]:
     for name, board in boards.items():
         onsets, peaks = board.candidates()
         for n, p in zip(onsets, peaks):
-            found.append((float(board.host_time(n)), name, int(n), float(p)))
+            found.append((float(board.time(n)), name, int(n), float(p)))
     found.sort()
     events: list[Event] = []
     for t, name, n, p in found:
@@ -294,7 +354,7 @@ def find_events(boards: dict[str, Board]) -> list[Event]:
             e.coarse[name] = n
             e.level[name] = p
     for e in events:
-        center = float(np.median([boards[b].host_time(boards[b].main_rise(n)) for b, n in e.coarse.items()]))
+        center = float(np.median([boards[b].time(boards[b].main_rise(n)) for b, n in e.coarse.items()]))
         for name, board in boards.items():
             n = board.sample(center)
             if 2000 < n < len(board.audio) - 2000:
@@ -303,17 +363,72 @@ def find_events(boards: dict[str, Board]) -> list[Event]:
         if all(b in e.coarse for b in boards):
             for name, board in boards.items():
                 e.onset[name] = board.pick_onset(board.sample(center))
-                e.onset_time[name] = float(board.host_time(e.onset[name]))
+                if np.isfinite(e.onset[name]):
+                    e.onset_time[name] = float(board.time(e.onset[name]))
     return events
 
 
-def group_squares(taps: list[Event]) -> list[list[Event]]:
+def find_shared_events(boards: dict[str, Board]) -> list[Event]:
+    """Detect impacts in the median high-pass energy on the shared clock."""
+    origin = max(float(board.time(2000)) for board in boards.values())
+    end = min(float(board.time(len(board.audio) - 2000)) for board in boards.values())
+    times = np.arange(origin, end, HOP / FS)
+    energy = np.array(
+        [
+            np.interp(times, board.time(np.arange(len(board.high_db)) * HOP), board.high_db) - board.high_floor
+            for board in boards.values()
+        ]
+    )
+    median_energy = np.median(energy, axis=0)
+    peaks, _ = find_peaks(
+        median_energy,
+        height=float(np.median(median_energy)) + CANDIDATE_ABOVE_FLOOR_DB,
+        prominence=CANDIDATE_RISE_DB,
+        distance=CANDIDATE_SUPPRESSION_S * FS / HOP,
+    )
+    events = []
+    for peak in peaks:
+        start = max(0, peak - 15)
+        below = np.flatnonzero(median_energy[start:peak] < median_energy[peak] - 10.0)
+        rise = start + below[-1] + 1 if len(below) else start
+        center = times[rise]
+        event = Event(time=float(center))
+        for (name, board), board_energy in zip(boards.items(), energy):
+            sample = board.sample(center)
+            event.level[name], event.low[name] = board.levels(int(sample))
+            event.imu[name] = board.imu_level(sample)
+            if board_energy[rise] >= CANDIDATE_ABOVE_FLOOR_DB:
+                event.coarse[name] = int(sample)
+            onset = board.pick_onset(sample, SHARED_PICK_HALF_WINDOW)
+            if not np.isfinite(onset):
+                event.retried = True
+                onset = board.pick_onset(sample, SHARED_PICK_HALF_WINDOW, SHARED_PICK_NOISE_FACTOR)
+            if not np.isfinite(onset):
+                onset = board.pick_onset(sample)
+            if np.isfinite(onset):
+                event.onset[name] = onset
+                event.onset_time[name] = float(board.time(onset))
+        events.append(event)
+    return events
+
+
+def group_squares(taps: list[Event], shared_boards: list[str] | None = None) -> list[list[Event]]:
     squares: list[list[Event]] = []
-    for e in taps:
-        if squares and e.time - squares[-1][-1].time < SAME_SQUARE_S:
-            squares[-1].append(e)
-        else:
-            squares.append([e])
+    for tap in taps:
+        if squares:
+            square = squares[-1]
+            gap = tap.time - square[-1].time
+            limit = SAME_SQUARE_S
+            if shared_boards is not None:
+                limit = SHARED_SAME_SQUARE_S
+                if limit <= gap < SHARED_SAME_SQUARE_LIMIT_S:
+                    median = np.median([event.time_difference(shared_boards) for event in square], axis=0)
+                    if np.max(np.abs(tap.time_difference(shared_boards) - median)) <= SHARED_TIME_DIFFERENCE_MATCH_MS:
+                        limit = SHARED_SAME_SQUARE_LIMIT_S
+            if gap < limit:
+                square.append(tap)
+                continue
+        squares.append([tap])
     return squares
 
 
@@ -364,7 +479,7 @@ class PositionModel:
         return np.stack([a[:, 0] + a[:, 1:] @ c for a, c in zip(self._design(p, v), coefs)], axis=1)
 
 
-def align(features: np.ndarray, predicted: np.ndarray, sigma: np.ndarray):
+def align(features: np.ndarray, predicted: np.ndarray, sigma: np.ndarray, skip_penalty: float = SKIP_PENALTY):
     """Match squares (time order) to grid positions (tap order) with skips and extras.
 
     Returns, for each square, the index of its grid position or -1 (extra square), and the
@@ -374,7 +489,7 @@ def align(features: np.ndarray, predicted: np.ndarray, sigma: np.ndarray):
     cost = (((features[:, None, :] - predicted[None, :, :]) / sigma) ** 2).sum(axis=2)
     total = np.full((n + 1, m + 1), np.inf)
     step = np.zeros((n + 1, m + 1), int)  # 1 match, 2 extra square, 3 skipped position
-    total[0, :] = SKIP_PENALTY * np.arange(m + 1)
+    total[0, :] = skip_penalty * np.arange(m + 1)
     total[:, 0] = EXTRA_PENALTY * np.arange(n + 1)
     step[0, 1:], step[1:, 0] = 3, 2
     for i in range(1, n + 1):
@@ -382,7 +497,7 @@ def align(features: np.ndarray, predicted: np.ndarray, sigma: np.ndarray):
             options = (
                 total[i - 1, j - 1] + cost[i - 1, j - 1],
                 total[i - 1, j] + EXTRA_PENALTY,
-                total[i, j - 1] + SKIP_PENALTY,
+                total[i, j - 1] + skip_penalty,
             )
             k = int(np.argmin(options))
             total[i, j], step[i, j] = options[k], k + 1
@@ -398,6 +513,77 @@ def align(features: np.ndarray, predicted: np.ndarray, sigma: np.ndarray):
         else:
             j -= 1
     return match, np.array([cost[i, match[i]] if match[i] >= 0 else np.nan for i in range(n)])
+
+
+def shared_rows(boards, features, starts, centres, columns, rows):
+    """Find a missing row from board distances when exactly one row is absent."""
+    sizes = np.diff(starts)
+    if len(sizes) == rows:
+        return np.arange(rows)
+    if len(sizes) != rows - 1 or len(sizes) < 3:
+        raise SystemExit(f"cannot place {len(sizes)} detected rows on a grid with {rows} rows")
+    medians = np.array([np.median(features[a:b], axis=0) for a, b in itertools.pairwise(starts)])
+    jumps = np.linalg.norm(np.diff(medians, axis=0), axis=1)
+    order = np.argsort(jumps)
+    if jumps[order[-1]] > MISSING_ROW_JUMP_RATIO * jumps[order[-2]]:
+        omitted = int(order[-1] + 1)
+        print(f"row absent at tap-order index {omitted}; row median jumps: {np.round(jumps, 3).tolist()} ms")
+        return np.delete(np.arange(rows), omitted)
+    seed = np.flatnonzero(sizes == columns)
+    if len(seed) < 3:
+        seed = np.flatnonzero(np.abs(sizes - columns) <= 1)
+    if len(seed) < 3:
+        raise SystemExit("too few rows within one square of the expected count to locate a missing row")
+    relative = np.concatenate([features[starts[r] : starts[r + 1]] for r in seed])
+    positions = np.array([board.position for board in boards.values()])
+    grid = centres.reshape(rows, columns, 2)
+
+    def cost(omitted):
+        order = np.delete(np.arange(rows), omitted)
+        coordinates = np.concatenate([np.linspace(grid[order[r], 0], grid[order[r], -1], sizes[r]) for r in seed])
+        delta = coordinates[:, None, :] - positions
+
+        def residual(parameters):
+            distances = np.linalg.norm(delta * np.exp(parameters[:2]), axis=2)
+            predicted = distances[:, 1:] - distances[:, :1] + parameters[2:]
+            return (predicted - relative).ravel()
+
+        initial = [np.log(10.0 / 700)] * 2 + [0.0] * (len(positions) - 1)
+        return least_squares(residual, initial, loss="soft_l1", f_scale=0.2).cost
+
+    scores = [cost(omitted) for omitted in range(rows)]
+    omitted = int(np.argmin(scores))
+    print(f"row absent at tap-order index {omitted}; geometry costs by omitted row: {np.round(scores, 2).tolist()}")
+    return np.delete(np.arange(rows), omitted)
+
+
+def align_shared_squares(model, features, starts, centres, columns, row_order):
+    """Seed from the best rows, then match within each detected row."""
+    sizes = np.diff(starts)
+    seed = np.flatnonzero(sizes == columns)
+    if not len(seed):
+        seed = np.flatnonzero(np.abs(sizes - columns) <= 1)
+    if not len(seed):
+        raise SystemExit("no row within one square of the expected count: cannot fit the position model")
+    grid = centres.reshape(-1, columns, 2)
+    positions = [np.linspace(grid[row_order[r], 0], grid[row_order[r], -1], sizes[r]) for r in seed]
+    samples = [features[starts[r] : starts[r + 1]] for r in seed]
+    model.fit(np.concatenate(positions), np.concatenate(samples))
+    for iteration in range(3):
+        model.sigma = np.maximum(model.sigma, 0.04)
+        predicted = model.predict(centres)
+        match = np.full(len(features), -1)
+        cost = np.full(len(features), np.nan)
+        for row, (first, last) in zip(row_order, itertools.pairwise(starts)):
+            offset = row * columns
+            indices, cost[first:last] = align(
+                features[first:last], predicted[offset : offset + columns], model.sigma, SHARED_SKIP_PENALTY
+            )
+            match[first:last] = np.where(indices >= 0, indices + offset, -1)
+        if iteration < 2:
+            kept = match >= 0
+            model.fit(centres[match[kept]], features[kept])
+    return match, cost
 
 
 def main() -> None:
@@ -430,16 +616,22 @@ def main() -> None:
             raise SystemExit(f"board {name}: expected one file, found {files}")
         boards[name] = Board(name, Path(files[0]), position)
     names = list(boards)
-    origin = min(float(b.host_time(0)) for b in boards.values())
+    shared_clock = use_shared_clock(boards)
+    origin = min(float(b.time(0)) for b in boards.values())
     for b in boards.values():
         print(
             f"board {b.name}: {len(b.audio) / FS:.1f} s, clock {1 / b.host_fit[0]:.2f} Hz, "
             f"median host-time residual above the envelope {b.host_floor_ms:.3f} ms"
         )
 
-    events = find_events(boards)
+    events = find_shared_events(boards) if shared_clock else find_events(boards)
     complete = [e for e in events if len(e.onset) == len(names) and not np.isnan(list(e.onset.values())).any()]
-    strong = [e for e in complete if e.min_level >= STRONG_TAP_DB]
+    strong_level = SHARED_STRONG_TAP_DB if shared_clock else STRONG_TAP_DB
+    strong = [
+        e for e in complete if e.min_level >= strong_level and (not shared_clock or max(e.imu.values()) >= IMPACT_DB)
+    ]
+    if not strong:
+        raise SystemExit("no strong taps: cannot find the tapping period")
     for e in strong:
         e.kind = "strong"
     first, last = strong[0].time, strong[-1].time
@@ -459,7 +651,14 @@ def main() -> None:
     print(
         f"events: {len(events)}, heard by all boards: {len(complete)}, strong taps: {len(strong)}, weak taps: {len(weak)}"
     )
-    squares = group_squares(taps)
+    if shared_clock:
+        print(
+            "shared detection: "
+            f"{sum(len(event.coarse) < len(names) for event in taps)} taps without a coarse rise on every board, "
+            f"{sum(event.retried for event in taps)} taps with an onset retry, "
+            f"{sum(event.min_level < STRONG_TAP_DB for event in taps)} taps below 40 dB on at least one board"
+        )
+    squares = group_squares(taps, names if shared_clock else None)
     features = np.array(
         [np.median([e.time_difference(names) for e in square_events], axis=0) for square_events in squares]
     )
@@ -469,25 +668,32 @@ def main() -> None:
     grid = np.array([(c, r) for r in range(args.rows) for c in range(args.columns)])
     frame_row = np.arange(args.rows)[::-1] if args.reverse_rows else np.arange(args.rows)
     centres = (np.column_stack([grid[:, 0], frame_row[grid[:, 1]]]) + 0.5) * args.pitch
-    starts = (
-        [0] + [i for i in range(1, len(squares)) if features[i, 0] - features[i - 1, 0] > ROW_JUMP_MS] + [len(squares)]
-    )
+    starts = [0]
+    for i in range(1, len(squares)):
+        gap = squares[i][0].time - squares[i - 1][-1].time
+        if features[i, 0] - features[i - 1, 0] > ROW_JUMP_MS and (not shared_clock or gap >= SHARED_SAME_SQUARE_S):
+            starts.append(i)
+    starts.append(len(squares))
     row_sizes = np.diff(starts)
     print(
         f"squares: {len(squares)}; rows from the time-difference jumps: {len(row_sizes)}, squares per row: {row_sizes.tolist()}"
     )
-    match = np.full(len(squares), -1)
-    if len(row_sizes) == args.rows:
-        for r, (a, b) in enumerate(itertools.pairwise(starts)):
-            if b - a == args.columns:
-                match[a:b] = r * args.columns + np.arange(args.columns)
-    if (match < 0).all():
-        raise SystemExit("no complete row: cannot fit the position model")
     model = PositionModel(boards, args.columns, args.rows, args.pitch)
-    for _ in range(3):
-        ok = match >= 0
-        model.fit(centres[match[ok]], features[ok])
-        match, cost = align(features, model.predict(centres), model.sigma)
+    if shared_clock:
+        row_order = shared_rows(boards, features, starts, centres, args.columns, args.rows)
+        match, cost = align_shared_squares(model, features, starts, centres, args.columns, row_order)
+    else:
+        match = np.full(len(squares), -1)
+        if len(row_sizes) == args.rows:
+            for r, (a, b) in enumerate(itertools.pairwise(starts)):
+                if b - a == args.columns:
+                    match[a:b] = r * args.columns + np.arange(args.columns)
+        if (match < 0).all():
+            raise SystemExit("no complete row: cannot fit the position model")
+        for _ in range(3):
+            ok = match >= 0
+            model.fit(centres[match[ok]], features[ok])
+            match, cost = align(features, model.predict(centres), model.sigma)
     print(
         "position model: fitted speed is not a physical result; residual standard deviation "
         + ", ".join(f"{b}-{names[0]} {s:.3f} ms" for b, s in zip(names[1:], model.sigma))
@@ -768,7 +974,7 @@ def waveform_check(boards: dict[str, Board], squares, match, grid, args) -> None
                 and r * args.columns + c in windows
                 and (r - 1) * args.columns + c + offset in windows
             ]
-            result.append(np.mean(v))
+            result.append(np.mean(v) if v else np.nan)
         print(f"  row {r} against row {r - 1}:" + " " * 32 + "  ".join(f"{v:.3f}" for v in result))
 
 

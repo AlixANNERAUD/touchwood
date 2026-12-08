@@ -30,7 +30,7 @@ GUIDED_SECONDS = np.array([0.6005, 1.0705, 1.6225, 2.0845, 2.8125])
 def simulate_take(generator, seconds, delays, *, imu_offset_ms, sync=True, drift=True):
     boards = {}
     blocks = int(np.ceil((seconds[-1] + 0.6) / 0.016))
-    for board, start_ms, timer_ppm in zip(BOARDS, (0, 28, 64), (40, -25, 16)):
+    for board, start_ms, timer_ppm in zip(delays, (0, 28, 64, 81), (40, -25, 16, -35)):
         arrivals = seconds + delays[board] / 1000
         timer_ppm = timer_ppm if drift else 0
         fields = board_arrays(
@@ -63,14 +63,45 @@ def simulate_take(generator, seconds, delays, *, imu_offset_ms, sync=True, drift
     return boards
 
 
-def label_pass(folder, label, monkeypatch):
+def label_pass(folder, label, monkeypatch, positions=POSITIONS):
     script = SCRIPTS / "label_sequence.py"
-    arguments = ["--columns", str(COLUMNS), "--rows", str(ROWS), "--pitch", str(PITCH)]
+    boards = " ".join(f"{name}={x},{y}" for name, (x, y) in positions.items())
+    arguments = ["--columns", str(COLUMNS), "--rows", str(ROWS), "--pitch", str(PITCH), "--boards", boards]
     with monkeypatch.context() as environment:
         environment.setattr(sys, "argv", [str(script), str(folder), label, *arguments])
         runpy.run_path(str(script), run_name="__main__")
     with (folder / f"{label}_labels.csv").open(newline="") as handle:
         return list(csv.DictReader(handle))
+
+
+def test_shared_clock_labels_four_boards_and_irregular_groups(tmp_path, monkeypatch):
+    positions = {**POSITIONS, "D": (110, 10)}
+    tap_offsets = [(0.0, 0.71), (0.0,), (0.0, 0.41, 0.83)] + [(0.0, 0.55)] * 5
+    starts = [0.6, 2.3, 3.02, 5.0, 7.3, 9.0, 10.7, 12.4]
+    seconds = np.array([start + offset for start, offsets in zip(starts, tap_offsets) for offset in offsets])
+    grid = np.repeat(GRID, [len(offsets) for offsets in tap_offsets], axis=0)
+    centres = (grid + 0.5) * PITCH
+    delays = {board: np.linalg.norm(centres - position, axis=1) * 10 / 600 for board, position in positions.items()}
+    fields = simulate_take(np.random.default_rng(42), seconds, delays, imu_offset_ms=50)
+    fields["D"]["audio_host_time"] += 0.012
+    start = round((seconds[2] * 1000 + delays["D"][2] - 81) * 16)
+    fields["D"]["audio"][start - 16 : start + 800] //= 6
+    write_take(tmp_path, NEW_SESSION, "continuous", "150001", fields)
+
+    labels = label_pass(tmp_path / NEW_SESSION, "continuous", monkeypatch, positions)
+
+    assert [row["label"] for row in labels] == [f"p{column:02d}_{row:02d}" for column, row in grid]
+    assert [int(row["tap"]) for row in labels] == [
+        number for offsets in tap_offsets for number in range(1, len(offsets) + 1)
+    ]
+    assert all(float(row["onset_D"]) > 0 for row in labels)
+    np.testing.assert_allclose(
+        [float(row["time_difference_D_A_ms"]) for row in labels], delays["D"] - delays["A"], atol=0.15
+    )
+    raw, point_labels = load_recordings(tmp_path)
+    assert len(point_labels) == len(GRID)
+    assert raw["time_source"].tolist() == ["sync_frames"] * len(seconds)
+    assert len(raw["audio_D"]) == len(seconds)
 
 
 def test_session_two_pipeline(tmp_path, monkeypatch):
