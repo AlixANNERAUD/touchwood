@@ -71,7 +71,10 @@ Method:
    or end if the pause is over 1.75 times the median square gap. It trims automatically
    only when trimming resolves a row count or size error without leaving a row short
    of squares. Use --trim-setup-taps to apply the pause test to a take with known setup
-   taps. A pause can also separate real taps.
+   taps. A pause can also separate real taps. For a row with exactly two taps per
+   expected square and more than two extra groups, it can join consecutive single
+   taps when their relative timing and time differences agree. It keeps existing
+   pairs and marks the regrouped row low confidence.
 5. Rows. A square starts a new row when the time difference B - A (median of its taps) is
    more than 1 ms larger than in the previous square: a row ends at the right edge (near B)
    and the next one starts at the left edge (near A). With shared time, it also compares
@@ -541,6 +544,32 @@ def trim_setup_taps(squares, features, starts, columns, expected_rows, force):
     return squares[first:last], features[first:last], trimmed_starts
 
 
+def join_split_pairs(squares: list[list[Event]], columns: int, names: list[str]) -> list[list[Event]]:
+    """Try to join obvious split pairs in a row with the expected total tap count."""
+    if len(squares) <= columns + 2 or sum(map(len, squares)) != 2 * columns:
+        return squares
+    if any(len(square) > 2 for square in squares):
+        return squares
+    taps = list(itertools.chain.from_iterable(squares))
+    gaps = np.diff([tap.time for tap in taps])
+    # Each new pair must preserve any pair that the original grouping found.
+    by_time = {square[0].time: square for square in squares}
+    pairs = []
+    for i in range(0, len(taps), 2):
+        first, second = taps[i : i + 2]
+        if first.time not in by_time:
+            return squares
+        if len(by_time[first.time]) == 1:
+            neighbours = [gaps[j] for j in (i - 1, i + 1) if 0 <= j < len(gaps)]
+            difference = np.max(np.abs(first.time_difference(names) - second.time_difference(names)))
+            if not neighbours or gaps[i] >= max(neighbours) or difference > TIME_DIFFERENCE_MATCH_MS:
+                return squares
+            if second.time not in by_time or len(by_time[second.time]) != 1:
+                return squares
+        pairs.append([first, second])
+    return pairs
+
+
 class PositionModel:
     """Time differences of the boards against the first board as a function of the tap position."""
 
@@ -777,6 +806,21 @@ def main() -> None:
         squares, features, starts = trim_setup_taps(
             squares, features, starts, args.columns, args.rows - len(args.missing_row), args.trim_setup_taps
         )
+    regrouped = set()
+    if shared_clock and args.taps == 2 and len(starts) - 1 == args.rows - len(args.missing_row):
+        grouped = []
+        new_starts = [0]
+        for r, (a, b) in enumerate(itertools.pairwise(starts)):
+            row = squares[a:b]
+            pairs = join_split_pairs(row, args.columns, names)
+            if len(pairs) != len(row):
+                regrouped.add(r)
+                print(f"detected row {r}: joined {len(row) - len(pairs)} split tap pairs")
+            grouped.extend(pairs)
+            new_starts.append(len(grouped))
+        if regrouped:
+            squares, starts = grouped, new_starts
+            features = square_features(squares, names, shared_clock)
 
     # Grid coordinates use the frame of the board positions.
     grid = np.array([(c, r) for r in range(args.rows) for c in range(args.columns)])
@@ -791,6 +835,7 @@ def main() -> None:
     delay_limits = {}
     if shared_clock:
         row_order = shared_rows(features, starts, args.columns, args.rows, args.missing_row)
+        regrouped = {row_order[r] for r in regrouped}
         counts_by_row = dict(zip(row_order, row_sizes))
         delay_limits = {
             (a, b): np.linalg.norm(boards[a].position - boards[b].position) * 10 / MIN_PROPAGATION_SPEED_M_S
@@ -853,7 +898,16 @@ def main() -> None:
             spread = float(np.abs(e.time_difference(names) - square_median).max())
             if len(square_events) > 1 and spread > TIME_DIFFERENCE_MATCH_MS:
                 notes.append(f"time differences {spread:.2f} ms from the other taps of the square")
-            if z > 5 or len(square_events) != args.taps or unusual_row or shifted_row or excessive_delay:
+            if row in regrouped:
+                notes.append("row regrouped after split tap pairs")
+            if (
+                z > 5
+                or len(square_events) != args.taps
+                or unusual_row
+                or shifted_row
+                or excessive_delay
+                or row in regrouped
+            ):
                 confidence = "low"
             elif z > 3 or e.kind == "weak" or (len(square_events) > 1 and spread > TIME_DIFFERENCE_MATCH_MS):
                 confidence = "medium"

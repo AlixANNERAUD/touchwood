@@ -155,6 +155,21 @@ def test_order_checks_flag_a_shift_even_with_the_expected_square_count():
     assert 1 in shifted
 
 
+def test_join_split_pairs_requires_consistent_timing_and_preserves_existing_pairs():
+    module = runpy.run_path(str(SCRIPTS / "label_sequence.py"))
+    events = [
+        module["Event"](time=time, onset_time={"A": time, "B": time + column * 0.0002})
+        for column, start in enumerate((0.6, 2.0, 3.4, 4.8, 6.2))
+        for time in (start, start + 0.6)
+    ]
+    squares = [[*events[:2]], *([event] for event in events[2:])]
+    expected = [events[i : i + 2] for i in range(0, len(events), 2)]
+    assert module["join_split_pairs"](squares, 5, ["A", "B"]) == expected
+
+    events[3].onset_time["B"] += 0.003
+    assert module["join_split_pairs"](squares, 5, ["A", "B"]) is squares
+
+
 def test_three_taps_per_square_and_opt_in_setup_trimming(tmp_path, monkeypatch):
     rows, expected = label_simulated_grid(
         tmp_path, monkeypatch, taps=3, setup=True, options=("--taps", "3", "--trim-setup-taps")
