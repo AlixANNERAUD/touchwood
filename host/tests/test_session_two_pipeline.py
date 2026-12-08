@@ -105,7 +105,24 @@ def test_missing_row_requires_operator_input(tmp_path, monkeypatch, missing_row)
 def test_merged_rows_are_rejected_even_with_a_named_missing_row():
     shared_rows = runpy.run_path(str(SCRIPTS / "label_sequence.py"))["shared_rows"]
     with pytest.raises(SystemExit, match="invalid row sizes"):
-        shared_rows({}, None, [0, 16, 48, 64], None, 16, 4, [3])
+        shared_rows(None, [0, 16, 48, 64], 16, 4, [3])
+
+
+def test_missing_row_suggestion_requires_a_clear_jump(capsys):
+    shared_rows = runpy.run_path(str(SCRIPTS / "label_sequence.py"))["shared_rows"]
+    starts = [0, 4, 8, 12, 16, 20]
+    with pytest.raises(SystemExit):
+        shared_rows(np.repeat([[0], [1], [2], [3], [4]], 4, axis=0), starts, 4, 6, [])
+    output = capsys.readouterr().out
+    assert "cannot be found" in output and "Suggestion" not in output
+
+    features = np.repeat([[0], [1], [3], [4], [5]], 4, axis=0)
+    with pytest.raises(SystemExit):
+        shared_rows(features, starts, 4, 6, [])
+    assert "Suggestion: check --missing-row 2" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="contradicts"):
+        shared_rows(features, starts, 4, 6, [3])
+    np.testing.assert_array_equal(shared_rows(features, starts, 4, 6, [2]), [0, 1, 3, 4, 5])
 
 
 def test_skipped_square_marks_the_whole_row_low(tmp_path, monkeypatch):
@@ -113,6 +130,29 @@ def test_skipped_square_marks_the_whole_row_low(tmp_path, monkeypatch):
     affected = [row for row in rows if row["label"].endswith("_01")]
     assert len(affected) == 6
     assert all(row["confidence"] == "low" and "row has 3 detected squares" in row["reason"] for row in affected)
+
+
+def test_order_checks_flag_a_shift_even_with_the_expected_square_count():
+    module = runpy.run_path(str(SCRIPTS / "label_sequence.py"))
+    columns, rows = 8, 4
+    grid = np.array([(column, row) for row in range(rows) for column in range(columns)])
+    centres = (grid + 0.5) * 10
+    boards = {name: SimpleNamespace(position=np.array(position)) for name, position in POSITIONS.items()}
+    model = module["PositionModel"](boards, columns, rows)
+    features = np.array([[-0.3 * column, -0.2 * column + 0.08 * row] for column, row in grid])
+    features[columns : 2 * columns] += [0.3, 0.2]
+    model.fit(centres, features)
+    shifted = module["verify_order"](
+        model,
+        [[None]] * len(grid),
+        features,
+        np.arange(len(grid)),
+        grid,
+        centres,
+        SimpleNamespace(columns=columns, rows=rows),
+        check_shift=True,
+    )
+    assert 1 in shifted
 
 
 def test_three_taps_per_square_and_opt_in_setup_trimming(tmp_path, monkeypatch):

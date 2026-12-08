@@ -67,17 +67,20 @@ Method:
    time difference is within 0.12 ms of the square median, the limit can extend
    by up to 0.15 s, to at most 0.8 s. The extended limit can pass the midpoint by one
    tenth of the separation between the estimates. The script warns if the estimates
-   differ by less than 0.25 s. With --trim-setup-taps, it removes runs of up to three
-   squares at the start or end if the pause is over 1.75 times the median square gap.
-   Use this option after you identify setup taps. A pause can also separate real taps.
+   differ by less than 0.25 s. It can remove runs of up to three squares at the start
+   or end if the pause is over 1.75 times the median square gap. It trims automatically
+   only when trimming resolves a row count or size error without leaving a row short
+   of squares. Use --trim-setup-taps to apply the pause test to a take with known setup
+   taps. A pause can also separate real taps.
 5. Rows. A square starts a new row when the time difference B - A (median of its taps) is
    more than 1 ms larger than in the previous square: a row ends at the right edge (near B)
    and the next one starts at the left edge (near A). With shared time, it also compares
    the median of up to three squares on each side for a sustained jump. It uses strong
    taps to estimate a square's time differences when possible. If the row count is
    short, name each absent row with --missing-row in tap order, starting at zero. The
-   script can suggest an absent row from the row jumps or the board distances. It does
-   not use the suggestion to assign labels. Each detected row must have a square count
+   script suggests an absent row only when one row jump stands out. It stops if the
+   named row contradicts that jump. Without a clear jump, it cannot locate the missing
+   row. Each detected row must have a square count
    within two of the expected count.
 6. Position model. For each board X other than the first board R, the time difference is
    (|p - X| - |p - R|) / v + o_X + a polynomial of degree 2 in (x, y), fitted by least
@@ -107,8 +110,8 @@ Method:
    the model, or more than 0.5 ms from the other taps of the square. low: more than 5
    standard deviations from the model, or a square with an unexpected number of taps.
    With shared time, confidence is also low for each tap in a row with an unexpected
-   square count or for a time difference greater than the board spacing allows at
-   350 m/s plus 0.35 ms of onset allowance.
+   square count, when the other rows strongly support a one-column shift, or for a time
+   difference greater than the board spacing allows at 350 m/s plus 0.35 ms of onset allowance.
 
 Limitations:
 
@@ -165,6 +168,8 @@ SHARED_SAME_SQUARE_LIMIT_S = 0.8
 SHARED_TIME_DIFFERENCE_MATCH_MS = 0.12
 GAP_PERCENTILE_MARGIN = 5  # Estimate short and long gaps on either side of the expected split.
 SHORT_GAP_ALLOWANCE_S = 0.14  # Allow slower repeats within one take.
+MATCHED_GAP_ALLOWANCE_S = 0.15  # Allow a slower repeat when its timing vector agrees.
+MATCHED_GAP_FRACTION = 0.1  # Limit how far a timing match can extend past the midpoint towards the long gaps.
 GAP_WARNING_S = 0.25  # Warn when the estimates leave little room for differences in rhythm.
 SETUP_PAUSE_RATIO = 1.75  # A setup run must be separated by a longer pause than the typical square gap.
 SETUP_MAX_SQUARES = 3
@@ -172,6 +177,8 @@ RHYTHM_MIN_S = 0.25
 TIME_DIFFERENCE_MATCH_MS = 0.5
 IMPACT_DB = 12.0  # accelerometer peak above its noise: the event is an impact on the table
 ROW_JUMP_MS = 1.0
+ROW_CONTEXT_SQUARES = 3  # Check that a row boundary persists beyond a single unusual square.
+COLUMN_SHIFT_COST_RATIO = 0.75  # Require both independent checks to improve by at least a quarter.
 PICK_NOISE_FACTOR = 8.0
 PICK_PEAK_FRACTION = 0.05
 PICK_HALF_WINDOW = 240  # samples (15 ms) on each side of the centre
@@ -184,6 +191,7 @@ SKIP_PENALTY = 25.0  # cost of a grid position without a square (squared standar
 EXTRA_PENALTY = 25.0  # cost of a square without a grid position
 SHARED_SKIP_PENALTY = 49.0  # Favour retaining a position unless the fit is poor.
 MISSING_ROW_JUMP_RATIO = 1.5  # Suggest a gap only when the largest row jump stands out.
+MIN_ROW_JUMPS = 4  # A few other transitions are needed to measure the typical size of a row jump.
 MIN_TIMING_SPREAD_MS = 0.04  # Avoid over-weighting a board with nearly exact fit residuals.
 MIN_PROPAGATION_SPEED_M_S = 350.0  # Conservative check for this table, given the measured directions.
 ONSET_ALLOWANCE_MS = 0.35  # Allow for variation in onset picking and the propagation direction.
@@ -443,8 +451,9 @@ def square_gap_limits(taps: list[Event], taps_per_square: int) -> tuple[float, f
         print(f"warning: short and long tap gaps are close ({short:.3f} s and {long:.3f} s); check square counts")
     midpoint = (short + long) / 2
     limit = min(SHARED_SAME_SQUARE_S, short + SHORT_GAP_ALLOWANCE_S, midpoint)
-    # A consistent onset vector can rescue a repeat in the first tenth of the long-gap cluster boundary.
-    extended = min(SHARED_SAME_SQUARE_LIMIT_S, limit + 0.15, midpoint + 0.1 * (long - short))
+    extended = min(
+        SHARED_SAME_SQUARE_LIMIT_S, limit + MATCHED_GAP_ALLOWANCE_S, midpoint + MATCHED_GAP_FRACTION * (long - short)
+    )
     return limit, extended
 
 
@@ -473,22 +482,16 @@ def group_squares(
     return squares
 
 
-def trim_setup_taps(squares: list[list[Event]], columns: int) -> list[list[Event]]:
-    """Discard short runs at the ends of the take that have a long pause next to them."""
+def setup_bounds(squares: list[list[Event]], columns: int) -> tuple[int, int]:
+    """Find short edge runs separated from the tapping sequence by a long pause."""
     gaps = np.array([after[0].time - before[-1].time for before, after in itertools.pairwise(squares)])
     edge = min(SETUP_MAX_SQUARES, columns - 1, len(gaps) // 3)
     if edge < 1:
-        return squares
+        return 0, len(squares)
     pauses = np.flatnonzero(gaps > SETUP_PAUSE_RATIO * np.median(gaps))
     first = max((i + 1 for i in pauses if i < edge), default=0)
     last = min((i + 1 for i in pauses if i >= len(gaps) - edge), default=len(squares))
-    setup = squares[:first] + squares[last:]
-    for square in setup:
-        for event in square:
-            event.reason = "isolated run outside the tapping sequence"
-    if setup:
-        print(f"taps in isolated runs at the ends of the take: {sum(map(len, setup))}")
-    return squares[first:last]
+    return first, last
 
 
 def square_features(squares: list[list[Event]], names: list[str], shared_clock: bool) -> np.ndarray:
@@ -499,6 +502,43 @@ def square_features(squares: list[list[Event]], names: list[str], shared_clock: 
             events = [event for event in square if event.kind == "strong"] or square
         features.append(np.median([event.time_difference(names) for event in events], axis=0))
     return np.array(features)
+
+
+def row_starts(features: np.ndarray, columns: int, shared_clock: bool) -> list[int]:
+    """Detect row boundaries from sustained jumps of the B-A time difference."""
+    starts = [0]
+    context = max(1, min(ROW_CONTEXT_SQUARES, columns // 2))
+    for i in range(1, len(features)):
+        rise = features[i, 0] - features[i - 1, 0]
+        if shared_clock:
+            left = np.median(features[max(i - context, 0) : i, 0])
+            right = np.median(features[i : i + context, 0])
+            rise = min(rise, right - left)
+        if rise > ROW_JUMP_MS:
+            starts.append(i)
+    return [*starts, len(features)]
+
+
+def trim_setup_taps(squares, features, starts, columns, expected_rows, force):
+    """Trim automatically only if the result has the expected rows and no square deficit."""
+    first, last = setup_bounds(squares, columns)
+    if first == 0 and last == len(squares):
+        return squares, features, starts
+    sizes = np.diff(starts)
+    if not force and len(sizes) == expected_rows and np.all(np.abs(sizes - columns) <= 2):
+        return squares, features, starts
+    trimmed_starts = row_starts(features[first:last], columns, shared_clock=True)
+    trimmed_sizes = np.diff(trimmed_starts)
+    if not force and (
+        len(trimmed_sizes) != expected_rows or np.any(trimmed_sizes < columns) or np.any(trimmed_sizes > columns + 2)
+    ):
+        return squares, features, starts
+    setup = squares[:first] + squares[last:]
+    for square in setup:
+        for event in square:
+            event.reason = "isolated run outside the tapping sequence"
+    print(f"taps in isolated runs at the ends of the take: {sum(map(len, setup))}")
+    return squares[first:last], features[first:last], trimmed_starts
 
 
 class PositionModel:
@@ -584,57 +624,33 @@ def align(features: np.ndarray, predicted: np.ndarray, sigma: np.ndarray, skip_p
     return match, np.array([cost[i, match[i]] if match[i] >= 0 else np.nan for i in range(n)])
 
 
-def shared_rows(boards, features, starts, centres, columns, rows, missing_rows):
+def shared_rows(features, starts, columns, rows, missing_rows):
     """Map detected rows only after the operator identifies every absent row."""
     sizes = np.diff(starts)
     if np.any(np.abs(sizes - columns) > 2):
         raise SystemExit(f"invalid row sizes {sizes.tolist()}: expected {columns} squares per row within two squares")
     expected = rows - len(missing_rows)
-    if len(sizes) == expected:
-        return np.delete(np.arange(rows), missing_rows)
-    if not missing_rows and len(sizes) == rows - 1:
-        suggest_missing_row(boards, features, starts, centres, columns, rows)
-    raise SystemExit(
-        f"detected {len(sizes)} rows, expected {expected}; check row boundaries and specify absent rows with --missing-row"
-    )
-
-
-def suggest_missing_row(boards, features, starts, centres, columns, rows):
-    """Print an advisory estimate for a single absent row."""
-    sizes = np.diff(starts)
-    medians = np.array([np.median(features[a:b], axis=0) for a, b in itertools.pairwise(starts)])
-    jumps = np.linalg.norm(np.diff(medians, axis=0), axis=1)
-    order = np.argsort(jumps)
-    if len(order) > 1 and jumps[order[-1]] > MISSING_ROW_JUMP_RATIO * jumps[order[-2]]:
-        omitted = int(order[-1] + 1)
-        print(f"suggestion: check --missing-row {omitted}; row median jumps: {np.round(jumps, 3).tolist()} ms")
-        return
-    seed = np.flatnonzero(sizes == columns)
-    if len(seed) < 3:
-        seed = np.flatnonzero(np.abs(sizes - columns) <= 1)
-    if len(seed) < 3:
-        return
-    relative = np.concatenate([features[starts[r] : starts[r + 1]] for r in seed])
-    positions = np.array([board.position for board in boards.values()])
-    grid = centres.reshape(rows, columns, 2)
-
-    def cost(omitted):
-        order = np.delete(np.arange(rows), omitted)
-        coordinates = np.concatenate([np.linspace(grid[order[r], 0], grid[order[r], -1], sizes[r]) for r in seed])
-        delta = coordinates[:, None, :] - positions
-
-        def residual(parameters):
-            distances = np.linalg.norm(delta * np.exp(parameters[:2]), axis=2)
-            predicted = distances[:, 1:] - distances[:, :1] + parameters[2:]
-            return (predicted - relative).ravel()
-
-        initial = [np.log(10.0 / 700)] * 2 + [0.0] * (len(positions) - 1)
-        # Reduce the influence of position residuals above 0.2 ms.
-        return least_squares(residual, initial, loss="soft_l1", f_scale=0.2).cost
-
-    scores = [cost(omitted) for omitted in range(rows)]
-    omitted = int(np.argmin(scores))
-    print(f"suggestion: check --missing-row {omitted}; geometry costs by omitted row: {np.round(scores, 2).tolist()}")
+    if len(sizes) == rows and not missing_rows:
+        return np.arange(rows)
+    if len(sizes) < rows:
+        medians = np.array([np.median(features[a:b], axis=0) for a, b in itertools.pairwise(starts)])
+        jumps = np.linalg.norm(np.diff(medians, axis=0), axis=1)
+        order = np.argsort(jumps)
+        if len(order) >= MIN_ROW_JUMPS and jumps[order[-1]] > MISSING_ROW_JUMP_RATIO * jumps[order[-2]]:
+            gap = int(order[-1] + 1)
+            if not missing_rows and len(sizes) == rows - 1:
+                print(f"Suggestion: check --missing-row {gap}. Row median jumps in ms: {np.round(jumps, 3).tolist()}")
+            if missing_rows and len(sizes) == expected:
+                row_order = np.delete(np.arange(rows), missing_rows)
+                if row_order[gap] == row_order[gap - 1] + 1:
+                    raise SystemExit(f"--missing-row contradicts the clear gap after detected row {gap - 1}")
+        else:
+            print("The missing row cannot be found from the row jumps.")
+    if len(sizes) != expected:
+        raise SystemExit(
+            f"detected {len(sizes)} rows, expected {expected}. Check row boundaries and specify absent rows with --missing-row"
+        )
+    return np.delete(np.arange(rows), missing_rows)
 
 
 def align_shared_squares(model, features, starts, centres, columns, row_order):
@@ -755,26 +771,17 @@ def main() -> None:
             f"{sum(event.min_level < STRONG_TAP_DB for event in taps)} taps below 40 dB on at least one board"
         )
     squares = group_squares(taps, names if shared_clock else None, args.taps)
-    if args.trim_setup_taps:
-        squares = trim_setup_taps(squares, args.columns)
     features = square_features(squares, names, shared_clock)
+    starts = row_starts(features, args.columns, shared_clock)
+    if shared_clock:
+        squares, features, starts = trim_setup_taps(
+            squares, features, starts, args.columns, args.rows - len(args.missing_row), args.trim_setup_taps
+        )
 
-    # Detect row boundaries from jumps in the first time difference.
-    # grid: (column, tapped row) in tap order. Labels and centres use the row of the board frame.
+    # Grid coordinates use the frame of the board positions.
     grid = np.array([(c, r) for r in range(args.rows) for c in range(args.columns)])
     frame_row = np.arange(args.rows)[::-1] if args.reverse_rows else np.arange(args.rows)
     centres = (np.column_stack([grid[:, 0], frame_row[grid[:, 1]]]) + 0.5) * args.pitch
-    starts = [0]
-    context = max(1, min(3, args.columns // 2))
-    for i in range(1, len(squares)):
-        rise = features[i, 0] - features[i - 1, 0]
-        if shared_clock:
-            left = np.median(features[max(i - context, 0) : i, 0])
-            right = np.median(features[i : i + context, 0])
-            rise = min(rise, right - left)
-        if rise > ROW_JUMP_MS:
-            starts.append(i)
-    starts.append(len(squares))
     row_sizes = np.diff(starts)
     print(
         f"squares: {len(squares)}; rows from the time-difference jumps: {len(row_sizes)}, squares per row: {row_sizes.tolist()}"
@@ -783,7 +790,7 @@ def main() -> None:
     counts_by_row = {}
     delay_limits = {}
     if shared_clock:
-        row_order = shared_rows(boards, features, starts, centres, args.columns, args.rows, args.missing_row)
+        row_order = shared_rows(features, starts, args.columns, args.rows, args.missing_row)
         counts_by_row = dict(zip(row_order, row_sizes))
         delay_limits = {
             (a, b): np.linalg.norm(boards[a].position - boards[b].position) * 10 / MIN_PROPAGATION_SPEED_M_S
@@ -807,7 +814,7 @@ def main() -> None:
         "position model: fitted speed is not a physical result; residual standard deviation "
         + ", ".join(f"{b}-{names[0]} {s:.3f} ms" for b, s in zip(names[1:], model.sigma))
     )
-    verify_order(model, squares, features, match, grid, centres, args)
+    shifted_rows = verify_order(model, squares, features, match, grid, centres, args, shared_clock)
     geometry_check(boards, features, match, grid, args)
     waveform_check(boards, squares, match, grid, args)
 
@@ -828,6 +835,9 @@ def main() -> None:
             unusual_row = shared_clock and counts_by_row[row] != args.columns
             if unusual_row:
                 notes.append(f"row has {counts_by_row[row]} detected squares, expected {args.columns}")
+            shifted_row = row in shifted_rows
+            if shifted_row:
+                notes.append("other rows support a one-column shift")
             excessive_delay = [
                 f"{b}-{a}"
                 for (a, b), limit in delay_limits.items()
@@ -843,7 +853,7 @@ def main() -> None:
             spread = float(np.abs(e.time_difference(names) - square_median).max())
             if len(square_events) > 1 and spread > TIME_DIFFERENCE_MATCH_MS:
                 notes.append(f"time differences {spread:.2f} ms from the other taps of the square")
-            if z > 5 or len(square_events) != args.taps or unusual_row or excessive_delay:
+            if z > 5 or len(square_events) != args.taps or unusual_row or shifted_row or excessive_delay:
                 confidence = "low"
             elif z > 3 or e.kind == "weak" or (len(square_events) > 1 and spread > TIME_DIFFERENCE_MATCH_MS):
                 confidence = "medium"
@@ -958,7 +968,7 @@ def precision(rows: list[dict], names: list[str]) -> None:
         )
 
 
-def verify_order(model, squares, features, match, grid, centres, args) -> None:
+def verify_order(model, squares, features, match, grid, centres, args, check_shift=False) -> set[int]:
     """Check the column order of each row with two independent references.
 
     Model: the position model fitted on the other rows only. Neighbours: the mean time
@@ -977,12 +987,16 @@ def verify_order(model, squares, features, match, grid, centres, args) -> None:
     print(
         "row  squares  taps  rank-corr | model: found   -1     +1   reversed | neighbours: found   -1     +1   reversed"
     )
+    shifted_rows = set()
     for r in range(args.rows):
         idx = np.flatnonzero(rows_of == r)
         if len(idx) == 0:
             print(f"{r:3d}        0")
             continue
         other = (match >= 0) & (rows_of != r)
+        if not other.any():
+            print(f"{r:3d}  {len(idx):7d}  no other row to check the column order")
+            continue
         m = PositionModel.__new__(PositionModel)
         m.__dict__.update(model.__dict__)
         m.fit(centres[match[other]], features[other])
@@ -1009,6 +1023,27 @@ def verify_order(model, squares, features, match, grid, centres, args) -> None:
         a = "  ".join(f"{cost(c, True):5.2f}" for c in orders)
         b = "  ".join(f"{cost(c, False):5.2f}" for c in orders)
         print(f"{r:3d}  {len(idx):7d}  {n_taps:4d}  {rho:9.2f} | {a} | {b}")
+        if check_shift:
+            for shift in (-1, 1):
+                shifted = cols + shift
+                # Compare the same squares and require a neighbour reference for both columns.
+                valid = np.array(
+                    [
+                        0 <= q < args.columns and reference(c) is not None and reference(q) is not None
+                        for c, q in zip(cols, shifted)
+                    ]
+                )
+                if valid.sum() < ROW_CONTEXT_SQUARES:
+                    continue
+                original = np.where(valid, cols, -1)
+                alternative = np.where(valid, shifted, -1)
+                if all(
+                    cost(alternative, use_model) < COLUMN_SHIFT_COST_RATIO * cost(original, use_model)
+                    for use_model in (True, False)
+                ):
+                    shifted_rows.add(r)
+                    print(f"row {r}: both checks support a column shift of {shift:+d}")
+    return shifted_rows
 
 
 def geometry_check(boards: dict[str, Board], features, match, grid, args) -> None:
