@@ -1,8 +1,10 @@
 """Small synthetic datasets for the tests of the sweep. The taps carry a weak signal of their position."""
 
+import os
+
 import numpy as np
 
-from touchwood.model import AUDIO_LEN, IMU_AXES, IMU_LEN
+from touchwood import sweep
 from touchwood.sweep import AUGMENT_AUDIO_SHIFT_SAMPLES, AUGMENT_IMU_SHIFT_SAMPLES, POINT_GRID, Dataset, build_grid
 
 
@@ -16,6 +18,8 @@ def make_dataset(
     sessions: tuple[str, ...] = (),
 ) -> Dataset:
     """16 x 8 tap points, `taps_per_point` taps each, in the format of `touchwood.sweep.load_raw`."""
+    from touchwood.model import AUDIO_LEN, IMU_AXES, IMU_LEN
+
     generator = np.random.default_rng(seed)
     columns, rows = POINT_GRID
     labels = sorted(f"p{c:02d}_{r:02d}" for r in range(rows) for c in range(columns))
@@ -56,3 +60,11 @@ def margined(dataset, audio_margin=AUGMENT_AUDIO_SHIFT_SAMPLES, imu_margin=AUGME
         side = (len(windows), margin, *windows.shape[2:])
         raw[key] = np.concatenate([generator.normal(0, 50, side), windows, generator.normal(0, 50, side)], axis=1)
     return Dataset(raw, dataset.labels, source="test")
+
+
+def record_worker_process(unit):
+    """Write the process ID in place of fitting a model."""
+    sweep.write_result(
+        unit.path(sweep._WORKER.output), {"accuracy": 1.0, "confusion_matrix": [[1]], "process_id": os.getpid()}
+    )
+    return unit.key, 0.0, None

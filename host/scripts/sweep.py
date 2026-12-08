@@ -82,8 +82,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--units-per-worker",
         type=int,
         default=1,
-        help="units that a worker process runs before a new process replaces it, to free the memory "
-        "that TensorFlow keeps after a CNN unit (0: never replace)",
+        help="CNN units per worker process before replacement (default 1, 0: never replace). "
+        "Other models run first and reuse their workers.",
     )
     parser.add_argument("--shard", type=int, default=0, help="index of this shard, from 0")
     parser.add_argument("--shards", type=int, default=1, help="number of shards")

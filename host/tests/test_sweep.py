@@ -8,10 +8,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from sweep_data import configurations_of, make_dataset, margined
+from sweep_data import configurations_of, make_dataset, margined, record_worker_process
 
 from touchwood import sweep as S
 from touchwood.features import AUDIO_FEATURES, IMU_FEATURES, audio_features, imu_features
@@ -559,6 +560,55 @@ def test_workers_give_the_same_results_as_one_process(dataset, tmp_path):
         two = json.loads(unit.path(tmp_path / "two").read_text())
         assert one["confusion_matrix"] == two["confusion_matrix"]
         assert one["chosen_parameters"] == two["chosen_parameters"]
+
+
+@pytest.mark.parametrize(("workers", "units_per_worker"), [(2, 1), (1, 2)])
+def test_only_cnn_workers_restart(dataset, tmp_path, monkeypatch, workers, units_per_worker):
+    monkeypatch.setattr(S, "_work", record_worker_process)
+    fast = cheap_units(dataset)[:6]
+    cnn = [
+        S.Unit(S.Configuration(("A",), "microphone", False, (4, 2), model), seed, 0)
+        for model in S.CNN_MODELS
+        for seed in range(2)
+    ]
+    logs = []
+    report = S.run(
+        dataset,
+        cnn + fast,
+        PLAN,
+        tmp_path,
+        workers=workers,
+        units_per_worker=units_per_worker,
+        log=logs.append,
+        log_every=1,
+    )
+    assert (report.done, report.failed, report.not_started) == (len(fast + cnn), [], 0)
+    assert all(any(unit.key in line for unit in fast) for line in logs[1 : 1 + len(fast)])
+    assert logs[1 + len(fast)].startswith(f"[{len(fast) + 1}/{len(fast + cnn)}]")
+    fast_processes = {S.read_result(unit.path(tmp_path))["process_id"] for unit in fast}
+    cnn_processes = [S.read_result(unit.path(tmp_path))["process_id"] for unit in cnn]
+    assert 1 <= len(fast_processes) <= workers
+    assert len(set(cnn_processes)) == len(cnn) // units_per_worker
+    assert not fast_processes & set(cnn_processes)
+
+
+def test_worker_phases_share_the_job_deadline(dataset, tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "_work", record_worker_process)
+    fast = cheap_units(dataset)[0]
+    cnn = S.Unit(S.Configuration(("A",), "microphone", False, (4, 2), "cnn"), 0, 0)
+    clock = SimpleNamespace(now=10)
+    monkeypatch.setattr(
+        S, "time", SimpleNamespace(time=lambda: clock.now, monotonic=time.monotonic, perf_counter=time.perf_counter)
+    )
+
+    def log(message):
+        if message.startswith("[1/2]"):
+            clock.now = 12
+
+    report = S.run(dataset, [cnn, fast], PLAN, tmp_path, started_at=9, stop_after=3, log=log, log_every=1)
+    assert (report.done, report.not_started) == (1, 1)
+    assert fast.path(tmp_path).exists()
+    assert not cnn.path(tmp_path).exists()
 
 
 def test_features_have_the_documented_shape():

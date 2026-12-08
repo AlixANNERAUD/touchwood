@@ -129,7 +129,7 @@ The log has one line for every 25 finished units, with the estimated time left.
 
 ## Continue after the time limit
 
-The job allows 3 hours. It starts no new unit after 9900 seconds (`STOP_AFTER_SECONDS`), so the running units end before the limit. The clock starts at the start of the batch script (`JOB_START`, passed to `sweep.py` as `--started-at`), so the 9900 seconds include the loading of the data and the computation of the features. Without `--started-at`, the clock starts when the `sweep.py` process starts. A unit that a time limit or a failure kills leaves no file: an atomic rename writes each result file.
+The job allows 3 hours. It submits no new unit after 9900 seconds (`STOP_AFTER_SECONDS`) and lets the submitted units finish. The units without CNNs run first. Both phases share the deadline and the progress count. The clock starts at the start of the batch script (`JOB_START`, passed to `sweep.py` as `--started-at`), so the 9900 seconds include the loading of the data and the computation of the features. Without `--started-at`, the clock starts when the `sweep.py` process starts. A unit that a time limit or a failure kills leaves no file: an atomic rename writes each result file.
 
 When the job ends and units remain, submit the same command again:
 
@@ -207,7 +207,9 @@ The sweep loads TensorFlow only in the processes that need it: `touchwood.sweep`
 | Now, with a model of scikit-learn (no TensorFlow) | 172 MB |
 | After a CNN unit (3 boards, both sensors, time differences), peak | 1266 MB |
 
-Keras and TensorFlow keep about 850 MB in a worker process after each CNN unit, and `keras.backend.clear_session()` does not free it. Measured on the laptop with the first session: 1.7 GB after one CNN unit, 6.0 GB after six. Job 3416440 ran out of memory after 15 minutes for this reason. `sweep.py` therefore replaces each worker process after one unit (`--units-per-worker 1`, the default), so a worker holds at most one CNN unit: about 1.8 GB. With 192 workers the worst case is about 350 GB per node. Each worker also holds a copy of the dataset. The job asks for `--mem-per-cpu=3500M`, so 672 GB per node, below the 740 GB of a node. A new process costs about 2 seconds to start, which is small against a CNN unit of several minutes. Check the peak with `sacct -j <jobid> --format=JobID,MaxRSS,ReqMem` after a job.
+Keras and TensorFlow keep about 850 MB in a worker process after each CNN unit. `keras.backend.clear_session()` does not free it. On the laptop with the first session, a worker used 1.7 GB after one CNN unit and 6.0 GB after six. Job 3416440 ran out of memory after 15 minutes for this reason.
+
+The sweep runs units without CNNs first and reuses their workers. It then starts a separate pool for the CNN units. By default, the pool replaces each CNN worker after one unit. Use `--units-per-worker` to change this limit or set it to 0 to keep workers for the full CNN phase. A new process costs about 2 seconds to start, while a CNN unit takes several minutes. With 192 workers and the default limit, peak memory is about 350 GB per node. Each worker also holds a copy of the dataset. The job asks for `--mem-per-cpu=3500M`, so 672 GB per node, below the 740 GB of a node. Check the peak with `sacct -j <jobid> --format=JobID,MaxRSS,ReqMem` after a job.
 
 ## Limitations
 

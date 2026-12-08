@@ -1301,17 +1301,19 @@ def run(
 ) -> RunReport:
     """Run the units that have no valid result file yet.
 
-    `units` come in the order to run. With `workers > 1`, a pool of processes runs them, each
-    with one thread. `started_at` is the start of the job, in seconds since the epoch
-    (`time.time()`); it defaults to the call of `run`. `stop_after` counts from `started_at`: once
-    that many seconds have passed, the run starts no new unit, finishes the running ones and
-    returns. Run it again to continue.
+    Run the units without CNNs first and keep their workers for the full phase. Then run the CNN
+    units in a separate phase. Keep the input order within each phase. Workers use one thread each.
 
-    `units_per_worker` is the number of units that a worker process runs before the pool replaces
-    it with a new process (None: never). Keras and TensorFlow keep about 850 MB of each CNN unit
-    in the process (measured with the first session), so a worker that runs many CNN units fills
-    the memory of the node. A new process frees it.
+    `started_at` is the start of the job, in seconds since the epoch (`time.time()`). It defaults
+    to the call of `run`. Both phases share the `stop_after` deadline and the progress count.
+    When the deadline passes, the run stops submitting units and finishes the ones it submitted.
+    Run it again to continue.
+
+    `units_per_worker` is the number of CNN units that a process runs before the pool replaces it
+    (None: never). Keras and TensorFlow keep about 850 MB of each CNN unit in the process.
+    Replacing the process frees this memory.
     """
+    job_start = time.time() if started_at is None else started_at
     output = Path(output)
     todo, skipped = pending_units(units, output)
     report = RunReport(skipped=skipped)
@@ -1331,47 +1333,46 @@ def run(
                 f"[{report.done}/{len(todo)}] last {key} {seconds:.1f} s, elapsed {elapsed:.0f} s, left ~{remaining:.0f} s"
             )
 
-    job_start = time.time() if started_at is None else started_at
-
     def out_of_time() -> bool:
         return stop_after is not None and time.time() - job_start >= stop_after
 
-    if workers <= 1:
-        _initialise_worker(dataset, plan, output)
-        for i, unit in enumerate(todo):
-            if out_of_time():
-                report.not_started = len(todo) - i
-                break
-            finished(*_work(unit))
-        return report
-
-    # Workers start fresh ("spawn"), not by fork: a fork after OpenMP or TensorFlow threads
-    # started in the parent can deadlock the children. Each worker receives the dataset once.
-    queue = iter(todo)
-    with ProcessPoolExecutor(
-        workers,
-        mp_context=multiprocessing.get_context("spawn"),
-        initializer=_initialise_worker,
-        initargs=(dataset, plan, output),
-        max_tasks_per_child=units_per_worker,
-    ) as pool:
-        running = set()
-        exhausted = False
-        while True:
-            while not exhausted and len(running) < 2 * workers:
+    def run_phase(phase: list[Unit], units_before_restart: int | None) -> None:
+        if not phase or out_of_time():
+            return
+        if workers <= 1 and units_before_restart is None:
+            _initialise_worker(dataset, plan, output)
+            for unit in phase:
                 if out_of_time():
-                    break
-                unit = next(queue, None)
-                if unit is None:
-                    exhausted = True
-                else:
+                    return
+                finished(*_work(unit))
+            return
+
+        # A fork after the parent starts OpenMP or TensorFlow threads can deadlock the workers.
+        worker_count = min(max(workers, 1), len(phase))
+        queue = iter(phase)
+        with ProcessPoolExecutor(
+            worker_count,
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=_initialise_worker,
+            initargs=(dataset, plan, output),
+            max_tasks_per_child=units_before_restart,
+        ) as pool:
+            running = set()
+            while True:
+                while len(running) < worker_count and not out_of_time():
+                    unit = next(queue, None)
+                    if unit is None:
+                        break
                     running.add(pool.submit(_work, unit))
-            if not running:
-                break
-            complete, running = wait(running, return_when=FIRST_COMPLETED)
-            for future in complete:
-                finished(*future.result())
-        report.not_started = len(todo) - report.done - len(report.failed)
+                if not running:
+                    return
+                complete, running = wait(running, return_when=FIRST_COMPLETED)
+                for future in complete:
+                    finished(*future.result())
+
+    run_phase([unit for unit in todo if unit.configuration.model not in CNN_MODELS], None)
+    run_phase([unit for unit in todo if unit.configuration.model in CNN_MODELS], units_per_worker)
+    report.not_started = len(todo) - report.done - len(report.failed)
     return report
 
 
