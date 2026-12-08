@@ -39,6 +39,7 @@ from touchwood.taps import GUIDED_POINT_LABEL, detect_guided_onsets, detect_onse
 
 FS = 16_000
 SYNC_JITTER_WARN_US = 50.0  # a fast spread of the SOF times above this is not a USB host controller clock
+GUIDED_STOP_WAIT_S = 1.0  # Leave time after the last requested tap for all boards to capture it.
 DATA = Path(__file__).resolve().parents[1] / "data" / "raw"
 
 
@@ -225,7 +226,9 @@ def check_take(
             warnings.append(f"board {b}: {dropped} dropped blocks (USB too slow, close other apps)")
         if clipped > 1e-4:
             warnings.append(f"board {b}: clipping on {clipped:.2%} of samples (tap softer)")
-        if target and abs(len(onsets[b]) - target) > (0 if guided else max(2, target // 10)):
+        count = len(onsets[b])
+        unexpected = not target <= count <= target + 1 if target and guided else False
+        if target and (unexpected or (not guided and abs(count - target) > max(2, target // 10))):
             warnings.append(f"board {b}: {len(onsets[b])} taps detected, {target} expected (double taps? too soft?)")
     clocks = {}
     for b, take in takes.items():
@@ -444,7 +447,7 @@ def record_one(
             n = first.live_taps(guided=guided_point)
             print(f"\r  recording {label}: {n} taps, {t_end - time.monotonic():4.1f} s left ", end="", flush=True)
             if prompt and args.taps and n >= args.taps:
-                time.sleep(1.0)
+                time.sleep(GUIDED_STOP_WAIT_S)
                 break
     except KeyboardInterrupt:
         interrupted = True

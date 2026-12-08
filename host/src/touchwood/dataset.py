@@ -25,10 +25,10 @@ import numpy as np
 
 from .model import AUDIO_LEN, IMU_AXES, IMU_LEN
 from .sync import BLOCK, align, fit_take, lower_envelope_fit, usable
-from .taps import GUIDED_POINT_LABEL, cut_windows, detect_guided_onsets, detect_onsets, match_onsets
+from .taps import GUIDED_POINT_LABEL, TAP_PRE_SECONDS, cut_windows, detect_guided_onsets, detect_onsets, match_onsets
 
 FS = 16_000
-PRE = 80  # samples kept before the onset (5 ms)
+PRE = round(TAP_PRE_SECONDS * FS)
 IMU_PRE = 4  # IMU samples kept before the audio onset
 CONFIDENCE_LEVELS = {"low": 0, "medium": 1, "high": 2, "ungraded": -1}
 LOGE_SCALE = 4.5  # log10(32768) ≈ 4.5, maps the log peak of an int16 window to ~[0, 1]

@@ -2,7 +2,25 @@
 
 import numpy as np
 
-from touchwood.taps import cut_windows
+from touchwood.taps import cut_windows, detect_guided_onsets
+
+
+def test_guided_onset_precedes_a_second_peak_of_the_same_impact():
+    audio = np.random.default_rng(42).normal(0, 10, 16000)
+    attack = 4096
+    wave = np.sin(np.arange(320) * 2 * np.pi * 1400 / 16000)
+    audio[attack : attack + len(wave)] += wave * 3000
+    late_peak = attack + 544  # A stronger pulse 34 ms after the attack of the same impact.
+    audio[late_peak : late_peak + len(wave)] += wave * 4500
+    np.testing.assert_allclose(detect_guided_onsets(audio), [attack], atol=32)
+
+
+def test_guided_onset_requires_audio_before_the_attack():
+    audio = np.random.default_rng(42).normal(0, 10, 16000)
+    wave = np.sin(np.arange(320) * 2 * np.pi * 1400 / 16000) * 4000
+    audio[32 : 32 + len(wave)] += wave
+    audio[8192 : 8192 + len(wave)] += wave
+    np.testing.assert_allclose(detect_guided_onsets(audio), [8192], atol=32)
 
 
 def test_a_margin_never_changes_the_set_of_windows():

@@ -12,7 +12,9 @@ GUIDED_IMPACT_DB = 35.0  # The high-pass peak must stand above the background no
 GUIDED_MIN_SPACING_S = 0.15  # Merge closely spaced peaks from the same impact.
 GUIDED_RINGING_S = 0.5
 GUIDED_RINGING_DROP_DB = 18.0  # Reject much weaker peaks during the decay of a detected impact.
-GUIDED_ONSET_SEARCH_S = 0.03  # Allow the high-pass peak to follow the initial broadband rise.
+GUIDED_BROADBAND_RISE_DB = 15.0  # Use a lower threshold for the onset after confirming a high-pass impact.
+GUIDED_IMPACT_QUIET_S = 0.02  # Brief dips in both bands can occur within one impact.
+TAP_PRE_SECONDS = 0.005  # The dataset window includes audio before the attack.
 GUIDED_POINT_LABEL = re.compile(r"p\d+_\d+")
 
 
@@ -55,8 +57,10 @@ def detect_guided_onsets(x: np.ndarray, fs: int = 16_000, hop: int = 32) -> np.n
     floor = np.median(energy)
     peaks, _ = find_peaks(energy, height=floor + GUIDED_IMPACT_DB, distance=max(1, GUIDED_MIN_SPACING_S * fs / hop))
     broadband = 10 * np.log10(frame_energy(x, hop) + 1e-9)
-    above = broadband > np.median(broadband) + 15.0
+    above = broadband > np.median(broadband) + GUIDED_BROADBAND_RISE_DB
     rises = np.flatnonzero(above & ~np.r_[False, above[:-1]])
+    active = np.flatnonzero(above | (energy >= floor + GUIDED_IMPACT_DB))
+    starts = active[np.r_[True, np.diff(active) * hop > GUIDED_IMPACT_QUIET_S * fs]] if len(active) else active
     onsets = []
     previous = None
     for peak in peaks:
@@ -66,12 +70,13 @@ def detect_guided_onsets(x: np.ndarray, fs: int = 16_000, hop: int = 32) -> np.n
             and energy[peak] < energy[previous] - GUIDED_RINGING_DROP_DB
         ):
             continue
-        # Use the unfiltered rise near the peak to avoid a tail before the impact from the filter.
-        search = int(GUIDED_ONSET_SEARCH_S * fs / hop)
-        start = max(0, peak - search)
-        earlier_rises = rises[(rises >= start) & (rises <= peak)]
-        frame = earlier_rises[0] if len(earlier_rises) else peak
-        onsets.append(frame * hop)
+        # Find the first broadband rise in the same activity, even if a later peak is stronger.
+        start = starts[np.searchsorted(starts, peak, side="right") - 1]
+        rise = np.searchsorted(rises, start)
+        frame = rises[rise] if rise < len(rises) and rises[rise] <= peak else start
+        sample = frame * hop
+        if sample >= round(TAP_PRE_SECONDS * fs) and (not onsets or sample > onsets[-1]):
+            onsets.append(sample)
         previous = peak
     return np.asarray(onsets, dtype=int)
 

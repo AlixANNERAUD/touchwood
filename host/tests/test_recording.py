@@ -63,6 +63,10 @@ def test_guided_quality_check_and_loader_reject_table_ringing(tmp_path):
     quality, warnings = record.check_take(takes, readers, len(seconds), guided_point=True)
     assert quality["taps_A"] == quality["taps_B"] == quality["paired"] == len(seconds)
     assert not any("taps detected" in warning for warning in warnings)
+    _, warnings = record.check_take(takes, readers, len(seconds) - 1, guided_point=True)
+    assert not any("taps detected" in warning for warning in warnings)
+    _, warnings = record.check_take(takes, readers, len(seconds) + 1, guided_point=True)
+    assert any("taps detected" in warning for warning in warnings)
     write_take(tmp_path, "guided", "p01_02", "150001", frames)
     raw, labels = load_recordings(tmp_path, drop_invalid_imu=False)
     assert labels == ["p01_02"]
