@@ -17,9 +17,12 @@ def test_the_cnn_trains_and_predicts(boards, sensors, time):
     dataset = make_dataset(boards=("A", "B"))
     data = dataset.for_configuration(S.Configuration(boards, sensors, time, (4, 2), "cnn"))
     train, test = S.make_folds(data.y, data.groups, 3, 0)[0]
-    prediction = S.cnn_fit_predict(data, {"width": 0.5, "learning_rate": 0.003}, train, test, 0, PLAN)
-    assert prediction.shape == (len(test),)
-    assert prediction.min() >= 0 and prediction.max() < 8
+    scored = S.cnn_fit_predict(data, {"width": 0.5, "learning_rate": 0.003}, train, test, 0, PLAN, return_scores=True)
+    assert scored.labels.shape == (len(test),)
+    assert scored.scores.shape == (len(test), data.n_zones)
+    np.testing.assert_array_equal(scored.classes, np.arange(data.n_zones))
+    np.testing.assert_array_equal(scored.classes[scored.scores.argmax(axis=1)], scored.labels)
+    np.testing.assert_allclose(scored.scores.sum(axis=1), 1, atol=1e-6)
 
 
 @pytest.mark.parametrize(("boards", "sensors", "time"), [(("A",), "microphone", False), (("A", "B"), "both", True)])

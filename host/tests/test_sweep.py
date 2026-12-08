@@ -693,6 +693,20 @@ def test_taps_split_across_outer_folds_cannot_form_test_pairs(monkeypatch):
         assert result["double_tap_skip_reason"] == "no complete pairs in the test set"
 
 
+@pytest.mark.parametrize(("model", "classes"), [("logreg", [0, 3, 7]), ("linsvm", [0, 3, 7]), ("linsvm", [2, 7])])
+def test_sklearn_class_scores_match_the_predictions(dataset, model, classes):
+    data = data_for(dataset, model=model)
+    train, test = S.make_folds(data.y, data.groups, 3, 0)[0]
+    train = train[np.isin(data.y[train], classes)]
+    scored = S.sklearn_fit_predict(data, {"C": 1.0}, train, test, 0, PLAN, return_scores=True)
+    np.testing.assert_array_equal(scored.classes, classes)
+    assert scored.scores.shape == (len(test), len(classes))
+    assert len(np.unique(scored.labels)) > 1
+    np.testing.assert_array_equal(scored.classes[scored.scores.argmax(axis=1)], scored.labels)
+    if model == "logreg":
+        np.testing.assert_allclose(scored.scores.sum(axis=1), 1)
+
+
 def test_a_restart_skips_the_existing_results(dataset, tmp_path):
     units = cheap_units(dataset)
     first = S.run(dataset, units, PLAN, tmp_path, log=lambda _: None)
