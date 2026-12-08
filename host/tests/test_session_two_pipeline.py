@@ -23,6 +23,7 @@ GRID = [(column, row) for row in range(ROWS) for column in range(COLUMNS)]
 CONTINUOUS_LABELS = [f"p{column:02d}_{row:02d}" for column, row in GRID for _ in range(2)]
 CENTRES = (np.repeat(GRID, 2, axis=0) + 0.5) * PITCH
 CONTINUOUS_SECONDS = np.repeat(np.arange(len(GRID)), 2) + np.tile([0.6, 0.92], len(GRID))
+FAST_CONTINUOUS_SECONDS = np.repeat(np.arange(len(GRID)) * 0.82, 2) + np.tile([0.6, 0.88], len(GRID))
 PASS_SHIFT_SECONDS = 0.12
 GUIDED_SECONDS = np.array([0.6005, 1.0705, 1.6225, 2.0845, 2.8125])
 
@@ -76,8 +77,8 @@ def label_pass(folder, label, monkeypatch, positions=POSITIONS):
 
 def test_shared_clock_labels_four_boards_and_irregular_groups(tmp_path, monkeypatch):
     positions = {**POSITIONS, "D": (110, 10)}
-    tap_offsets = [(0.0, 0.71), (0.0,), (0.0, 0.41, 0.83)] + [(0.0, 0.55)] * 5
-    starts = [0.6, 2.3, 3.02, 5.0, 7.3, 9.0, 10.7, 12.4]
+    tap_offsets = [(0.0, 0.71), (0.0,), (0.0, 0.41, 0.83)] + [(0.0, 0.69)] * 5
+    starts = [0.6, 2.3, 3.06, 5.0, 7.3, 9.0, 10.7, 12.4]
     seconds = np.array([start + offset for start, offsets in zip(starts, tap_offsets) for offset in offsets])
     grid = np.repeat(GRID, [len(offsets) for offsets in tap_offsets], axis=0)
     centres = (grid + 0.5) * PITCH
@@ -95,6 +96,7 @@ def test_shared_clock_labels_four_boards_and_irregular_groups(tmp_path, monkeypa
         number for offsets in tap_offsets for number in range(1, len(offsets) + 1)
     ]
     assert all(float(row["onset_D"]) > 0 for row in labels)
+    assert labels[2]["reason"].startswith("weak tap")
     np.testing.assert_allclose(
         [float(row["time_difference_D_A_ms"]) for row in labels], delays["D"] - delays["A"], atol=0.15
     )
@@ -121,9 +123,9 @@ def test_session_two_pipeline(tmp_path, monkeypatch):
 
     # Keep the real board positions on a smaller grid that still spans the whole table.
     delays = {board: np.linalg.norm(CENTRES - position, axis=1) * 10 / 600 for board, position in POSITIONS.items()}
-    for pass_number in (1, 2):
+    for pass_number, rhythm in enumerate((CONTINUOUS_SECONDS, FAST_CONTINUOUS_SECONDS), 1):
         label = f"sequence_pass{pass_number}_2taps_rowmajor"
-        seconds = CONTINUOUS_SECONDS + PASS_SHIFT_SECONDS * pass_number
+        seconds = rhythm + PASS_SHIFT_SECONDS * pass_number
         simulated = simulate_take(generator, seconds, delays, imu_offset_ms=75 * pass_number)
         save(label, f"15000{pass_number}", simulated)
         rows = label_pass(new_folder, label, monkeypatch)
@@ -152,7 +154,8 @@ def test_session_two_pipeline(tmp_path, monkeypatch):
     assert raw["time_source"].tolist() == ["sync_frames"] * len(expected_labels)
     guided_count = len(guided_labels) * len(GUIDED_SECONDS)
     first_pass, second_pass = np.split(raw["t_A"][guided_count:], 2)
-    np.testing.assert_allclose(second_pass - first_pass, PASS_SHIFT_SECONDS * 1000, atol=0.075, rtol=0)
+    expected_shift = FAST_CONTINUOUS_SECONDS - CONTINUOUS_SECONDS + PASS_SHIFT_SECONDS
+    np.testing.assert_allclose(second_pass - first_pass, expected_shift * 1000, atol=0.075, rtol=0)
     for board in BOARDS[1:]:
         # Guided onsets use 2 ms frames. Keep their simulated arrivals at the same phase of the frame on each board.
         expected = np.r_[

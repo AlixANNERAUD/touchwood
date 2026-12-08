@@ -60,13 +60,19 @@ Method:
    an accelerometer peak of at least 12 dB above noise on one board. A weak tap needs 25 dB
    or more on every board, the same accelerometer peak, and at least 0.25 s from any strong
    tap. The script considers weak taps from 10 s before the first strong tap to 5 s after
-   the last strong tap. It groups taps less than 0.6 s apart with host time. With shared
-   time, it groups gaps below 0.65 s. It extends the limit to 0.8 s when each time
-   difference is within 0.12 ms of the current square median.
+   the last strong tap. With host time, it groups taps less than 0.6 s apart. With shared
+   time, it sets the limit to the 45th percentile of the gaps plus 0.14 s, up to 0.65 s.
+   It also caps the limit halfway between the 45th and 55th percentiles. If each time
+   difference is within 0.12 ms of the current square median, it can extend the limit
+   by up to 0.15 s, to at most 0.8 s, with the same percentile cap. It removes runs of
+   up to three squares at the start or end if the pause is over 1.75 times the median
+   gap between squares.
 5. Rows. A square starts a new row when the time difference B - A (median of its taps) is
    more than 1 ms larger than in the previous square: a row ends at the right edge (near B)
-   and the next one starts at the left edge (near A). With shared time, the gap must also
-   be at least 0.65 s. If one row is absent, a jump between row median vectors over 1.5
+   and the next one starts at the left edge (near A). With shared time, it also compares
+   the median of up to three squares on each side for a sustained jump. It uses strong
+   taps to estimate a square's time differences when possible. If one row is absent,
+   a jump between row median vectors over 1.5
    times the next-largest jump marks the gap. If there is no clear jump, the script
    compares the possible gaps with a distance model with separate horizontal and vertical
    scale factors. The estimated row can be ambiguous.
@@ -412,24 +418,62 @@ def find_shared_events(boards: dict[str, Board]) -> list[Event]:
     return events
 
 
+def square_gap_limits(taps: list[Event]) -> tuple[float, float]:
+    """Estimate the upper end of the short gaps and the start of the longer gaps."""
+    if len(taps) < 5:
+        return SHARED_SAME_SQUARE_S, SHARED_SAME_SQUARE_LIMIT_S
+    short, long = np.percentile(np.diff([tap.time for tap in taps]), [45, 55])
+    midpoint = (short + long) / 2
+    limit = min(SHARED_SAME_SQUARE_S, short + 0.14, midpoint)
+    extended = min(SHARED_SAME_SQUARE_LIMIT_S, limit + 0.15, midpoint)
+    return limit, extended
+
+
 def group_squares(taps: list[Event], shared_boards: list[str] | None = None) -> list[list[Event]]:
+    ordinary, extended = square_gap_limits(taps) if shared_boards is not None else (SAME_SQUARE_S, SAME_SQUARE_S)
     squares: list[list[Event]] = []
     for tap in taps:
         if squares:
             square = squares[-1]
             gap = tap.time - square[-1].time
-            limit = SAME_SQUARE_S
-            if shared_boards is not None:
-                limit = SHARED_SAME_SQUARE_S
-                if limit <= gap < SHARED_SAME_SQUARE_LIMIT_S:
-                    median = np.median([event.time_difference(shared_boards) for event in square], axis=0)
-                    if np.max(np.abs(tap.time_difference(shared_boards) - median)) <= SHARED_TIME_DIFFERENCE_MATCH_MS:
-                        limit = SHARED_SAME_SQUARE_LIMIT_S
+            limit = ordinary
+            if shared_boards is not None and limit <= gap < extended:
+                median = np.median([event.time_difference(shared_boards) for event in square], axis=0)
+                if np.max(np.abs(tap.time_difference(shared_boards) - median)) <= SHARED_TIME_DIFFERENCE_MATCH_MS:
+                    limit = extended
             if gap < limit:
                 square.append(tap)
                 continue
         squares.append([tap])
     return squares
+
+
+def trim_setup_taps(squares: list[list[Event]], columns: int) -> list[list[Event]]:
+    """Discard short runs at the ends of the take that have a long pause next to them."""
+    gaps = np.array([after[0].time - before[-1].time for before, after in itertools.pairwise(squares)])
+    edge = min(3, columns - 1, len(gaps) // 3)
+    if edge < 1:
+        return squares
+    pauses = np.flatnonzero(gaps > 1.75 * np.median(gaps))
+    first = max((i + 1 for i in pauses if i < edge), default=0)
+    last = min((i + 1 for i in pauses if i >= len(gaps) - edge), default=len(squares))
+    setup = squares[:first] + squares[last:]
+    for square in setup:
+        for event in square:
+            event.reason = "isolated run outside the tapping sequence"
+    if setup:
+        print(f"taps in isolated runs at the ends of the take: {sum(map(len, setup))}")
+    return squares[first:last]
+
+
+def square_features(squares: list[list[Event]], names: list[str], shared_clock: bool) -> np.ndarray:
+    features = []
+    for square in squares:
+        events = square
+        if shared_clock:
+            events = [event for event in square if event.kind == "strong"] or square
+        features.append(np.median([event.time_difference(names) for event in events], axis=0))
+    return np.array(features)
 
 
 class PositionModel:
@@ -659,9 +703,9 @@ def main() -> None:
             f"{sum(event.min_level < STRONG_TAP_DB for event in taps)} taps below 40 dB on at least one board"
         )
     squares = group_squares(taps, names if shared_clock else None)
-    features = np.array(
-        [np.median([e.time_difference(names) for e in square_events], axis=0) for square_events in squares]
-    )
+    if shared_clock:
+        squares = trim_setup_taps(squares, args.columns)
+    features = square_features(squares, names, shared_clock)
 
     # First labels: rows from the jumps of the first time difference, complete rows only.
     # grid: (column, tapped row) in tap order. Labels and centres use the row of the board frame.
@@ -670,8 +714,12 @@ def main() -> None:
     centres = (np.column_stack([grid[:, 0], frame_row[grid[:, 1]]]) + 0.5) * args.pitch
     starts = [0]
     for i in range(1, len(squares)):
-        gap = squares[i][0].time - squares[i - 1][-1].time
-        if features[i, 0] - features[i - 1, 0] > ROW_JUMP_MS and (not shared_clock or gap >= SHARED_SAME_SQUARE_S):
+        rise = features[i, 0] - features[i - 1, 0]
+        if shared_clock:
+            left = np.median(features[max(i - 3, 0) : i, 0])
+            right = np.median(features[i : i + 3, 0])
+            rise = min(rise, right - left)
+        if rise > ROW_JUMP_MS:
             starts.append(i)
     starts.append(len(squares))
     row_sizes = np.diff(starts)
