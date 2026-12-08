@@ -10,7 +10,7 @@ from scipy.signal import butter, find_peaks, sosfiltfilt
 GUIDED_HIGH_PASS_HZ = 300  # The table rings below 200 Hz.
 GUIDED_IMPACT_DB = 35.0  # The high-pass peak must stand above the background noise.
 GUIDED_MIN_SPACING_S = 0.15  # Merge closely spaced peaks from the same impact.
-GUIDED_RINGING_S = 0.5
+GUIDED_RINGING_S = 0.5  # The table rings for about 0.5 s after a tap.
 GUIDED_RINGING_DROP_DB = 18.0  # Reject much weaker peaks during the decay of a detected impact.
 GUIDED_BROADBAND_RISE_DB = 15.0  # Use a lower threshold for the onset after confirming a high-pass impact.
 GUIDED_IMPACT_QUIET_S = 0.02  # Brief dips in both bands can occur within one impact.
@@ -72,10 +72,11 @@ def detect_guided_onsets(x: np.ndarray, fs: int = 16_000, hop: int = 32) -> np.n
             continue
         # Find the first broadband rise in the same activity, even if a later peak is stronger.
         start = starts[np.searchsorted(starts, peak, side="right") - 1]
+        start = max(start, peak - round(GUIDED_RINGING_S * fs / hop))
         rise = np.searchsorted(rises, start)
         frame = rises[rise] if rise < len(rises) and rises[rise] <= peak else start
         sample = frame * hop
-        if sample >= round(TAP_PRE_SECONDS * fs) and (not onsets or sample > onsets[-1]):
+        if start * hop >= round(TAP_PRE_SECONDS * fs) and (not onsets or sample > onsets[-1]):
             onsets.append(sample)
         previous = peak
     return np.asarray(onsets, dtype=int)

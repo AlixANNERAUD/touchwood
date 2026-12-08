@@ -23,6 +23,38 @@ def test_guided_onset_requires_audio_before_the_attack():
     np.testing.assert_allclose(detect_guided_onsets(audio), [8192], atol=32)
 
 
+def test_guided_onset_search_does_not_reach_far_back_into_continuous_noise():
+    sample_rate = 16_000
+    time = np.arange(sample_rate * 2) / sample_rate
+    audio = (500 * np.sin(2 * np.pi * 100 * time)).astype(float)
+    attack = sample_rate
+    wave = np.sin(np.arange(320) * 2 * np.pi * 1400 / sample_rate) * 4000
+    audio[attack : attack + len(wave)] += wave
+    onset = detect_guided_onsets(audio)[0]
+    assert attack - onset <= int(0.5 * sample_rate) + 32
+    assert onset <= attack
+
+
+def test_guided_onsets_keep_two_taps_0_4_seconds_apart_over_ringing():
+    sample_rate = 16_000
+    audio = np.random.default_rng(42).normal(0, 10, sample_rate * 2)
+    wave = np.sin(np.arange(320) * 2 * np.pi * 1400 / sample_rate)
+    first, second = 4096, 4096 + int(0.4 * sample_rate)
+    audio[first : first + len(wave)] += wave * 3000
+    audio[second : second + len(wave)] += wave * 5000
+    onsets = detect_guided_onsets(audio)
+    np.testing.assert_allclose(onsets, [first, second], atol=32)
+
+
+def test_guided_onset_ignores_activity_cut_off_at_take_start():
+    sample_rate = 16_000
+    audio = np.zeros(sample_rate)
+    wave = np.sin(np.arange(320) * 2 * np.pi * 1400 / sample_rate)
+    audio[:128] = wave[:128] * 500
+    audio[128 : 128 + len(wave)] += wave * 4000
+    np.testing.assert_allclose(detect_guided_onsets(audio), [], atol=32)
+
+
 def test_a_margin_never_changes_the_set_of_windows():
     x = np.arange(1000)
     onsets = np.array([30, 85, 500, 900, 990])  # 30 and 990: the nominal window does not fit
