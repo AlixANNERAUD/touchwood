@@ -1349,6 +1349,10 @@ def run(
 
         # A fork after the parent starts OpenMP or TensorFlow threads can deadlock the workers.
         worker_count = min(max(workers, 1), len(phase))
+        # With a limit above one, queued tasks can stall while the pool replaces workers.
+        pending_limit = (
+            worker_count if units_before_restart is not None and units_before_restart > 1 else 2 * worker_count
+        )
         queue = iter(phase)
         with ProcessPoolExecutor(
             worker_count,
@@ -1359,7 +1363,7 @@ def run(
         ) as pool:
             running = set()
             while True:
-                while len(running) < worker_count and not out_of_time():
+                while len(running) < pending_limit and not out_of_time():
                     unit = next(queue, None)
                     if unit is None:
                         break
