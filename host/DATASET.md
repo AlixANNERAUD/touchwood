@@ -73,32 +73,36 @@ The table is 80 × 160 cm: 160 cm wide and 80 cm deep, as seen by the operator, 
 2. Write the column numbers (`00` to `15`) along the far edge and the row numbers (`00` to `07`) along the left edge.
 3. Do not tape over the centre of a square: the operator taps there.
 
-**Boards.** Fix the three boards under the table at these positions:
+**Boards.** Fix the boards under the table at these positions. Session 1 has A, B and C only. From session 2, board D is added. A, B and C keep the same positions in all sessions, so the taps of every subset of A, B and C can be pooled or compared across sessions:
 
 | Board | Position (x, y) | Where |
 |---|---|---|
 | A | (30, 70) | operator side, left |
 | B | (140, 60) | operator side, right |
 | C | (50, 10) | far side, left |
+| D | (110, 10) | far side, right (from session 2) |
 
-Approximately to scale, 1 character = about 5 cm (`.` = tap point, `x` = centre of the table, seen from above):
+The names A, B, C and D are positions, not physical boards. The boards are borrowed and can change between sessions. Each take records the chip identifier of each board in its info frame (`info` field of the `.npz` file).
+
+Approximately to scale, seen from above: the character at index i (from 0, after the left border) is at x = 5 i cm (`.` = tap point, about 5 cm off, `x` = centre of the table):
 
 ```
+                  (far side)
 +-------------------------------+
 |. . . . . . . . . . . . . . . .|
-|     A                   B     |
+|          C           D        |
 |. . . . . . . . . . . . . . . .|
 |                               |
 |. . . . . . . . . . . . . . . .|
 |                               |
 |. . . . . . . . . . . . . . . .|
-|               x               |
+|                x              |
 |. . . . . . . . . . . . . . . .|
 |                               |
 |. . . . . . . . . . . . . . . .|
-|                               |
+|                            B  |
 |. . . . . . . . . . . . . . . .|
-|     A                   C     |
+|      A                        |
 |. . . . . . . . . . . . . . . .|
 +-------------------------------+
                 (operator side)
@@ -110,6 +114,8 @@ Approximately to scale, 1 character = about 5 cm (`.` = tap point, `x` = centre 
 - **Two boards.** The model assumes that timing and energy give the distance from each board to the tap. The timing needs the synchronisation below; a model with energy only was not checked. Two distances give two positions, mirror images across the line through the two boards. So a pair is ambiguous where its mirror images fall on the table. Here, 36 % of the table on average, against 73 % for a centre board with three boards at the edge midpoints.
 - **Three boards.** Three distances give one position. The resolution score is the 10th percentile of the separation in distance space of neighbouring points.
 
+**Why D at (110, 10).** The setup records training data to choose the board subset with the best accuracy for its number of boards, so the positions must give good subsets of 1, 2, 3 and 4 boards. The layout score J of `scripts/board_layout.py` (see its docstring) gives the same weight to each subset size. With A, B and C fixed, the script scored every free crossing of the 10 cm grid for D. The best crossings are (110, 10), (120, 10) and (100, 10): the far side of the table, right of the centre, has no board. With D at (110, 10), J is 3.17. The best layout of four boards that the random search found from scratch scores 3.21, with boards at (30, 10), (130, 10), (110, 70) and (50, 70). The difference is about 1.4 %. Moving A, B and C would lose more than this: the taps of session 1 could not be pooled with the new taps for the subsets of A, B and C, and the learning curve of session 1 shows that every model still gains from more taps. With D, the resolution of the four boards is 10.5 cm. The mean resolution of the four subsets of three boards is 8.6 cm, against 8.5 cm for A, B and C alone.
+
 The model ignores the vibration modes of the table, the legs and the attenuation in the wood. It ranks layouts. It does not predict accuracy. The search is random: with its default 8 restarts it finds this layout.
 
 
@@ -119,7 +125,7 @@ The model ignores the vibration modes of the table, the legs and the attenuation
 - **Draw the outline** of each board with a marker, so it can be put back in the same place.
 - **Tape the USB cables** along the underside of the table to a leg. A cable swinging or rubbing makes noise and shakes the board.
 
-Three boards give 3 single boards, 3 pairs and 1 triple.
+Three boards give 3 single boards, 3 pairs and 1 triple. Four boards give 4 single boards, 6 pairs, 4 triples and 1 group of four.
 
 The 4 points around each board are 7 cm from it. Their taps can be very loud: `record.py` reports clipping (§5).
 
