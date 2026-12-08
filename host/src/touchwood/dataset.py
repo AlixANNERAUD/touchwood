@@ -82,8 +82,13 @@ def load_recordings(
     drop_invalid_imu: bool = True,
     audio_margin: int = 0,
     imu_margin: int = 0,
+    *,
+    session: str | None = None,
 ) -> tuple[dict, list[str]]:
     """Build a raw dataset from recording files.
+
+    Set `session` to load only the recording folder with that name. When `boards` is None,
+    the loader requires every take to contain all boards found in the selected folders.
 
     A ``<label>_labels.csv`` file next to a take defines each tap and its per-board onset. This
     supports continuous takes. Other takes use onset detection and matching. IMU windows start
@@ -111,6 +116,8 @@ def load_recordings(
         raise ValueError("min_confidence must be low, medium, high, or None")
     takes = defaultdict(dict)
     for path in sorted(Path(root).glob("*/*.npz")):
+        if session is not None and path.parent.name != session:
+            continue
         board, label, stamp = parse_name(path)
         if not label.startswith("noise"):
             takes[(path.parent.name, label, stamp)][board] = path

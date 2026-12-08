@@ -242,26 +242,28 @@ def rule_exclusion(
     model: str,
     fraction: float,
     outer_folds: int,
-    training_points: np.ndarray | None = None,
+    points: np.ndarray | None = None,
+    cross_session: bool = False,
 ) -> str | None:
     """The rule that leaves out a model with a training fraction on a zone grid, or None."""
     name = f"{zones[0]}x{zones[1]}"
-    points_per_zone = dataset.points_per_zone(zones, training_points)
+    points_per_zone = dataset.points_per_zone(zones, points)
     if fraction < 1.0 and points_per_zone <= 1:
         return (
             f"training fraction below 1 on the zone grid {name}: each zone is one point, so a smaller "
             "training set cannot keep whole points and every zone"
         )
     if model in CNN_MODELS and points_per_zone <= 1:
-        if training_points is not None:
+        if cross_session:
             return (
                 f"cnn on the zone grid {name}: each training zone has one point, "
                 "so a point-grouped validation set cannot contain known zones"
             )
         return cnn_exclusion(zones)
     if model in CNN_MODELS and fraction < 1.0:
-        points = len(dataset.labels) * (outer_folds - 1) / outer_folds  # about, in one outer training part
-        if round(fraction * points) <= zones[0] * zones[1]:
+        point_count = len(dataset.labels) if points is None else len(points)
+        outer_training_points = point_count * (outer_folds - 1) / outer_folds
+        if round(fraction * outer_training_points) <= zones[0] * zones[1]:
             return (
                 f"cnn with training fraction {fraction:g} on the zone grid {name}: the training part holds one "
                 "point per zone, so it cannot give a validation set of known zones inside the inner loop"
@@ -294,12 +296,11 @@ def build_grid(
     zone grid with one point per zone, and the CNN is left out where the fraction leaves one point per
     zone in the training part of `outer_folds` folds.
 
-    With `test_session`, the CNN rule checks the points of the training sessions only.
+    With `test_session`, both sides need taps recorded by all selected boards.
+    The CNN rule checks the points of the training sessions only.
     """
-    training_points = None
     if test_session is not None:
-        train, _ = dataset.session_split(test_session)
-        training_points = np.unique(dataset.point[train])
+        dataset.session_split(test_session)
     subsets = [c for n in range(1, len(dataset.boards) + 1) for c in itertools.combinations(dataset.boards, n)]
     if quick:
         subsets = [s for s in subsets if s in {dataset.boards[:1], dataset.boards[:2], dataset.boards}]
@@ -309,21 +310,46 @@ def build_grid(
     for zone_grid, subset, sensor in itertools.product(zones, subsets, sensors):
         if quick and sensor == "imu":
             continue
-        imu_missing = sensor in ("imu", "both") and not all(b in dataset.imu for b in subset)
+        board_rows = dataset.rows_for(subset)
+        uses_imu = sensor in ("imu", "both")
+        rows = dataset.rows_for(subset, uses_imu)
+        excluded = None
+        split_without_imu = False
+        points = dataset.subset_points(rows)
+        if not len(board_rows):
+            excluded = f"no taps have all boards {', '.join(subset)}"
+        elif test_session is not None:
+            train_boards, test_boards = dataset.session_split(test_session, board_rows)
+            if not len(train_boards) or not len(test_boards):
+                side = "the training sessions" if not len(train_boards) else f"test session {test_session!r}"
+                excluded = f"no taps in {side} have all boards {', '.join(subset)}"
+            else:
+                train, test = dataset.session_split(test_session, rows)
+                split_without_imu = uses_imu and (not len(train) or not len(test))
+                points = np.unique(dataset.point[train])
         for with_time in time_options:
             if with_time and len(subset) < 2:
                 continue  # a single board has no time difference: not a request
+            if excluded:
+                grid.excluded[excluded] = grid.excluded.get(excluded, 0) + len(models) * len(train_fractions)
+                continue
             reasons = []
-            if imu_missing:
-                reasons.append(f"IMU windows (imu_<board>) missing for board(s) {', '.join(no_imu)}")
-            if with_time and not dataset.has_times(subset):
-                reasons.append(f"onset times (t_<board>) missing for board(s) {', '.join(no_times)}")
+            if uses_imu and (not len(rows) or split_without_imu):
+                detail = f" missing for board(s) {', '.join(no_imu)}" if no_imu else " missing from the required taps"
+                reasons.append(f"IMU windows (imu_<board>){detail}")
+            if with_time and not dataset.has_times(subset, rows):
+                detail = (
+                    f" missing for board(s) {', '.join(no_times)}" if no_times else " missing from the required taps"
+                )
+                reasons.append(f"onset times (t_<board>){detail}")
             for model, fraction in itertools.product(models, train_fractions):
                 if reasons:
                     for reason in reasons:
                         grid.missing[reason] = grid.missing.get(reason, 0) + 1
                     continue
-                reason = rule_exclusion(dataset, zone_grid, model, fraction, outer_folds, training_points)
+                reason = rule_exclusion(
+                    dataset, zone_grid, model, fraction, outer_folds, points, test_session is not None
+                )
                 if reason:
                     grid.excluded[reason] = grid.excluded.get(reason, 0) + 1
                 else:
@@ -331,16 +357,18 @@ def build_grid(
     return grid
 
 
-def outer_fold_count(dataset: Dataset, zones: tuple[int, int], plan: Plan) -> int:
+def outer_fold_count(dataset: Dataset, zones: tuple[int, int], plan: Plan, rows: np.ndarray | None = None) -> int:
     """Number of outer folds for a zone grid: `plan.outer_folds`, or fewer when the data cannot fill them.
 
     A fold needs a tap of each zone and a group. With 2 taps per point, the 16 x 8 grid
     allows 2 outer folds.
     """
     zone_of_point = dataset.zone_of_point(zones)
-    taps_per_zone = np.bincount(zone_of_point[dataset.point]).max()
-    by_tap = dataset.points_per_zone(zones) <= 1
-    groups = dataset.taps if by_tap else len(np.unique(dataset.point))
+    rows = np.arange(dataset.taps) if rows is None else rows
+    points = dataset.point[rows]
+    taps_per_zone = np.bincount(zone_of_point[points]).max(initial=0)
+    by_tap = dataset.points_per_zone(zones, dataset.subset_points(rows)) <= 1
+    groups = len(rows) if by_tap else len(np.unique(points))
     folds = min(plan.outer_folds, int(taps_per_zone), groups)
     if folds < 2:
         raise ValueError(f"the zone grid {zones[0]}x{zones[1]} has too few taps for cross-validation")
@@ -351,9 +379,25 @@ def build_units(configurations: list[Configuration], plan: Plan, dataset: Datase
     """Every configuration and seed, for each outer fold or the held-out session."""
     if plan.test_session is not None:
         dataset.session_split(plan.test_session)
-        return [Unit(c, seed, None, plan.test_session) for c in configurations for seed in plan.seeds]
-    folds = {c.zones: outer_fold_count(dataset, c.zones, plan) for c in configurations}
-    return [Unit(c, seed, fold) for c in configurations for seed in plan.seeds for fold in range(folds[c.zones])]
+        return [
+            Unit(c, seed, None, plan.test_session)
+            for c in configurations
+            if all(
+                len(side) for side in dataset.session_split(plan.test_session, dataset.rows_for(c.boards, c.uses_imu))
+            )
+            for seed in plan.seeds
+        ]
+    combinations = {(c.zones, c.boards, c.uses_imu) for c in configurations}
+    folds = {
+        (zones, boards, uses_imu): outer_fold_count(dataset, zones, plan, dataset.rows_for(boards, uses_imu))
+        for zones, boards, uses_imu in sorted(combinations)
+    }
+    return [
+        Unit(c, seed, fold)
+        for c in configurations
+        for seed in plan.seeds
+        for fold in range(folds[c.zones, c.boards, c.uses_imu])
+    ]
 
 
 def fit_scale(configuration: Configuration) -> float:
@@ -406,11 +450,14 @@ def load_raw(source: str) -> tuple[dict, list[str]]:
     the label list (`p<column>_<row>`). The keys `imu_<board>` and `t_<board>` are optional.
     A configuration that needs a missing key is reported by `build_grid`.
 
-    `touchwood.dataset.load_recordings` returns the session of each tap in `group`.
-    `keep_tap_points` preserves it when it filters taps. The loader also returns the onset times
+    Each session loads with its own boards. `group` holds the session of each tap.
+    In a combined dataset, `available_audio_<board>` and `available_imu_<board>` mark
+    which taps have windows when that board or sensor is missing from some sessions.
+    Each configuration uses only taps with windows from every selected board and sensor.
+    The loader also returns the onset times
     from the sync frames or, without them, from the host arrival times (NaN, with time_source
     `unavailable`, when the boards of a take share no usable clock). By default it drops the taps
-    without a valid IMU window, so no IMU row is NaN. A continuous take is labelled through its labels
+    without a valid IMU window. A continuous take is labelled through its labels
     file. Change only this function when the loader changes.
 
     The windows of the recordings have a margin of `AUGMENT_AUDIO_SHIFT_SAMPLES` and
@@ -421,13 +468,52 @@ def load_raw(source: str) -> tuple[dict, list[str]]:
         return synthetic_raw()
     from . import dataset as dataset_module  # imports TensorFlow: only the process that loads the data needs it
 
-    return keep_tap_points(
-        *dataset_module.load_recordings(
-            Path(source),
-            audio_margin=AUGMENT_AUDIO_SHIFT_SAMPLES,
-            imu_margin=AUGMENT_IMU_SHIFT_SAMPLES,
-        )
+    root = Path(source)
+    margins = {"audio_margin": AUGMENT_AUDIO_SHIFT_SAMPLES, "imu_margin": AUGMENT_IMU_SHIFT_SAMPLES}
+    sessions = sorted(
+        {
+            path.parent.name
+            for path in root.glob("*/*.npz")
+            if not dataset_module.parse_name(path)[1].startswith("noise")
+        }
     )
+    if len(sessions) <= 1:
+        return keep_tap_points(*dataset_module.load_recordings(root, **margins))
+
+    recordings = []
+    for session in sessions:
+        try:
+            recordings.append(dataset_module.load_recordings(root, session=session, **margins))
+        except FileNotFoundError as error:
+            print(f"skip {session}: {error}")
+    if not recordings:
+        raise FileNotFoundError(f"no usable recording session under {root.resolve()}")
+    return keep_tap_points(*combine_recordings(recordings))
+
+
+def combine_recordings(recordings: list[tuple[dict, list[str]]]) -> tuple[dict, list[str]]:
+    """Combine the rows and remap the point labels of recordings with different boards."""
+    labels = sorted({label for _, session_labels in recordings for label in session_labels})
+    raw = {
+        "y": np.concatenate(
+            [np.searchsorted(labels, session_labels)[session["y"]] for session, session_labels in recordings]
+        )
+    }
+    sessions = [session for session, _ in recordings]
+    sizes = [len(session["y"]) for session in sessions]
+    keys = sorted({key for session in sessions for key in session} - {"y"})
+    for key in keys:
+        example = next(session[key] for session in sessions if key in session)
+        fill = np.nan if key.startswith("t_") else 0
+        raw[key] = np.concatenate(
+            [
+                session[key] if key in session else np.full((size, *example.shape[1:]), fill, dtype=example.dtype)
+                for session, size in zip(sessions, sizes)
+            ]
+        )
+        if key.startswith(("audio_", "imu_")) and any(key not in session for session in sessions):
+            raw[f"available_{key}"] = np.repeat([key in session for session in sessions], sizes)
+    return raw, labels
 
 
 TAP_POINT = re.compile(r"p\d+_\d+")
@@ -554,9 +640,22 @@ class Dataset:
         self.times = {b: np.asarray(raw[f"t_{b}"], dtype=float) for b in self.boards if f"t_{b}" in raw}
         self.times = {b: t for b, t in self.times.items() if np.isfinite(t).any()}
         self._zone_cache: dict[tuple[int, int], np.ndarray] = {}
+        self._row_cache: dict[tuple[tuple[str, ...], bool], np.ndarray] = {}
 
-    def has_times(self, boards: tuple[str, ...]) -> bool:
-        return all(b in self.times for b in boards)
+    def rows_for(self, boards: tuple[str, ...], uses_imu: bool = False) -> np.ndarray:
+        """Rows recorded by every selected board with the required IMU windows, if any."""
+        key = (boards, uses_imu)
+        if key not in self._row_cache:
+            eligible = np.ones(self.taps, dtype=bool)
+            for board in boards:
+                eligible &= self.raw.get(f"available_audio_{board}", board in self.audio)
+                if uses_imu:
+                    eligible &= self.raw.get(f"available_imu_{board}", board in self.imu)
+            self._row_cache[key] = np.flatnonzero(eligible)
+        return self._row_cache[key]
+
+    def has_times(self, boards: tuple[str, ...], rows: np.ndarray | None = None) -> bool:
+        return all(b in self.times and (rows is None or np.isfinite(self.times[b][rows]).any()) for b in boards)
 
     def zone_of_point(self, zones: tuple[int, int]) -> np.ndarray:
         if zones not in self._zone_cache:
@@ -566,10 +665,21 @@ class Dataset:
     def points_per_zone(self, zones: tuple[int, int], points: np.ndarray | None = None) -> int:
         """The largest number of tap points in one zone of the grid."""
         zone_of_point = self.zone_of_point(zones)
-        return int(np.bincount(zone_of_point if points is None else zone_of_point[points]).max())
+        return int(np.bincount(zone_of_point if points is None else zone_of_point[points]).max(initial=0))
 
-    def session_split(self, test_session: str) -> tuple[np.ndarray, np.ndarray]:
-        """Return the training and test rows for a held-out session."""
+    def subset_points(self, rows: np.ndarray) -> np.ndarray | None:
+        """Points of a restricted set of rows. None keeps the original full-dataset rules."""
+        return None if len(rows) == self.taps else np.unique(self.point[rows])
+
+    def session_names(self, rows: np.ndarray) -> list[str]:
+        """Names of the recording sessions represented in the rows."""
+        return np.unique(self.sessions[rows]).tolist() if self.sessions.shape == (self.taps,) else []
+
+    def session_split(self, test_session: str, rows: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Split eligible rows. With no row filter, also require both sessions to have taps."""
+        if rows is not None:
+            held_out = self.sessions[rows] == test_session
+            return rows[~held_out], rows[held_out]
         if self.sessions.shape != (self.taps,):
             raise ValueError("cross-session evaluation needs a recording session for every tap")
         held_out = self.sessions == test_session
@@ -593,7 +703,9 @@ class ConfigurationData:
         zone_of_point = dataset.zone_of_point(configuration.zones)
         self.n_zones = configuration.zones[0] * configuration.zones[1]
         self.y = zone_of_point[dataset.point]
-        self.grouping = "tap" if dataset.points_per_zone(configuration.zones) <= 1 else "point"
+        self.rows = dataset.rows_for(configuration.boards, configuration.uses_imu)
+        points_per_zone = dataset.points_per_zone(configuration.zones, dataset.subset_points(self.rows))
+        self.grouping = "tap" if points_per_zone <= 1 else "point"
         self.groups = np.arange(dataset.taps) if self.grouping == "tap" else dataset.point
         blocks = []
         for b in configuration.boards:
@@ -636,7 +748,7 @@ class ConfigurationData:
 
     @property
     def missing_time_fraction(self) -> float:
-        return 0.0 if self.time is None else float(np.isnan(self.time).any(axis=1).mean())
+        return 0.0 if self.time is None else float(np.isnan(self.time[self.rows]).any(axis=1).mean())
 
 
 # --------------------------------------------------------------------------- folds
@@ -675,7 +787,7 @@ def training_subset(data: ConfigurationData, train: np.ndarray, seed: int, fold:
     point of each zone. Each zone gets its share of the points. The points that the rounding leaves
     go to the zones with the largest remainders, in random order on a tie. The subset depends on
     `train` (so on the data, the zone grid, the seed and the fold), `seed`, `fold` and `fraction`.
-    It does not depend on the boards, the sensors or the model. With a fraction of 1, it is `train`.
+    Configurations with the same eligible taps use the same subset. With a fraction of 1, it is `train`.
     """
     if not 0 < fraction <= 1:
         raise ValueError("training fractions must be in (0, 1]")
@@ -1144,22 +1256,25 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
     data = dataset.for_configuration(configuration)
     session_fields = {}
     if unit.test_session is None:
-        # All configurations share the outer folds for one seed and zone grid.
-        outer_folds = outer_fold_count(dataset, configuration.zones, plan)
-        train, test = make_folds(data.y, data.groups, outer_folds, unit.seed)[unit.fold]
+        # Configurations with the same eligible taps share the folds for one seed and grid.
+        rows = data.rows
+        outer_folds = outer_fold_count(dataset, configuration.zones, plan, rows)
+        train_rows, test_rows = make_folds(data.y[rows], data.groups[rows], outer_folds, unit.seed)[unit.fold]
+        train, test = rows[train_rows], rows[test_rows]
         train = training_subset(data, train, unit.seed, unit.fold, configuration.train_fraction)
         groups, inner_grouping = selection_groups(data, train, configuration.train_fraction)
         grouping = data.grouping
         folds_allowed = True
     else:
-        train, test = dataset.session_split(unit.test_session)
+        train, test = dataset.session_split(unit.test_session, data.rows)
+        if not len(train) or not len(test):
+            raise ValueError(f"{unit.key} needs eligible taps in both training and test sessions")
         outer_folds = 0
         groups, inner_grouping = dataset.point, "point"
         grouping = "session"
         folds_allowed = dataset.points_per_zone(configuration.zones, np.unique(groups[train])) > 1
         session_fields = {
             "test_session": unit.test_session,
-            "train_sessions": np.unique(dataset.sessions[train]).tolist(),
             "requested_seeds": len(plan.seeds),
         }
     parameters, inner_accuracy, inner_results, inner_count = select_parameters(
@@ -1189,6 +1304,8 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         "n_train": len(train),
         "train_fraction": configuration.train_fraction,
         "n_test": len(test),
+        "train_sessions": dataset.session_names(train),
+        "test_sessions": dataset.session_names(test),
         "unseen_test_taps": int((~np.isin(truth, data.y[train])).sum()),
         "missing_time_fraction": data.missing_time_fraction,
         "accuracy": float(accuracy_score(truth, prediction)),

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from simulation import board_arrays, write_take
 
-from touchwood import dataset
+from touchwood import dataset, sweep
 from touchwood.dataset import IMU_PRE, load_recordings, prepare
 from touchwood.model import IMU_LEN
 
@@ -53,6 +53,42 @@ def test_take_without_imu_is_loadable_and_prepare_skips_it(tmp_path):
     raw, _ = load_recordings(tmp_path, boards=("A", "B"))
     assert "imu_A" not in raw
     assert "imu_A" not in prepare(raw, ("A", "B"), use_imu=True)
+
+
+def test_sweep_loader_preserves_single_session_windows_and_features(tmp_path):
+    generator = np.random.default_rng(42)
+    boards = {
+        name: _with_imu(
+            board_arrays(
+                generator, start_ms=5 * index, timer_ppm=0, taps=[1.0, 2.0], delay_ms=index, sync=False, blocks=150
+            ),
+            3000,
+        )
+        for index, name in enumerate(("A", "B", "C", "D"))
+    }
+    common = ("A", "B", "C")
+    write_take(tmp_path, "first", "p00_00", "1", {name: boards[name] for name in common})
+    expected, expected_labels = load_recordings(
+        tmp_path, audio_margin=sweep.AUGMENT_AUDIO_SHIFT_SAMPLES, imu_margin=sweep.AUGMENT_IMU_SHIFT_SAMPLES
+    )
+    actual, actual_labels = sweep.load_raw(str(tmp_path))
+    assert actual_labels == expected_labels
+    assert set(actual) == set(expected)
+    assert len(actual["y"]) == 2
+    for key in expected:
+        np.testing.assert_array_equal(actual[key], expected[key])
+    configuration = sweep.Configuration(common, "both", True, (4, 2), "knn")
+    expected_data = sweep.Dataset(expected, expected_labels).for_configuration(configuration)
+    actual_data = sweep.Dataset(actual, actual_labels).for_configuration(configuration)
+    np.testing.assert_array_equal(actual_data.matrix, expected_data.matrix)
+
+    write_take(tmp_path, "second", "p00_01", "1", boards)
+    combined = sweep.Dataset(*sweep.load_raw(str(tmp_path)))
+    combined_data = combined.for_configuration(configuration)
+    assert len(combined_data.rows) == 4
+    np.testing.assert_allclose(combined_data.matrix[combined.sessions == "first"], expected_data.matrix)
+    np.testing.assert_array_equal(combined.rows_for(("A", "D"), uses_imu=True), [2, 3])
+    assert combined.labels == ["p00_00", "p00_01"]
 
 
 def test_imu_fits_do_not_survive_the_take_when_an_array_dictionary_id_is_reused(tmp_path, monkeypatch):

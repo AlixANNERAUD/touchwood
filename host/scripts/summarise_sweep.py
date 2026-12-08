@@ -37,9 +37,9 @@ SENSOR_ORDER = ["microphone", "imu", "both"]
 
 # A caveat for the zone grids where the twin tap of a test tap is in the training set.
 SEEN_SQUARE_CAVEAT = (
-    "> Caveat for the zone grid 16x8: each zone is one square, and the two taps of a square fall in different "
-    "folds. A test tap has its twin in the training set. The result measures the recognition of an already seen "
-    "square, not the localisation of a tap on an unseen square. Do not compare it with the grids 4x2 and 8x4."
+    "> Caveat for the zone grid 16x8: each zone is one square. The folds group by tap, so a square can appear in "
+    "both the training and test sets. The result measures the recognition of an already seen square. "
+    "Do not compare it with the grids 4x2 and 8x4."
 )
 
 
@@ -68,6 +68,7 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
                     "outer_folds": result["outer_folds"],
                     "train_sessions": json.dumps(result.get("train_sessions", []), ensure_ascii=False),
                     "test_session": result.get("test_session", ""),
+                    "test_sessions": json.dumps(result.get("test_sessions", []), ensure_ascii=False),
                     "requested_seeds": result.get("requested_seeds", 0),
                     "accuracy": result["accuracy"],
                     "balanced_accuracy": result["balanced_accuracy"],
@@ -93,6 +94,8 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
 
 def per_configuration(units: pd.DataFrame) -> pd.DataFrame:
     """Mean and spread of the metrics over the units of each configuration, sorted by mean accuracy."""
+    # Within-session folds can contain different sessions in their training parts.
+    units = units.assign(train_sessions=units["train_sessions"].where(units["test_session"] != "", "[]"))
     keys = KEYS + SESSION_KEYS + ["n_boards"]
     grouped = units.groupby(keys, sort=False)
     table = grouped.agg(
@@ -264,8 +267,9 @@ def cross_session_block(units: pd.DataFrame, configurations: pd.DataFrame) -> li
     if table.empty:
         return lines + ["No complete configuration."]
     lines += [
-        "Each run tests on all taps of the held-out session. The cross columns use all complete configurations.",
+        "Each run tests on all eligible taps of the held-out session. The cross columns use all complete configurations.",
         "The matched columns compare cross-session and within-session accuracy over the same configurations.",
+        "Within-session folds pool eligible taps from the loaded sessions. The cross-session fits exclude the held-out session.",
         "",
         markdown_table(table),
     ]

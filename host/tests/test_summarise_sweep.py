@@ -76,7 +76,9 @@ def write_fake(folder, result):
 
 def test_only_complete_configurations_are_ranked_and_a_single_unit_has_no_spread(summarise, tmp_path):
     for fold in range(2):  # complete: 2 folds x 1 seed
-        write_fake(tmp_path, fake_result(fold=fold, accuracy=0.6))
+        within = fake_result(fold=fold, accuracy=0.6)
+        within.update(train_sessions=["first", "second"] if fold else ["first"], test_sessions=["second"])
+        write_fake(tmp_path, within)
         write_fake(tmp_path, fake_result(time=True, fold=fold, accuracy=0.7))
     write_fake(tmp_path, fake_result(sensors="microphone", fold=0, accuracy=0.99))  # incomplete: 1 of 2 folds
     write_fake(tmp_path, fake_result(model="rf", folds=1, accuracy=0.4))  # complete with one unit: no spread
@@ -85,6 +87,7 @@ def test_only_complete_configurations_are_ranked_and_a_single_unit_has_no_spread
     units = summarise.read_units([tmp_path])
     assert units.attrs["ignored"] == 1
     table = summarise.per_configuration(units)
+    assert len(table[(table["model"] == "knn") & (table["accuracy_mean"] == 0.6)]) == 1
     incomplete = table[~table["complete"]]
     assert list(incomplete["sensors"]) == ["microphone"]
     single = table[table["model"] == "rf"].iloc[0]

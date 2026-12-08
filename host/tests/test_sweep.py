@@ -474,7 +474,8 @@ def test_default_units_still_pool_sessions_and_group_the_same_point_across_them(
         assert not set(dataset.point[train]) & set(dataset.point[test])
         assert set(dataset.sessions[train]) == set(dataset.sessions[test]) == {"first", "second"}
     result = S.evaluate_unit(dataset, units[0], plan)
-    assert "test_session" not in result and "train_sessions" not in result
+    assert "test_session" not in result
+    assert result["train_sessions"] == result["test_sessions"] == ["first", "second"]
     assert result["grouping"] == "point"
     assert result["n_train"] + result["n_test"] == dataset.taps
 
@@ -490,6 +491,81 @@ def test_cross_session_allows_the_finest_grid_with_fixed_hyperparameters():
     assert result["inner_folds"] == 0
     assert result["chosen_parameters"] == S.parameter_combinations("knn", plan)[0]
     assert result["n_test"] == dataset.taps // 2
+
+
+@pytest.fixture(scope="module")
+def dataset_with_an_extra_board():
+    first = make_dataset(boards=("A", "B", "C"), sessions=("first",))
+    second = make_dataset(boards=("A", "B", "C", "D"), sessions=("second",), seed=1)
+    keep = first.point >= 2  # two squares were only recorded in the second session
+    first_raw = {key: values[keep] for key, values in first.raw.items()}
+    return S.Dataset(*S.combine_recordings([(first_raw, first.labels), (second.raw, second.labels)]))
+
+
+def test_default_fold_counts_and_taps_depend_on_the_boards(dataset_with_an_extra_board, monkeypatch):
+    dataset = dataset_with_an_extra_board
+    plan = S.Plan(inner_folds=0, seeds=(0,), quick=True)
+    common = S.Configuration(("A", "B", "C"), "both", True, (16, 8), "knn")
+    extra = S.Configuration(("A", "D"), "both", True, (16, 8), "knn")
+    units = S.build_units([common, extra], plan, dataset)
+    assert [unit.fold for unit in units if unit.configuration == common] == [0, 1, 2, 3]
+    assert [unit.fold for unit in units if unit.configuration == extra] == [0, 1]
+    rows_by_subset = {
+        common.boards: set(range(dataset.taps)),
+        extra.boards: set(np.flatnonzero(dataset.sessions == "second")),
+    }
+
+    def learner(data, parameters, train, test, seed, plan):
+        assert set(train) | set(test) == rows_by_subset[data.configuration.boards]
+        assert not set(train) & set(test)
+        return data.y[test]
+
+    monkeypatch.setitem(S.LEARNERS, "knn", learner)
+    for configuration, sessions in [(common, ["first", "second"]), (extra, ["second"])]:
+        unit = next(unit for unit in units if unit.configuration == configuration)
+        assert unit.key == f"{configuration.key}/seed0-fold0"
+        result = S.evaluate_unit(dataset, unit, plan)
+        assert result["n_train"] + result["n_test"] == len(rows_by_subset[configuration.boards])
+        assert result["train_sessions"] == result["test_sessions"] == sessions
+
+
+@pytest.mark.parametrize("test_session", ("first", "second"))
+def test_cross_session_excludes_the_extra_board_and_scores_unseen_zones(
+    dataset_with_an_extra_board, test_session, monkeypatch, capsys
+):
+    dataset = dataset_with_an_extra_board
+    plan = S.Plan(seeds=(0,), quick=True, test_session=test_session)
+    grid = S.build_grid(
+        dataset, [(16, 8)], ["knn"], sensors=("both",), time_options=(False,), test_session=test_session
+    )
+    remaining = configurations_of(dataset, [(16, 8)], ["knn"], sensors=("both",), time_options=(False,))
+    assert len(remaining) == 15
+    assert len(grid.configurations) == 7 and all("D" not in c.boards for c in grid.configurations)
+    assert sum(grid.excluded.values()) == 8
+    reason = "the training sessions" if test_session == "second" else "test session 'first'"
+    assert all(f"no taps in {reason} have all boards" in message for message in grid.excluded)
+    grid.check_complete()
+    units = S.build_units(remaining, plan, dataset)
+    assert len(units) == 7 and all("D" not in unit.configuration.boards for unit in units)
+    unit = next(unit for unit in units if unit.configuration.boards == ("A", "B", "C"))
+    result = S.evaluate_unit(dataset, unit, plan)
+    test = np.flatnonzero(dataset.sessions == test_session)
+    train = np.flatnonzero(dataset.sessions != test_session)
+    assert result["n_train"] == len(train) and result["n_test"] == len(test)
+    assert result["train_sessions"] == dataset.session_names(train) and result["test_sessions"] == [test_session]
+    unseen = 4 if test_session == "second" else 0
+    confusion = np.asarray(result["confusion_matrix"])
+    assert result["unseen_test_taps"] == unseen
+    assert confusion.sum() == len(test)
+    if unseen:
+        unseen_zones = dataset.zone_of_point((16, 8))[:2]
+        assert confusion[unseen_zones].sum() == unseen
+        assert not confusion.diagonal()[unseen_zones].any()
+
+    monkeypatch.setattr(S, "load_raw", lambda _: (dataset.raw, dataset.labels))
+    arguments = ["--list", "--test-session", test_session, "--models", "knn", "--sensors", "both"]
+    assert sweep_script().main(arguments) == 0
+    assert f"no taps in {reason} have all boards" in capsys.readouterr().out
 
 
 def test_test_session_command_line_checks_the_sessions_and_training_fraction(monkeypatch, capsys):

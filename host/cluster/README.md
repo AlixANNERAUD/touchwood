@@ -38,7 +38,7 @@ The handcrafted features are in `src/touchwood/features.py`. `cnn_hybrid` standa
 
 - about that fraction of the points, and at least one point of each zone, stratified by zone;
 - whole points: the two taps of a square stay together;
-- the same points for every board subset, sensor choice and model: the subset depends on the zone grid, the seed, the outer fold and the fraction only;
+- the same points for configurations with the same eligible taps, zone grid, seed, outer fold and fraction;
 - before the inner loop and before the validation split of the CNN. The outer test fold never changes.
 
 A unit with the fraction 1 has the same key, path and scores as before the option existed. So the existing result files stay valid and the sweep skips them. A unit with a smaller fraction has the suffix `-fraction0.25` (for example) in its key. Each result file records `train_fraction` and `n_train`, the number of training taps.
@@ -56,19 +56,25 @@ On the grid 8 x 4 with the fraction 0.5, some zones keep only one point. When su
 
 The outer folds measure the accuracy. The inner folds choose the hyperparameters from the training part of the outer fold only. All folds are grouped by tap point: the two taps of one square never sit on both sides of a split. The folds are also stratified by zone.
 
-**The zone grid 16 x 8 is a special case. Its results do not measure the same thing as the other grids.** Each zone is one point, so grouping by point would hide every test zone from the training set. For this grid the folds group by tap. A point has 2 taps, so a test tap has its twin tap in the training set. The 16 x 8 results measure the recognition of an already seen square, not the localisation of a tap on an unseen square. Do not compare them with the 4 x 2 and 8 x 4 results. `summary.md` repeats this caveat next to every table that has a 16 x 8 row. The grid 16 x 8 also has these consequences:
+**The zone grid 16 x 8 is a special case. Its results do not measure the same thing as the other grids.** Each zone is one point, so grouping by point would hide every test zone from the training set. The folds group by tap, so a square can appear in both the training and test sets. The 16 x 8 results measure the recognition of an already seen square. Do not compare them with the 4 x 2 and 8 x 4 results. `summary.md` repeats this caveat next to the tables with 16 x 8 within-session results. With one session of two taps per point, the grid also has these consequences:
 
 - The sweep uses 2 outer folds (2 taps per point), and the training set of a fold holds 1 tap per zone.
 - No inner folds are possible. The sweep takes the first combination of the hyperparameter grid and writes `inner_folds: 0` in the result file.
 - No CNN model runs on this grid. A CNN stops its training early on a validation set, and a training set with one tap per zone cannot give one. `--list` shows these configurations as left out by a rule.
 
+With more eligible taps per square, the sweep can use more outer folds and choose hyperparameters with inner folds. The sweep still leaves out CNN configurations on this grid.
+
 The data access is in `load_raw` in `src/touchwood/sweep.py`. `--data synthetic` generates a stand-in dataset that has the shape of the first session. It is not a result.
 
 ### Held-out recording session
 
-The loader uses the recording folder name as the session name of each tap. The default sweep pools the loaded sessions. Its point groups use the point label, so taps with the same label in different sessions stay together on grids that group by point. The default unit keys stay the same.
+The loader uses the recording folder name as the session name of each tap. It loads each session with its own boards. A configuration can use a tap only if every selected board recorded it and supplied the requested sensor windows. If session 1 has A, B and C and session 2 adds D, subsets of A, B and C can use both sessions. Subsets with D can use only session 2.
 
-Use `--test-session` to test on every tap that the loader kept from one session. The other sessions supply the training taps. The inner folds and the validation set for CNN early stopping use only those training taps and group by point. There are no outer folds. Each configuration and seed has one unit. The key ends in `seed<seed>-test-session-<name>`. Each result records `train_sessions` and `test_session`. This mode uses the full training set and rejects `--train-fractions`.
+The default sweep pools the eligible taps. Taps with the same label in different sessions stay together on grids that group by point. The default unit keys stay the same. Use a new output folder when you add recordings to the input of an existing run. The old keys still match, even if the eligible taps change.
+
+Use `--test-session` to test on every eligible tap from one session. The other sessions supply the training taps. If either side has no tap recorded by all selected boards, the sweep leaves that configuration out and `--list` gives the reason. The inner folds and the validation set for CNN early stopping use only training taps and group by point. There are no outer folds. Each configuration and seed has one unit. The key ends in `seed<seed>-test-session-<name>`. This mode uses the full training set and rejects `--train-fractions`.
+
+Each result in either mode records `n_train`, `n_test`, `train_sessions` and `test_sessions`.
 
 ```sh
 .venv/bin/python scripts/sweep.py --data data/raw --output ~/sweep/held-out \
