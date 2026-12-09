@@ -26,6 +26,7 @@ uv run pytest -q            # tests on simulated boards (no hardware)
 | `scripts/summarise_sweep.py` | Merges the result files of the model sweep (`scripts/sweep.py`, see `cluster/README.md`) into tables |
 | `scripts/plot_learning_curve.py` | Draws the learning curve of a sweep from `learning_curve.csv` |
 | `results/` | Model sweep results of each recording session, with the figures |
+| `RESULTS.md` | Measured results of all experiments on sessions 1 and 2: models, CNN, double tap, position of the errors, dead band, session transfer |
 | `scripts/tflite_ops.py` | List the operators and shapes of `.tflite` files |
 | `tests/` | `pytest` tests of the decoder and of the synchronisation, on simulated boards |
 | `notebooks/01_feasibility.ipynb` | Week-1 go / no-go: tap segmentation, plots, k-nearest neighbours (k-NN) / random forest per zone |

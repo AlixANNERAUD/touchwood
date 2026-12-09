@@ -1,0 +1,234 @@
+# Results
+
+This file records the measured results of the tap-localisation experiments, with the setup of each measurement. The commands and the options are in `cluster/README.md`. The recording procedure is in `DATASET.md`.
+
+All accuracies are percentages. "Single" is the accuracy of one tap. "Double" is the accuracy of a pair of taps on the same point, about 0.3 s apart, fused by the mean of the class probabilities (see "Double tap"). Unless a section says otherwise:
+
+- The data is session 1 (`20261201_table1_s1`, boards A, B and C) and session 2 (`20261208_table1_s2`, boards A, B, C and D), knuckle taps only (`--conditions knuckle --condition-alias finger=knuckle`).
+- The cross-validation has 5 outer folds and 3 seeds, grouped by tap point: a test point is never in the training part. The inner folds choose the hyperparameters.
+- "Mean of N" is the mean over N configurations. "Best" is the configuration with the highest accuracy on the test data, so it is optimistic.
+
+## Zone grids
+
+The tap points are the centres of the 10 cm squares of the 160 x 80 cm table, a grid of 16 x 8 points.
+
+| Grid | Zone size | Zones | Chance level |
+|---|---|---|---|
+| 4 x 2 | 40 x 40 cm | 8 | 12.5 % |
+| 8 x 4 | 20 x 20 cm | 32 | 3.1 % |
+
+The target of the project is the 4 x 2 grid with double taps.
+
+The sweep also has a 16 x 8 grid (one zone for each 10 cm square). On this grid the folds group by tap, so the training part contains other taps of the test point. It measures the recognition of a known point and cannot be compared with the other grids. Its best result is 94.1 % (linsvm, ABCD, microphone).
+
+## Models
+
+| Name | Model |
+|---|---|
+| `rf` | Random forest on the handcrafted features |
+| `logreg` | Logistic regression on the handcrafted features |
+| `linsvm` | Linear support vector machine on the handcrafted features |
+| `knn` | k-nearest neighbours on the handcrafted features |
+| `riemann` | Logistic regression on the covariance matrices of the signals, mapped to their tangent space |
+| `cnn` | Small convolutional network (CNN) on the signals, one shared encoder for each sensor type |
+| `cnn_hybrid` | The CNN with the handcrafted features added before its last layers |
+
+The handcrafted features are the band energies, the spectral shape, the envelope and the level of the microphone signal, the levels of the IMU axes, and the time differences between the boards. The time differences are the delays between the tap onsets of two boards.
+
+## Board count and zone grid
+
+Sweep `run2`: all subsets of the boards, sensors `both`, `microphone` and `imu`, with and without time differences, all models. The CNN of this run is the Keras version. The table gives the best configuration for each number of boards (optimistic, see above).
+
+| Boards | 4 x 2, best single (double) | 4 x 2, best rf | 8 x 4, best single (double) | 8 x 4, best rf |
+|---|---|---|---|---|
+| 1 | 72.8 (77.3), B, cnn_hybrid | 60.0 / 67.8, A | 47.5 (53.9), A, logreg | 38.5 / 45.1, A |
+| 2 | 80.1 (82.4), AB, cnn_hybrid | 77.5 / 82.1, AB | 55.8 (62.4), AC, logreg, IMU only | 54.7 / 59.3, AB |
+| 3 | 82.3 (87.0), ABC, rf | 82.3 / 87.0, ABC | 60.1 (66.3), ABD, rf | 60.1 / 66.3, ABD |
+| 4 | 83.6 (88.0), ABCD, rf | 83.6 / 88.0, ABCD | 61.2 (68.1), ABCD, rf | 61.2 / 68.1, ABCD |
+
+- A fourth board adds about 1 point at 4 x 2. Three boards (ABC or ABD) are sufficient.
+- One board cannot use time differences. It must find the position from the shape of the signals only.
+
+### Sensors and time differences
+
+Best accuracy for each sensor set, all board subsets, `run2`:
+
+| Model | 4 x 2, microphone | 4 x 2, IMU | 4 x 2, both | 8 x 4, microphone | 8 x 4, IMU | 8 x 4, both |
+|---|---|---|---|---|---|---|
+| rf | 81.6 | 83.0 | 83.6 | 53.6 | 59.8 | 61.2 |
+| logreg | 78.2 | 82.5 | 80.7 | 52.1 | 59.0 | 58.8 |
+| cnn_hybrid (Keras) | 81.2 | 77.6 | 80.1 | 52.5 | 51.8 | 56.4 |
+
+IMU means inertial measurement unit (accelerometer and gyroscope). The microphone and the IMU give similar results. Both together are best for rf.
+
+The time differences, paired (the same boards, sensors, model and grid, with and without time differences, 33 pairs):
+
+| Model | 4 x 2, mean gain | 8 x 4, mean gain | Pairs with a gain |
+|---|---|---|---|
+| rf | +12.5 | +12.5 | 33 of 33 at both grids |
+| cnn (Keras) | +8.8 | +4.9 | 29 and 25 of 33 |
+| logreg | +4.3 | +2.3 | 33 of 33 |
+| cnn_hybrid (Keras) | +2.2 | +1.5 | 25 and 24 of 33 |
+
+### Held-out session and held-out condition
+
+Train on one session, test on the other session (no adaptation, `run2-test-s1` and `run2-test-s2`; the CNN was not in these runs). The best configurations:
+
+| Test session | 4 x 2, best single (double) | 8 x 4, best single (double) |
+|---|---|---|
+| Session 1 (train on session 2) | 66.9 (67.7), rf, ABC, both | 33.6 (37.0), rf, ABC, IMU |
+| Session 2 (train on session 1) | 55.4 (61.0), rf, ABC, microphone | 24.9 (28.6), rf, ABC, microphone |
+
+See "Session transfer" for the methods that decrease this loss.
+
+Train on knuckle taps, test on taps with a screwdriver handle (`run2-condition`): 81.4 % at 4 x 2 and 72.1 % at 8 x 4 (rf, microphone). The test points of this run are also in the training part (with knuckle taps), so the values are higher than those of the cross-validation by point. A different tap object does not prevent the localisation.
+
+### Learning curve
+
+Session 1 only (256 taps, 3 boards): see `results/20261201_table1_s1/README.md`. At 4 x 2, the best rf goes from 62.6 % with 52 training taps to 85.5 % with 205 training taps, The gain decreases at each step (+17.9, +3.0 and +2.0 points), so the curve flattens. Session 2 adds more taps for each point. The learning curve was not measured on the two sessions together.
+
+## CNN
+
+### PyTorch and Keras
+
+The CNN was first written with Keras, then rewritten with PyTorch (`touchwood.torch_cnn`). The PyTorch version is the default of the sweep (`--cnn-backend torch`).
+
+Parity check (4 configurations x 3 seeds x 5 folds, the same folds for both): the mean difference is -0.7 points. `cnn_hybrid` at 4 x 2 is 2.8 +/- 0.9 points lower with PyTorch. The cause is not known.
+
+Sweep `run3-torch-wide` (4 x 2, boards ABCD, ABC and ABD, sensors `both` and `microphone`, with time differences, widths 1, 1.5 and 2, learning rates 0.003 and 0.01), compared with the Keras CNN of `run2` on the same folds:
+
+| Model | PyTorch, mean of 6 | Keras, mean of 6 | Difference | Better in |
+|---|---|---|---|---|
+| cnn | 82.3 | 79.5 | +2.8 +/- 0.5 | 6 of 6 configurations |
+| cnn_hybrid | 80.2 | 79.7 | +0.5 +/- 0.5 | 4 of 6 configurations |
+
+The best PyTorch CNN is ABCD, microphone only: 82.9 single, 84.8 double.
+
+### Width
+
+Speed on the cluster: the PyTorch fits are 1.1 to 1.6 times faster than the Keras fits (mean for each configuration of the parity check).
+
+Sweep `run4-torch-wider` (the same configurations, `cnn` only, widths 2, 3 and 4, learning rates 0.01 and 0.02): +0.2 +/- 0.6 points over widths 1 to 2. The inner folds chose widths 2, 3 and 4 about equally often, and the fits took 1.6 times longer. A width above 2 gives no gain.
+
+### Size on the board
+
+The int8 export of the PyTorch CNN (`scripts/export_torch_cnn.py`) uses only operators that the firmware runtime supports: `CONV_2D`, `DEPTHWISE_CONV_2D`, `AVERAGE_POOL_2D`, `RESHAPE`, `FULLY_CONNECTED` and `SOFTMAX`. The model is 28 KB at width 1 and 46 KB at width 2. The firmware must enable the features `op-depthwise-conv-2d` and `op-reshape`. The microphone encoder needs a tensor arena of about 16 KB, but the firmware reserves 8 KiB at the moment. The sizes and the arena come from the first export on the PC. They are not measured on the board yet.
+
+### Variants
+
+Keras variants, compared with `run2` on the same folds:
+
+| Variant | 4 x 2 | 8 x 4 |
+|---|---|---|
+| `cnn_hybrid_aug` (data augmentation) | +0.3 +/- 0.5 | +0.9 +/- 0.6 |
+| `cnn_points` (training on the 16 x 8 points) | -13.2 | -9.2 |
+| `cnn_hybrid_points` | -13.0 | -15.0 |
+
+Screwdriver-handle taps as extra training data (`--train-extra-conditions`): no effect on rf, logreg or cnn (changes from -1.3 to +0.2 points).
+
+## Time differences from cross-correlation
+
+The sweep uses the delay between the onsets of two boards. Cross-correlation of the waveforms (plain, with the phase transform, and of the envelope) gives worse delays. Measurement: `scripts/delay_quality.py` on session 2, 1498 knuckle taps of the continuous takes, mean over the 6 board pairs.
+
+| Delay | Spread within a point | Ratio | Correlation with the distance difference | Gross errors |
+|---|---|---|---|---|
+| Onset | 0.076 ms | 10.7 | 0.91 | 1.6 % |
+| Best cross-correlation | 0.143 ms | 7.5 | 0.60 | 31 % |
+| Phase transform (worst) | 0.484 ms | 2.3 | 0.56 | 41 % |
+
+"Ratio" is the spread between points divided by the spread within a point. In the guided takes, 29 % of the onset delays are gross errors: the onsets of these takes come from the 2 ms detector and are not refined yet. The table is a dispersive plate, and 99.5 % of the microphone power is below 2 kHz, so the correlation has several close peaks. The sweep does not use these delays.
+
+## Double tap
+
+In session 2, the two knuckle taps of a pair are 0.36 s apart (median; 10th to 90th percentile: 0.31 to 0.47 s). This is near a natural double tap.
+
+Sweep `run5-double-tap` with `--save-scores` (4 x 2, boards ABCD, ABC and ABD, sensors `both` and `microphone`, with time differences; PyTorch `cnn` with width 2 and learning rate 0.01). Analysis: `scripts/double_tap_analysis.py`. Mean of 6 configurations:
+
+| Model | Single (taps of pairs) | Double | Third tap when the two taps disagree | Double, 5 % rejected | Double, 20 % rejected |
+|---|---|---|---|---|---|
+| rf | 84.1 | 86.0 | 87.0 | 87.9 | 92.7 |
+| cnn | 83.0 | 84.6 | 85.3 | 86.5 | 91.2 |
+| logreg | 79.6 | 81.1 | 82.3 | 83.1 | 88.5 |
+| linsvm | 78.5 | 80.0 | 80.9 | 82.1 | 86.5 |
+
+- The fusion method has no effect. The mean, the product of the probabilities, the more confident tap and the mean after temperature scaling are within 0.3 points of each other. The small gain of the CNN is not caused by overconfident probabilities.
+- The two taps of a pair disagree in 15 to 19 % of the pairs. A third tap for these pairs adds 0.7 to 1.1 points. The simulated third tap comes from another take of the same point, so this result is optimistic.
+- "Rejected" means that the pairs with the lowest fused confidence ask the user to tap again.
+
+The double tap adds only about 2 points, because the two taps of a pair usually make the same error. The next section shows why.
+
+## Position of the errors
+
+Single-tap accuracy by distance from the tap point to the nearest internal zone border, `run5-double-tap`, 4 x 2, ABCD, both sensors:
+
+| Distance to the border | rf | cnn | Share of the test taps |
+|---|---|---|---|
+| 5 cm | 73.0 | 69.0 | 52 % |
+| 15 cm | 94.7 | 98.0 | 35 % |
+| 25 cm | 95.8 | 99.4 | 10 % |
+| 35 cm | 98.7 | 98.1 | 3 % |
+
+Accuracy by group of points, mean of 6 configurations:
+
+| Group | rf single / double | cnn single / double | Errors that go to a neighbour zone |
+|---|---|---|---|
+| 5 cm from an internal border | 69.7 / 74.4 | 69.2 / 71.7 | 96 to 98 % |
+| Along the table edge only | 93.1 / 97.8 | 95.6 / 98.2 | 87 to 100 % |
+| Centre of the zone | 96.2 / 99.5 | 98.1 / 99.0 | not applicable |
+
+- The system finds the tap within about 10 cm. Nearly all errors are taps 5 cm from an internal border, and these go to the neighbour zone. For these taps, the choice between the two zones is close to random, and a second tap does not help.
+- Away from the borders, the CNN is the best model.
+- The table edges are not a problem. Only the internal borders are.
+
+### Dead band between the zones
+
+A dead band is a strip along each internal border where the user must not tap. The table gives the accuracy of the taps outside the band. The models trained on all points. The test points are 10 cm apart, so the band can only be measured in steps of 10 cm.
+
+| Half-width of the band | Table area in the band | rf single / double | cnn single / double | logreg single / double | linsvm single / double | rf double, 5 % rejected | cnn double, 5 % rejected |
+|---|---|---|---|---|---|---|---|
+| 0 cm | 0 % | 81.7 / 86.0 | 82.4 / 84.6 | 78.6 / 81.1 | 77.6 / 80.0 | 87.9 | 86.5 |
+| 10 cm | 53 % | 94.7 / 98.7 | 97.0 / 98.6 | 96.1 / 98.5 | 95.9 / 97.9 | 99.6 | 99.6 |
+| 20 cm | 88 % | 96.9 / 99.3 | 98.4 / 99.1 | 96.7 / 98.8 | 97.7 / 99.0 | 99.9 | 99.7 |
+
+The single-tap column of this table counts all test taps, also the taps without a pair, so it differs from the table of the double tap.
+
+A band of 10 cm on each side of each internal border (20 cm wide) gives about 98.6 % with double taps, and 99.6 % when the 5 % least confident pairs ask for a new tap. Each zone keeps a target of 20 to 30 cm. A wider band gives less than 1 point more.
+
+On the 8 x 4 grid, 124 of the 128 test points are 5 cm from an internal border (the 4 corner points are 15 cm from one), so this grid cannot measure a dead band at 8 x 4.
+
+## Session transfer
+
+Experiment `scripts/session_transfer.py`: train on one domain, test on another. 4 x 2, boards ABC, both sensors, with time differences, rf and logreg, 10 draws. The domains are session 1, session 2, the early passes of session 2 (passes 1 and 3) and the late passes (passes 4 to 7 and the guided takes). Board B was mounted again between pass 3 and pass 4.
+
+| Direction | Method | rf single / double | logreg single / double | In-session reference, rf |
+|---|---|---|---|---|
+| Session 2 to session 1 | none | 66.4 / 68.0 | 34.8 / 35.2 | 85.5 / 88.8 |
+| Session 2 to session 1 | standardisation per domain | 78.6 / 81.6 | 56.1 / 59.2 | |
+| Session 2 to session 1 | standardisation and 8 calibration taps per zone, weight 10 | 80.1 / 83.1 | 76.4 | |
+| Session 1 to session 2 | none | 50.8 / 51.8 | 25.8 / 26.7 | 83.0 / 87.8 |
+| Session 1 to session 2 | standardisation per domain | 64.7 / 70.4 | 46.6 / 50.3 | |
+| Session 1 to session 2 | standardisation and 8 calibration taps per zone, weight 10 | 78.4 / 84.0 | 64.5 | |
+| Early to late passes | none | 84.3 / 90.7 | 66.8 / 64.9 | 81.6 / 86.7 |
+| Late to early passes | none | 88.6 / 90.5 | 87.2 / 89.2 | 88.3 / 91.7 |
+
+The logreg values with calibration are single-tap values.
+
+- To mount a board again does not decrease the accuracy. The loss between the sessions has another cause.
+- Standardisation per domain uses the mean and the standard deviation of each feature over the taps of the domain, without labels. It gives +12 to +14 points between the sessions. The statistics also use the test taps (a transductive setting), so the result is a little optimistic. On the device, a running mean and standard deviation can do the same.
+- Calibration taps are taps on known points of the new session, added to the training data with a weight. They recover most of the remaining loss. Session 1 has only 256 taps, so a model trained on session 1 gains most from them.
+- Without time differences, rf falls to 24 to 40 % between the sessions.
+- logreg does not transfer between the sessions without calibration.
+
+## Conclusions
+
+- Use the 4 x 2 grid with double taps, three or four boards and time differences.
+- Draw 8 targets with a band of 20 cm between neighbour zones. In one session, this gives about 98.6 % with double taps, and 99.6 % when the least confident pairs ask for a new tap.
+- rf and the PyTorch CNN (width 2) have almost the same accuracy. The CNN is better away from the borders.
+- A new installation needs feature standardisation on its own taps and a short calibration.
+
+## Open work
+
+- Board count and 8 x 4 grid with `--save-scores` (sweep `run6-boards`): the effect of the dead band with 1, 2 and 3 boards.
+- A new session to test the design: boards mounted again, natural double taps, calibration taps at the start.
+- A model that estimates the position, to reject taps in the dead band on the device.
+- Training without the points of the dead band.
