@@ -1,6 +1,7 @@
 """Check the model and the training split on small arrays."""
 
 from itertools import combinations, product
+from math import log
 
 import numpy as np
 import pytest
@@ -67,6 +68,7 @@ def test_input_shapes(boards, sensors):
 )
 def test_sweep_architecture_and_copied_weights(boards, sensors, width, with_extras):
     keras = pytest.importorskip("keras")
+    pytest.importorskip("sklearn")  # `touchwood.sweep` imports scikit-learn
 
     from touchwood import sweep, torch_cnn
 
@@ -265,6 +267,17 @@ def test_validation_loss_uses_class_probabilities_or_summed_zone_probabilities()
     probabilities = logits.softmax(dim=1)
     expected = -torch.stack((probabilities[0, 1], probabilities[1, 0] + probabilities[1, 2])).log().mean()
     torch.testing.assert_close(_validation_loss(logits, torch.tensor([1, 0]), mapping), expected)
+
+
+def test_validation_loss_gives_a_finite_value_to_a_zone_without_fit_class():
+    logits = torch.tensor([[2.0, 0.5], [1.0, -1.0]])
+    # Zone 2 has no fit class: its tap counts as a probability of 1e-7.
+    mapping = _zone_matrix(np.arange(2), np.array([0, 1]), 3)
+    probabilities = logits.softmax(dim=1)
+    expected = -(probabilities[0, 0].log() + log(1e-7)) / 2
+    loss = _validation_loss(logits, torch.tensor([0, 2]), mapping)
+    assert torch.isfinite(loss)
+    torch.testing.assert_close(loss, expected)
 
 
 def test_plateau_halves_learning_rate_after_seven_bad_epochs():

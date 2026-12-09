@@ -181,6 +181,5 @@ def export_saved_fit(directory: Path, output: Path, *, calibration_taps: int = 5
         "test_taps": len(int8_scores),
         "int8_agreement": agreements / len(int8_scores),
         "torch_operators": operators,
-        "unsupported": [],
         "keras_operators": json.loads((directory / "keras-operators.json").read_text()),
     }

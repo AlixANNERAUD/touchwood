@@ -47,7 +47,9 @@ def test_split_int8_round_trip(boards, sensors, head_width):
     # Quantisation can change the order of nearly tied scores.
     ordered = np.sort(float_scores, axis=1)
     decisive = ordered[:, -1] - ordered[:, -2] > 0.02
-    assert decisive.any()
+    # The untrained models give nearly flat scores, so few taps have a clear winner. The score check
+    # above covers every tap; this check needs at least two decisive taps to mean something.
+    assert decisive.sum() >= 2, f"only {decisive.sum()} of {len(decisive)} taps have a clear winner"
     np.testing.assert_array_equal(scores[decisive].argmax(axis=1), float_scores[decisive].argmax(axis=1))
 
 
