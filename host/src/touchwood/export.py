@@ -7,7 +7,6 @@ import io
 import warnings
 
 import numpy as np
-import tensorflow as tf
 
 # Operators nanoglia 0.3.0 runs on int8 tensors without its `float` / `int16` features
 # (its documentation/reference/supported-operators.md). `nanoglia check` gives the exact kernels.
@@ -79,6 +78,8 @@ def to_int8_tflite(model, calib: np.ndarray, int8_io: bool = True) -> bytes:
 
     `calib`: representative inputs (a few hundred), same shape as the model input minus the batch.
     """
+    import tensorflow as tf
+
     conv = tf.lite.TFLiteConverter.from_keras_model(model)
     conv.optimizations = [tf.lite.Optimize.DEFAULT]
     conv.representative_dataset = lambda: ([calib[i : i + 1].astype("float32")] for i in range(len(calib)))
@@ -93,15 +94,19 @@ def to_int8_tflite(model, calib: np.ndarray, int8_io: bool = True) -> bytes:
         return conv.convert()
 
 
-def ops(tflite: bytes) -> set[str]:
+def ops(tflite: bytes, *, interpreter_factory=None) -> set[str]:
+    if interpreter_factory is None:
+        import tensorflow as tf
+
+        interpreter_factory = tf.lite.Interpreter
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return {o["op_name"] for o in tf.lite.Interpreter(model_content=tflite)._get_ops_details()}
+        return {o["op_name"] for o in interpreter_factory(model_content=tflite)._get_ops_details()}
 
 
-def check_nanoglia(tflite: bytes) -> set[str]:
+def check_nanoglia(tflite: bytes, *, interpreter_factory=None) -> set[str]:
     """Raise if the model uses an operator nanoglia does not implement."""
-    used = ops(tflite)
+    used = ops(tflite, interpreter_factory=interpreter_factory)
     if used - NANOGLIA_OPS:
         raise ValueError(f"operators not supported by nanoglia: {sorted(used - NANOGLIA_OPS)}")
     return used
@@ -110,10 +115,14 @@ def check_nanoglia(tflite: bytes) -> set[str]:
 class TFLiteModel:
     """Run an exported (int8 in/out) model on float inputs, one sample at a time like the MCU."""
 
-    def __init__(self, tflite: bytes):
+    def __init__(self, tflite: bytes, *, interpreter_factory=None):
+        if interpreter_factory is None:
+            import tensorflow as tf
+
+            interpreter_factory = tf.lite.Interpreter
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # tf.lite.Interpreter deprecation notice
-            self.interp = tf.lite.Interpreter(model_content=tflite)
+            self.interp = interpreter_factory(model_content=tflite)
         self.interp.allocate_tensors()
         self.inp = self.interp.get_input_details()[0]
         self.out = self.interp.get_output_details()[0]
