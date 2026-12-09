@@ -23,7 +23,7 @@ these configurations out, or request fewer sensors with `--sensors`. `--list` sh
 
 import os
 
-# One thread for each worker process. Set before NumPy, scikit-learn and TensorFlow load.
+# Set one thread per worker before NumPy, scikit-learn, PyTorch or TensorFlow load.
 for name in (
     "OMP_NUM_THREADS",
     "OPENBLAS_NUM_THREADS",

@@ -8,6 +8,7 @@ import os
 import time
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from importlib import import_module
 from itertools import product
 from math import isfinite
@@ -65,44 +66,28 @@ def initialise_worker(
 def compare(unit: sweep.Unit) -> dict:
     global _first_fit
 
-    import numpy as np
-
-    from touchwood.torch_cnn import fit_cnn
-
     configuration, seed = unit.configuration, unit.seed
     data = _dataset.for_configuration(configuration)
     rows = data.rows
     fold_count = sweep.outer_fold_count(_dataset, configuration.zones, _plan, rows)
     train, test = sweep.make_folds(data.y[rows], data.groups[rows], fold_count, seed)[unit.fold]
     train, test = rows[train], rows[test]
+    keras_plan = replace(_plan, cnn_backend="keras")
     started = time.perf_counter()
-    keras_predictions = sweep.cnn_fit_predict(data, _parameters, train, test, seed, _plan)
+    keras_predictions = sweep.cnn_fit_predict(data, _parameters, train, test, seed, keras_plan)
     keras_seconds = time.perf_counter() - started
 
+    torch_epochs = 0
+    export_inputs = None
+
+    def record_fit(result, inputs, fit_rows, test_rows):
+        nonlocal torch_epochs, export_inputs
+        torch_epochs = result.epochs
+        if _export_directory is not None:
+            export_inputs = (result, inputs, fit_rows, test_rows)
+
     started = time.perf_counter()
-    fit_rows, validation_rows = sweep.cnn_validation_split(data, train, seed)
-    inputs = sweep.cnn_inputs(data, train)
-    augment = None
-    if configuration.model == "cnn_aug":
-
-        def augment(rows, rng):
-            return sweep.augment_cnn_inputs(data, train, rows, rng)
-
-    result = fit_cnn(
-        inputs,
-        fit_rows,
-        validation_rows,
-        data.y[fit_rows],
-        data.y[validation_rows],
-        np.arange(data.n_zones),
-        boards=configuration.boards,
-        sensors=configuration.sensors,
-        seed=seed,
-        augment=augment,
-        epochs=_plan.cnn_epochs,
-        **_parameters,
-    )
-    scores = result.predict(inputs, test)
+    torch_predictions = sweep.cnn_fit_predict(data, _parameters, train, test, seed, _plan, on_torch_fit=record_fit)
     torch_seconds = time.perf_counter() - started
 
     metrics = {
@@ -111,16 +96,16 @@ def compare(unit: sweep.Unit) -> dict:
         "taps": len(test),
         "keras_accuracy": (keras_predictions == data.y[test]).mean(),
         "keras_seconds": keras_seconds,
-        "torch_accuracy": (scores.argmax(axis=1) == data.y[test]).mean(),
+        "torch_accuracy": (torch_predictions == data.y[test]).mean(),
         "torch_seconds": torch_seconds,
-        "torch_epochs": result.epochs,
+        "torch_epochs": torch_epochs,
         "timed": not _first_fit,
     }
     _first_fit = False
-    if _export_directory is not None:
+    if export_inputs is not None:
         from touchwood.torch_export import save_export_inputs
 
-        save_export_inputs(result, inputs, fit_rows, test, _export_directory)
+        save_export_inputs(*export_inputs, _export_directory)
     return metrics
 
 
@@ -192,7 +177,7 @@ def main() -> None:
         aliases = dict(options.condition_alias)
         if len(aliases) != len(options.condition_alias):
             raise ValueError("use one alias per recorded condition")
-        plan = sweep.Plan(outer_folds=options.outer_folds, seeds=options.seeds, cnn_backend="keras")
+        plan = sweep.Plan(outer_folds=options.outer_folds, seeds=options.seeds, cnn_backend="torch")
         dataset = sweep.Dataset(
             *sweep.load_raw(options.data),
             source=options.data,

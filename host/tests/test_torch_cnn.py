@@ -280,6 +280,45 @@ def test_validation_loss_gives_a_finite_value_to_a_zone_without_fit_class():
     torch.testing.assert_close(loss, expected)
 
 
+@pytest.mark.parametrize("reduce_on_zone_accuracy", [False, True])
+def test_fit_passes_the_selected_validation_metric_to_the_scheduler(
+    reduce_on_zone_accuracy, training_data, monkeypatch
+):
+    inputs, fit, validation, _, targets, options = training_data
+    forward = TouchwoodCNN.forward
+    step = torch.optim.lr_scheduler.ReduceLROnPlateau.step
+    observed = []
+
+    def controlled_validation(model, batch):
+        if model.training:
+            return forward(model, batch)
+        # The highest class probability is in zone 1. The highest zone probability is in zone 0.
+        logits = torch.tensor([0.32, 0.28, 0.26, 0.14]).log()
+        return {"zone": logits.expand(len(batch["imu_A"]), -1)}
+
+    def record_metric(scheduler, metric):
+        observed.append((scheduler.mode, metric))
+        step(scheduler, metric)
+
+    monkeypatch.setattr(TouchwoodCNN, "forward", controlled_validation)
+    monkeypatch.setattr(torch.optim.lr_scheduler.ReduceLROnPlateau, "step", record_metric)
+    fit_cnn(
+        inputs,
+        fit,
+        validation,
+        targets,
+        np.zeros(len(validation), dtype=int),
+        np.array([1, 0, 0, 1]),
+        epochs=2,
+        reduce_on_zone_accuracy=reduce_on_zone_accuracy,
+        **options,
+    )
+    direction = "max" if reduce_on_zone_accuracy else "min"
+    value = 1.0 if reduce_on_zone_accuracy else -log(0.54)
+    assert [mode for mode, _ in observed] == [direction] * 2
+    assert [metric for _, metric in observed] == pytest.approx([value] * 2)
+
+
 @pytest.mark.parametrize("mode, improved", [("min", 0.5), ("max", 1.5)])
 def test_plateau_halves_learning_rate_after_seven_bad_epochs(mode, improved):
     optimizer = torch.optim.Adam([torch.nn.Parameter(torch.zeros(1))], lr=0.003)

@@ -29,11 +29,13 @@ import sys
 import time
 import warnings
 from collections import defaultdict
+from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from functools import cached_property, partial
 from importlib.util import find_spec
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 import numpy as np
@@ -50,6 +52,9 @@ from sklearn.svm import LinearSVC
 
 from .features import AUDIO_LEN, IMU_LEN, LOGE_SCALE, audio_features, imu_features, prepare, time_differences
 from .taps import CONFIDENCE_LEVELS, confidence_mask
+
+if TYPE_CHECKING:
+    from .torch_cnn import Inputs, TrainingResult
 
 POINT_GRID = (16, 8)  # columns and rows of the tap points (host/DATASET.md)
 SENSORS = ("microphone", "imu", "both")
@@ -684,8 +689,7 @@ def synthetic_raw(seed: int = 0, taps_per_point: int = 2) -> tuple[dict, list[st
 def zone_of_label(label: str, points: tuple[int, int], zones: tuple[int, int]) -> int:
     """Zone index of a tap point label `p<column>_<row>` in a coarser grid, numbered row by row.
 
-    Same rule as `touchwood.dataset.point_zone`, which a test compares. It is repeated here so
-    that the worker processes need not import TensorFlow.
+    A test compares this rule with `touchwood.dataset.point_zone`.
     """
     (point_columns, point_rows), (zone_columns, zone_rows) = points, zones
     if point_columns % zone_columns or point_rows % zone_rows:
@@ -1378,6 +1382,7 @@ def cnn_fit_predict(
     plan: Plan,
     *,
     return_scores: bool = False,
+    on_torch_fit: Callable[[TrainingResult, Inputs, np.ndarray, np.ndarray], None] | None = None,
 ) -> np.ndarray | ScoredPrediction:
     """Train the CNN on `train` and predict `test`.
 
@@ -1386,6 +1391,8 @@ def cnn_fit_predict(
     stratified by zone) stops the training early. Each zone needs several taps in `train` for
     this: if it has not, the function raises `ValueError` and the sweep leaves the CNN out of
     such zone grids (see `cnn_exclusion`).
+
+    With PyTorch, `on_torch_fit` can inspect the restored fit and its input rows.
     """
     primary = data.dataset.primary[train]
     fit_rows, validation_rows = cnn_validation_split(data, train[primary], seed)
@@ -1417,6 +1424,7 @@ def cnn_fit_predict(
             augment=augment,
             epochs=plan.cnn_epochs,
             reduce_on_zone_accuracy=train_on_points,
+            on_fit=on_torch_fit,
             **parameters,
         )
     else:
@@ -1885,7 +1893,7 @@ def run(
     Run it again to continue.
 
     `units_per_worker` is the number of CNN units that a process runs before the pool replaces it
-    (None: never). Keras and TensorFlow keep about 850 MB of each CNN unit in the process.
+    (None: never). In the Keras backend, the process keeps about 850 MB after each CNN unit.
     Replacing the process frees this memory.
     """
     job_start = time.time() if started_at is None else started_at

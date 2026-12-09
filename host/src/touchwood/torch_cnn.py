@@ -345,10 +345,18 @@ def cnn_fit_predict(
     fit_targets: np.ndarray,
     validation_zones: np.ndarray,
     class_to_zone: ZoneMap,
+    *,
+    on_fit: Callable[[TrainingResult, Inputs, np.ndarray, np.ndarray], None] | None = None,
     **training_options,
 ) -> np.ndarray:
-    """Fit the CNN and return the test taps' zone probabilities."""
+    """Fit the CNN and return the test taps' zone probabilities.
+
+    If supplied, call `on_fit` with the restored fit, its inputs, and the fit and test rows.
+    """
     result = fit_cnn(
         inputs, fit_rows, validation_rows, fit_targets, validation_zones, class_to_zone, **training_options
     )
-    return result.predict(inputs, test_rows)
+    scores = result.predict(inputs, test_rows)
+    if on_fit is not None:
+        on_fit(result, inputs, fit_rows, test_rows)
+    return scores

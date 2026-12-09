@@ -75,6 +75,48 @@ def test_torch_cnn_unit_scores_single_and_double_taps(model):
     assert 0 <= result["double_tap_accuracy"] <= 1
 
 
+@pytest.mark.parametrize("model", S.CNN_MODELS)
+def test_both_backends_receive_the_same_inputs_and_targets(model, monkeypatch):
+    from touchwood import torch_cnn
+
+    sample = margined(make_dataset(boards=("A", "B"), conditions=("knuckle", "handle")))
+    dataset = S.Dataset(sample.raw, sample.labels, conditions=("knuckle",), train_extra_conditions=("handle",))
+    configuration = S.Configuration(("A", "B"), "both", True, (4, 2), model)
+    data = dataset.for_configuration(configuration)
+    unit = S.Unit(configuration, 0, 0)
+    calls = []
+
+    def record(inputs, fit_rows, validation_rows, test_rows, fit_targets, validation_zones, class_to_zone, **options):
+        calls.append(
+            (inputs, fit_rows, validation_rows, test_rows, fit_targets, validation_zones, class_to_zone, options)
+        )
+        return np.eye(options["n_zones"])[data.y[test_rows]]
+
+    monkeypatch.setattr(torch_cnn, "cnn_fit_predict", record)
+    monkeypatch.setattr(S, "keras_fit_scores", record)
+    for backend in S.CNN_BACKENDS:
+        S.evaluate_unit(dataset, unit, replace(PLAN, inner_folds=0, cnn_backend=backend))
+
+    torch_call, keras_call = calls
+    inputs, fit_rows, validation_rows, test_rows, _, validation_zones, _, options = torch_call
+    for torch_array, keras_array in zip(torch_call[1:7], keras_call[1:7], strict=True):
+        np.testing.assert_array_equal(torch_array, keras_array)
+    assert inputs.keys() == keras_call[0].keys()
+    for name in inputs:
+        np.testing.assert_array_equal(inputs[name], keras_call[0][name], err_msg=name)
+    assert options["reduce_on_zone_accuracy"] is (model in S.POINT_MODELS)
+    np.testing.assert_array_equal(validation_zones, data.y[validation_rows])
+
+    extra = fit_rows[~dataset.primary[fit_rows]]
+    assert len(extra) > 0
+    assert dataset.primary[validation_rows].all() and dataset.primary[test_rows].all()
+    assert np.isin(dataset.point[extra], dataset.point[fit_rows[dataset.primary[fit_rows]]]).all()
+    if model in S.HYBRID_MODELS:
+        primary_train = data.rows[~np.isin(data.rows, test_rows)]
+        train = np.concatenate([primary_train, extra])
+        np.testing.assert_allclose(inputs["handcrafted"], S.scaled_handcrafted(data, train))
+
+
 def test_a_cnn_unit_writes_a_result(tmp_path):
     dataset = make_dataset(boards=("A", "B"))
     configuration = S.Configuration(("A", "B"), "both", True, (4, 2), "cnn")

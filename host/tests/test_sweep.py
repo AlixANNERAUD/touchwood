@@ -1136,13 +1136,9 @@ def test_the_command_line_stops_on_missing_sensors_and_lists_them(monkeypatch, c
     assert "left out because the data lacks them" in capsys.readouterr().out
 
 
-def test_the_zone_rule_and_the_constants_match_the_dataset_module():
+def test_the_zone_rule_matches_the_dataset_module():
     from touchwood import dataset as dataset_module
-    from touchwood import features
-    from touchwood import model as model_module
 
-    assert features.AUDIO_RATE_HZ == dataset_module.FS
-    assert features.IMU_AXES == model_module.IMU_AXES
     labels = [f"p{c:02d}_{r:02d}" for c in range(16) for r in range(8)]
     for zones in ((2, 1), (4, 2), (8, 4), (16, 8)):
         for label in labels:
@@ -1155,27 +1151,30 @@ def test_a_worker_does_not_import_tensorflow():
     assert done.stdout.strip() == "[]"
 
 
-@pytest.mark.parametrize("model", ["knn", "cnn_hybrid_aug"])
-def test_a_worker_loads_only_the_backend_it_needs(tmp_path, model):
+@pytest.mark.parametrize(("model", "backend"), [("knn", "torch"), ("cnn_hybrid_aug", "torch"), ("cnn", "keras")])
+def test_a_worker_loads_only_the_backend_it_needs(tmp_path, model, backend):
     code = """
 import sys
 from pathlib import Path
 from touchwood import sweep as S
 
 dataset = S.Dataset(*S.load_raw("synthetic"))
-model = sys.argv[2]
+model, backend = sys.argv[2:4]
 configuration = S.Configuration(("A",), "microphone", False, (4, 2), model)
-S._initialise_worker(dataset, S.Plan(inner_folds=0, cnn_epochs=1), Path(sys.argv[1]))
+S._initialise_worker(dataset, S.Plan(inner_folds=0, cnn_epochs=1, cnn_backend=backend), Path(sys.argv[1]))
 _, _, error = S._work(S.Unit(configuration, 0, 0))
 assert error is None, error
-assert ("torch" in sys.modules) == (model in S.CNN_MODELS)
-assert "tensorflow" not in sys.modules and "keras" not in sys.modules
-if model in S.CNN_MODELS:
+uses_torch = model in S.CNN_MODELS and backend == "torch"
+uses_keras = model in S.CNN_MODELS and backend == "keras"
+assert ("torch" in sys.modules) == uses_torch
+assert ("tensorflow" in sys.modules) == uses_keras
+assert ("keras" in sys.modules) == uses_keras
+if uses_torch:
     torch = sys.modules["torch"]
     assert torch.get_num_threads() == torch.get_num_interop_threads() == 1
 """
     done = subprocess.run(
-        [sys.executable, "-c", code, str(tmp_path), model], capture_output=True, text=True, check=False
+        [sys.executable, "-c", code, str(tmp_path), model, backend], capture_output=True, text=True, check=False
     )
     assert done.returncode == 0, done.stderr
 
