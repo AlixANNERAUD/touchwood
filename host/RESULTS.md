@@ -116,7 +116,7 @@ Sweep `run4-torch-wider` (the same configurations, `cnn` only, widths 2, 3 and 4
 
 The int8 export of the PyTorch CNN (`scripts/export_torch_cnn.py`) uses only operators that the firmware runtime supports: `CONV_2D`, `DEPTHWISE_CONV_2D`, `AVERAGE_POOL_2D`, `RESHAPE`, `FULLY_CONNECTED` and `SOFTMAX`. The firmware must enable the features `op-depthwise-conv-2d` and `op-reshape`.
 
-Measured on one fit with the nanoglia parity check (`scripts/nanoglia_parity.py`, see `README.md`): `ABCD-both-time-4x2-cnn`, width 2, seed 0, fold 0, 75.1 % on its 337 test taps. The arena values come from the portable C kernels of CMSIS-NN on the PC, not from the board.
+Measured on one fit with the nanoglia parity check (`scripts/nanoglia_parity.py`, see `README.md`): `ABCD-both-time-4x2-cnn`, width 2, seed 0, fold 0. The float fit is 75.1 % correct on its 337 test taps (cluster job 3456258). The parity check compares outputs, not accuracy. The arena values come from the portable C kernels of CMSIS-NN on the PC, not from the board.
 
 | Part | `.tflite` size | Total arena (graph block and tensor arena) | Exact int8 outputs, nanoglia against LiteRT |
 |---|---|---|---|
