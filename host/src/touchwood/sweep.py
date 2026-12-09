@@ -58,8 +58,9 @@ if TYPE_CHECKING:
 
 POINT_GRID = (16, 8)  # columns and rows of the tap points (host/DATASET.md)
 SENSORS = ("microphone", "imu", "both")
-DEFAULT_MODELS = ("knn", "rf", "logreg", "linsvm", "cnn", "cnn_aug", "cnn_hybrid", "riemann")
-MODELS = (*DEFAULT_MODELS, "cnn_hybrid_aug", "cnn_points", "cnn_hybrid_points")
+# The hybrid CNN models are not in the default list: with the PyTorch trainer, `cnn` is better (see RESULTS.md).
+DEFAULT_MODELS = ("knn", "rf", "logreg", "linsvm", "cnn", "cnn_aug", "riemann")
+MODELS = (*DEFAULT_MODELS, "cnn_hybrid", "cnn_hybrid_aug", "cnn_points", "cnn_hybrid_points")
 CNN_MODELS = ("cnn", "cnn_aug", "cnn_hybrid", "cnn_hybrid_aug", "cnn_points", "cnn_hybrid_points")
 CNN_BACKENDS = ("torch", "keras")
 DEFAULT_CNN_BACKEND = "torch"

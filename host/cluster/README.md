@@ -31,7 +31,7 @@ A **unit of work** is one configuration, one seed and one outer fold, held-out s
 | `cnn_hybrid_points` | as `cnn_hybrid` | as `cnn_hybrid`, trained on tap points and scored on zones | as `cnn` |
 | `riemann` | covariance matrices of the signal windows, time differences | logistic regression | `C`, the grid of `logreg` |
 
-Select the three new variants with `--models`. The default model list stays the same.
+The default model list does not contain `cnn_hybrid`, `cnn_hybrid_aug`, `cnn_points` and `cnn_hybrid_points`. Select them with `--models`. The hybrid models were a help for the small first dataset. With the two sessions and the PyTorch trainer, `cnn` is better (see `RESULTS.md`).
 
 The handcrafted features are in `src/touchwood/features.py`. The hybrid models standardise them with the training-tap statistics. `cnn_hybrid_aug` computes these features again on each batch of augmented signal windows. It uses the same windows for the CNN inputs and uses the original statistics to standardise the features.
 

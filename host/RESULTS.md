@@ -104,6 +104,8 @@ Sweep `run3-torch-wide` (4 x 2, boards ABCD, ABC and ABD, sensors `both` and `mi
 
 The best PyTorch CNN is ABCD, microphone only: 82.9 single, 84.8 double.
 
+The hybrid CNN helped when the dataset was small (session 1 only). With the two sessions and the PyTorch trainer, `cnn` is 2 points better, so `cnn_hybrid` and its variants are no longer in the default model list of the sweep. In the parity check at 4 x 2, the PyTorch `cnn_hybrid` is also 2.8 points lower than the Keras one. This cause is not investigated further.
+
 ### Width
 
 Speed on the cluster: the PyTorch fits are 1.1 to 1.6 times faster than the Keras fits (mean for each configuration of the parity check).
