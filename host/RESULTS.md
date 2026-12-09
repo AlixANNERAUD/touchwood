@@ -196,6 +196,62 @@ A band of 10 cm on each side of each internal border (20 cm wide) gives about 98
 
 On the 8 x 4 grid, 124 of the 128 test points are 5 cm from an internal border (the 4 corner points are 15 cm from one), so this grid cannot measure a dead band at 8 x 4.
 
+### Board count with the dead band
+
+Sweep `run6-boards` with `--save-scores`: all 15 subsets of the boards A, B, C and D, both sensors, with and without time differences, 4 x 2 and 8 x 4, rf, logreg and the PyTorch `cnn` (width 2, learning rate 0.01). For each board subset and model, the table keeps the time option with the higher single-tap accuracy. This choice uses the test data, so the values are a little optimistic. A subset with board D uses session 2 only, because session 1 has no board D. "Band" means the taps outside a dead band of 10 cm on each side of each internal border (see above).
+
+Mean over the board subsets of each size, 4 x 2:
+
+| Boards | Model | Single | Double | Band, single | Band, double | Band, double, 5 % rejected |
+|---|---|---|---|---|---|---|
+| 1 | cnn | 72.5 | 76.3 | 84.8 | 89.5 | 91.3 |
+| 1 | logreg | 63.4 | 68.5 | 77.4 | 83.0 | 84.8 |
+| 1 | rf | 56.2 | 63.6 | 70.3 | 78.3 | 79.9 |
+| 2 | cnn | 78.5 | 80.8 | 93.0 | 95.4 | 97.1 |
+| 2 | logreg | 76.1 | 79.9 | 93.1 | 96.0 | 97.8 |
+| 2 | rf | 73.2 | 79.1 | 89.3 | 94.7 | 95.8 |
+| 3 | cnn | 81.8 | 84.3 | 96.4 | 98.1 | 99.4 |
+| 3 | logreg | 79.8 | 81.8 | 96.7 | 98.4 | 99.3 |
+| 3 | rf | 80.0 | 84.9 | 94.9 | 98.6 | 99.5 |
+| 4 | cnn | 83.0 | 84.6 | 98.3 | 99.3 | 99.9 |
+| 4 | logreg | 80.2 | 82.1 | 97.6 | 98.8 | 99.2 |
+| 4 | rf | 83.6 | 88.0 | 95.2 | 99.0 | 99.7 |
+
+Double tap in the band for each board subset, 4 x 2 (the value with 5 % rejected in brackets):
+
+| Boards | cnn | logreg | rf |
+|---|---|---|---|
+| A | 90.7 (93.1) | 83.6 (85.7) | 84.7 (86.8) |
+| B | 92.3 (93.6) | 84.4 (86.1) | 80.1 (81.3) |
+| C | 84.8 (86.8) | 79.4 (81.1) | 68.6 (70.3) |
+| D | 90.2 (91.7) | 84.6 (86.3) | 79.6 (81.2) |
+| AB | 97.6 (98.7) | 98.0 (99.4) | 94.5 (95.5) |
+| AC | 95.0 (96.8) | 93.6 (96.5) | 94.2 (95.4) |
+| AD | 92.7 (94.7) | 95.5 (97.6) | 96.9 (98.7) |
+| BC | 96.1 (97.9) | 97.4 (98.4) | 97.3 (98.2) |
+| BD | 97.1 (98.3) | 96.2 (98.2) | 94.1 (95.0) |
+| CD | 93.8 (95.9) | 95.2 (96.9) | 91.2 (91.9) |
+| ABC | 98.7 (99.7) | 98.9 (99.7) | 98.5 (99.7) |
+| ABD | 97.0 (98.7) | 98.8 (99.5) | 98.2 (99.8) |
+| ACD | 98.0 (99.4) | 97.1 (98.7) | 98.4 (98.8) |
+| BCD | 98.6 (99.7) | 98.7 (99.4) | 99.3 (99.7) |
+| ABCD | 99.3 (99.9) | 98.8 (99.2) | 99.0 (99.7) |
+
+- Three boards are the best compromise: 98 to 99 % with double taps in the band, and 99.3 to 99.5 % when the 5 % least confident pairs ask for a new tap. A fourth board adds 0.4 to 1.2 points, and 0.5 points or less when the least confident pairs ask for a new tap.
+- Two boards give 95 to 96 % on average, but the pair is important. With the CNN or logreg, the pairs AB, BC and BD reach 96 to 98 %, and rf gives 94 to 97 % with them. The pairs AC and CD are weaker (93 to 95 % on average). The distance between the two boards does not explain this alone: BD, AC and CD are all about 60 cm apart.
+- One board gives 89.5 % with the CNN. One board has no time differences, and the CNN is the best model in this case.
+
+At 8 x 4, the dead band cannot be measured (see above). "Near" is the share of taps whose predicted zone is the true zone or one of the 8 zones around it. Mean over the board subsets of each size:
+
+| Boards | rf single / double / near | logreg single / double / near | cnn single / double / near |
+|---|---|---|---|
+| 1 | 34.5 / 39.9 / 76.9 | 42.2 / 48.2 / 82.1 | 46.9 / 50.7 / 92.0 |
+| 2 | 51.3 / 57.4 / 93.0 | 54.5 / 61.2 / 94.7 | 50.7 / 53.8 / 96.3 |
+| 3 | 57.8 / 64.2 / 97.2 | 57.8 / 64.1 / 97.2 | 51.7 / 53.8 / 98.0 |
+| 4 | 61.1 / 68.1 / 97.9 | 58.8 / 64.7 / 98.6 | 57.6 / 60.1 / 98.5 |
+
+At 8 x 4, with three boards or more, about 98 % of the taps are in the true zone or in a zone next to it.
+
 ## Session transfer
 
 Experiment `scripts/session_transfer.py`: train on one domain, test on another. 4 x 2, boards ABC, both sensors, with time differences, rf and logreg, 10 draws. The domains are session 1, session 2, the early passes of session 2 (passes 1 and 3) and the late passes (passes 4 to 7 and the guided takes). Board B was mounted again between pass 3 and pass 4.
@@ -221,14 +277,13 @@ The logreg values with calibration are single-tap values.
 
 ## Conclusions
 
-- Use the 4 x 2 grid with double taps, three or four boards and time differences.
+- Use the 4 x 2 grid with double taps, three boards and time differences. Two boards (for example AB) are possible, with about 2 points less.
 - Draw 8 targets with a band of 20 cm between neighbour zones. In one session, this gives about 98.6 % with double taps, and 99.6 % when the least confident pairs ask for a new tap.
 - rf and the PyTorch CNN (width 2) have almost the same accuracy. The CNN is better away from the borders.
 - A new installation needs feature standardisation on its own taps and a short calibration.
 
 ## Open work
 
-- Board count and 8 x 4 grid with `--save-scores` (sweep `run6-boards`): the effect of the dead band with 1, 2 and 3 boards.
 - A new session to test the design: boards mounted again, natural double taps, calibration taps at the start.
 - A model that estimates the position, to reject taps in the dead band on the device.
 - Training without the points of the dead band.
