@@ -1,0 +1,25 @@
+[package]
+name = "nanoglia-check"
+description = "Run one int8 .tflite part with the portable nanoglia kernels on the host"
+edition = "2021"
+version = "0.1.0"
+authors = ["Alix ANNERAUD <alix@anneraud.fr>"]
+license = "Apache-2.0"
+publish = false
+
+# Not part of the firmware no_std workspace: this binary runs on the host with std.
+# Same backend features as the firmware (firmware/Cargo.toml): CMSIS-NN supplies the int8
+# kernels (on a non-Arm host it compiles its portable C paths), the Rust `kernels` backend the
+# rest (RESHAPE). No `float` / `int16`: the parts are int8 only.
+[dependencies]
+nanoglia = { version = "0.3", default-features = false, features = [
+    "alloc",
+    "cmsis-nn",
+    "kernels",
+    "op-average-pool-2d",
+    "op-conv-2d",
+    "op-depthwise-conv-2d",
+    "op-fully-connected",
+    "op-reshape",
+    "op-softmax",
+] }

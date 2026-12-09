@@ -127,16 +127,29 @@ class TFLiteModel:
         self.inp = self.interp.get_input_details()[0]
         self.out = self.interp.get_output_details()[0]
 
-    def __call__(self, x: np.ndarray) -> np.ndarray:
+    def quantize(self, x: np.ndarray) -> np.ndarray:
+        """Quantise float samples to the input tensor values (int8 when the input is quantised)."""
+        if self.inp["dtype"] != np.int8:
+            return np.asarray(x)
         in_scale, in_zp = self.inp["quantization"]
+        return np.clip(np.round(np.asarray(x) / in_scale + in_zp), -128, 127).astype(np.int8)
+
+    def run(self, q: np.ndarray) -> np.ndarray:
+        """Run one quantised sample (batch of one) and return the raw output tensor values."""
+        self.interp.set_tensor(self.inp["index"], q)
+        self.interp.invoke()
+        return self.interp.get_tensor(self.out["index"])[0].copy()
+
+    def dequantize(self, y: np.ndarray) -> np.ndarray:
+        """Turn raw output tensor values back to floats (identity for a float output)."""
+        if self.out["dtype"] != np.int8:
+            return np.asarray(y)
         out_scale, out_zp = self.out["quantization"]
+        return (y.astype(np.float32) - out_zp) * out_scale
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
         results = []
         for sample in x:
-            q = sample[None]
-            if self.inp["dtype"] == np.int8:
-                q = np.clip(np.round(q / in_scale + in_zp), -128, 127).astype(np.int8)
-            self.interp.set_tensor(self.inp["index"], q)
-            self.interp.invoke()
-            y = self.interp.get_tensor(self.out["index"])[0]
-            results.append((y.astype(np.float32) - out_zp) * out_scale if self.out["dtype"] == np.int8 else y)
+            y = self.run(self.quantize(sample[None]))
+            results.append(self.dequantize(y))
         return np.stack(results)
