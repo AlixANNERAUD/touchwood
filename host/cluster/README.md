@@ -275,6 +275,54 @@ On the laptop, one PyTorch worker started at 214 MiB of resident memory. After t
 
 The sweep runs units without CNNs first and reuses their workers. It then starts a separate pool for the CNN units. By default, the pool replaces each CNN worker after one unit. With `--workers 1`, CNN units run in spawned processes when worker replacement is enabled. Use `--units-per-worker` to change the limit or set it to 0 to keep workers for the full CNN phase. A new process costs about 2 seconds to start, while a CNN unit takes several minutes. With 192 Keras workers and the default limit, the first session used about 350 GB per node. Each worker also holds a copy of the dataset. The job asks for `--mem-per-cpu=3500M`, so 672 GB per node, below the 740 GB of a node. Check the peak with `sacct -j <jobid> --format=JobID,MaxRSS,ReqMem` after a job.
 
+## Session-transfer experiment
+
+`scripts/session_transfer.py` is an experiment, not a part of the sweep. It trains `rf` and `logreg` on one domain and tests them on another domain, with methods that try to reduce the domain shift. A domain is a recording session, or a group of passes of session 2. The configuration is fixed: boards A, B and C, both sensors, handcrafted features and time differences, 4 x 2 zones, knuckle taps (`finger=knuckle` for session 1). The script uses the pipelines, the hyperparameter grids, the inner folds and the outer folds of `src/touchwood/sweep.py`.
+
+Directions:
+
+- `session2_to_session1` and `session1_to_session2`;
+- `early_to_late` and `late_to_early`, inside session 2: passes 1-3 against passes 4-7. Board B was pressed again between pass 3 and pass 4. Pass 2 used a screwdriver handle, so the knuckle filter removes it. The guided takes (`p*`) start after pass 3, so they join passes 4-7. The time of the new press of board B is not recorded, so the guided takes can be on either side of it. `--exclude-guided` leaves them out.
+
+Methods (`--transforms`), each with and without few-shot calibration:
+
+| Method | Change to the feature matrix |
+|---|---|
+| `none` | no change |
+| `without_time` | no time differences |
+| `time_offset` | each time difference minus its median in its domain: removes a constant clock offset for each board |
+| `standardise` | each feature standardised with the mean and standard deviation of its domain |
+| `level` | each level feature minus its median in its domain. The level features are the log10 peak and log10 RMS of the microphone and of the 3 accelerometer axes of each board. This removes a coupling gain for each board and sensor |
+| `time_offset_level` | `time_offset`, then `level` |
+
+Without adaptation and with the draws 0, 1 and 2, a cross-session unit gives the same accuracy and hyperparameters as the unit of `sweep.py --test-session` for the configuration `ABC-both-time-4x2-rf` and the same seed. A laptop check with the full grids measured this on the two sessions: 66.9 % for session 2 to session 1 and 49.4 % for session 1 to session 2 (mean of the 3 seeds).
+
+The domain statistics use all taps of the domain and no label. The test taps of the target domain contribute to its statistics, as they would in a calibration at installation time.
+
+Each unit of work is one direction, method, model and draw. The inner folds choose the hyperparameters on the source domain only, grouped by tap point. The draw sets the random forest seed and the seed of the inner folds (draws 0, 1 and 2 use the seeds 0, 1 and 2 of the sweep), and the calibration taps. A unit scores the model on the whole target domain, then adds k labelled taps per zone of the target domain (`--shots`, default 1, 2, 4 and 8) with the weight w (`--weights`, default 1 and 10) and fits again. In each zone, the calibration taps come from k different tap points. The test taps are the target taps of all other points, so no tap of a calibration point is a test tap. Each calibrated result also records the accuracy of the uncalibrated model on the same test taps. For one direction, draw and k, every method and model gets the same calibration taps.
+
+The in-session reference is the cross-validation of the sweep on the target domain alone: outer folds grouped by tap point, 3 seeds (`--reference-seeds`). It tests on points that its training taps do not contain. A transfer tests on the points of the source domain, in another session or pass, so a transfer can score above the reference.
+
+The report gives single-tap and double-tap accuracy (pairs by `tap_pair`, mean of the class probabilities), as the mean and standard deviation over the draws (default 10). Files in `--output`: `report.md`, `transfer.csv`, `few_shot.csv`, `reference.csv`, `few_shot.png` (accuracy against k, at the largest weight), `setup.json` and `units/` (one JSON file per unit). Run the same command again to continue after a stop. `--report-only` writes the report again from the unit files. The script stops if `--output` holds units of a run with other options.
+
+Laptop check (a few minutes, not a result):
+
+```sh
+uv run --extra cpu python scripts/session_transfer.py --data data/raw --quick --workers 12 \
+    --output ~/.cache/touchwood-scratch/session-transfer/quick
+```
+
+`--quick` uses the quick grids of the sweep, 2 inner folds, 3 outer folds, 2 draws, k = 1 and 4, w = 10 and 1 reference seed. On a laptop with 12 workers it took 4 min 47 s, with 32 s to load the data. Its 120 units took 0.47 h on one thread.
+
+Full run on the cluster, one node:
+
+```sh
+cd ~/touchwood/host
+sbatch cluster/session_transfer.slurm --output ~/session-transfer/run1
+```
+
+The full run has 600 units: 480 transfer units (4 directions, 6 methods, 2 models, 10 draws) and 120 reference units. A full `rf` transfer unit makes 21 fits: 12 inner fits on two thirds of the source domain, 1 fit on the source domain and 8 calibrated fits. A quick `rf` unit makes 7 fits, 4 of them on half the source domain. From the laptop times of the quick units, the full run needs about 9 hours on one thread. The longest unit (`rf`, `late_to_early`, 1185 training taps) takes about 3 minutes. With 192 workers, expect about 15 minutes, plus 1 or 2 minutes to load the data. The job asks for 1 hour.
+
 ## Limitations
 
 - The IMU windows must have 100 samples for the CNN. The loader gives the length. The CNN crops or pads other lengths. The handcrafted features assume the nominal rate of 952 Hz (`IMU_RATE_HZ` in `src/touchwood/features.py`).
