@@ -53,6 +53,7 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote
 
 import numpy as np
 import pandas as pd
@@ -109,12 +110,27 @@ class UnitScores:
         return self.scores / self.scores.sum(axis=1, keepdims=True)
 
 
+def holdout_of_unit(unit: str) -> tuple[str, str]:
+    """The held-out session and condition in a unit key of `sweep.Unit.key` (empty strings for a fold unit).
+
+    The result files do not store the held-out session or condition, so the unit key is the source.
+    """
+    name = unit.split("/", 1)[1]
+    for kind in ("session", "condition"):
+        marker = f"-test-{kind}-"
+        if marker in name:
+            held_out = unquote(name.split(marker, 1)[1])
+            return (held_out, "") if kind == "session" else ("", held_out)
+    return "", ""
+
+
 def unit_from_result(result: dict) -> UnitScores | None:
     """The scores of a result, or None if the file has none."""
     stored = result.get("test_scores")
     if not stored or not stored["scores"]:
         return None
     configuration = result["unit"].split("/")[0]
+    test_session, test_condition = holdout_of_unit(result["unit"])
     return UnitScores(
         configuration=configuration,
         model=result["configuration"]["model"],
@@ -128,8 +144,8 @@ def unit_from_result(result: dict) -> UnitScores | None:
         take_label=np.asarray(stored["take_label"], dtype=str),
         take_stamp=np.asarray(stored["take_stamp"], dtype=str),
         tap_pair=np.asarray(stored["tap_pair"], dtype=int),
-        test_session=result.get("test_session", ""),
-        test_condition=result.get("test_condition", ""),
+        test_session=test_session,
+        test_condition=test_condition,
     )
 
 

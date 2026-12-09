@@ -351,6 +351,15 @@ def test_a_held_out_unit_never_trains_the_temperature_of_a_fold(analysis):
     assert table.empty  # no pairs in these units: both labels group apart without a crash
 
 
+def test_the_unit_key_gives_the_held_out_session_or_condition(analysis):
+    configuration = S.Configuration(("A", "B"), "both", True, (4, 2), "rf")
+    for kind, name in (("session", "20261201_table1_s1"), ("condition", "screwdriver handle")):
+        unit = S.Unit(configuration, 0, None, **{f"test_{kind}": name})
+        expected = (name, "") if kind == "session" else ("", name)
+        assert analysis.holdout_of_unit(unit.key) == expected
+    assert analysis.holdout_of_unit(S.Unit(configuration, 0, 2).key) == ("", "")
+
+
 def test_a_held_out_unit_has_no_temperature(analysis):
     unit = make_unit(analysis, ["p1", "p2"], [0, 1], np.eye(2), fold=None)
     assert np.isnan(analysis.fold_temperatures([unit])[0, None])
