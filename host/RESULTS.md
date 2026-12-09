@@ -114,7 +114,20 @@ Sweep `run4-torch-wider` (the same configurations, `cnn` only, widths 2, 3 and 4
 
 ### Size on the board
 
-The int8 export of the PyTorch CNN (`scripts/export_torch_cnn.py`) uses only operators that the firmware runtime supports: `CONV_2D`, `DEPTHWISE_CONV_2D`, `AVERAGE_POOL_2D`, `RESHAPE`, `FULLY_CONNECTED` and `SOFTMAX`. The model is 28 KB at width 1 and 46 KB at width 2. The firmware must enable the features `op-depthwise-conv-2d` and `op-reshape`. The microphone encoder needs a tensor arena of about 16 KB, but the firmware reserves 8 KiB at the moment. The sizes and the arena come from the first export on the PC. They are not measured on the board yet.
+The int8 export of the PyTorch CNN (`scripts/export_torch_cnn.py`) uses only operators that the firmware runtime supports: `CONV_2D`, `DEPTHWISE_CONV_2D`, `AVERAGE_POOL_2D`, `RESHAPE`, `FULLY_CONNECTED` and `SOFTMAX`. The firmware must enable the features `op-depthwise-conv-2d` and `op-reshape`.
+
+Measured on one fit with the nanoglia parity check (`scripts/nanoglia_parity.py`, see `README.md`): `ABCD-both-time-4x2-cnn`, width 2, seed 0, fold 0, 75.1 % on its 337 test taps. The arena values come from the portable C kernels of CMSIS-NN on the PC, not from the board.
+
+| Part | `.tflite` size | Total arena (graph block and tensor arena) | Exact int8 outputs, nanoglia against LiteRT |
+|---|---|---|---|
+| `audio_encoder` | 36800 B | 30591 B | 97.4 %, maximum difference 1 step |
+| `imu_encoder` | 8568 B | 5679 B | 98.4 %, maximum difference 1 step |
+| `head` | 10048 B | 1295 B | 100 % |
+
+- The three parts together are 55416 B of flash.
+- The firmware reserves 8 KiB for the graph and one execution context. The audio encoder needs about 30 KB, so the reservation must grow before the CNN can run on the board.
+- The one-step differences come from the int8 convolutions: CMSIS-NN and the LiteRT reference round the requantisation differently. The head is bit-exact.
+- The zone prediction of nanoglia agrees with LiteRT on 336 of 337 taps. Against the float model, nanoglia agrees on 325 taps and LiteRT on 324 taps. The int8 quantisation changes the zone of 12 to 13 taps (about 4 %). The runtime difference changes 1 more tap at most. The accuracy of the int8 model on the board is not measured yet.
 
 ### Variants
 
@@ -289,3 +302,4 @@ The logreg values with calibration are single-tap values.
 - A new session to test the design: boards mounted again, natural double taps, calibration taps at the start.
 - A model that estimates the position, to reject taps in the dead band on the device.
 - Training without the points of the dead band.
+- The CNN in the firmware: a larger arena, the operator features, the running standardisation, and the rejection of taps in the dead band or with low confidence.
