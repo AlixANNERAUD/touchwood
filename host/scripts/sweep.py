@@ -12,13 +12,14 @@ seed and an outer fold, held-out session or held-out condition. Each unit writes
 Run the same command again to continue after a stop. A unit with a valid result file is skipped.
 
 Every process of one sweep must use the same options (data, zones, models, sensors, time
-differences, skip-missing, seeds, folds, test session, training fractions, CNN backend, epochs, quick). Only `--shard`,
-`--workers`, `--units-per-worker`, `--output`, `--stop-after` and `--started-at` may differ.
+differences, skip-missing, seeds, folds, test session, training fractions, CNN backend, epochs, quick,
+save-scores). Only `--shard`, `--workers`, `--units-per-worker`, `--output`, `--stop-after` and `--started-at` may differ.
 
 A requested configuration that the data cannot support (for example the IMU configurations when
 the loader returns no IMU windows) stops the run with a message. Give `--skip-missing` to leave
 these configurations out, or request fewer sensors with `--sensors`. `--list` shows what is left out and why.
-`summarise_sweep.py` merges the result files.
+`summarise_sweep.py` merges the result files. With `--save-scores`, each file also holds the class scores of
+every test tap, and `double_tap_analysis.py` compares ways to combine the two taps of a double tap.
 """
 
 import os
@@ -141,6 +142,12 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--cnn-learning-rates", type=positive_floats, help="CNN learning rates, comma-separated (default 0.001,0.003)"
     )
+    parser.add_argument(
+        "--save-scores",
+        action="store_true",
+        help="store the class scores of every test tap in the result files, for scripts/double_tap_analysis.py. "
+        "A result file without scores is computed again",
+    )
     parser.add_argument("--quick", action="store_true", help="small subset for a laptop check (not a result)")
     parser.add_argument("--workers", type=int, default=1, help="worker processes, one thread each")
     parser.add_argument(
@@ -211,6 +218,7 @@ def plan_from(arguments: argparse.Namespace) -> S.Plan:
         cnn_widths=arguments.cnn_widths,
         cnn_learning_rates=arguments.cnn_learning_rates,
         cnn_backend=arguments.cnn_backend,
+        save_scores=arguments.save_scores,
     )
 
 

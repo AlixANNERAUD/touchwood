@@ -124,6 +124,27 @@ In the labels file for a continuous take, a run of exactly two consecutive rows 
 
 The sweep computes one prediction per pair from the mean class probabilities of its taps. The linear support vector machine uses the mean decision scores. The result file records `double_tap_accuracy`, `n_double_tap_pairs` and `single_tap_accuracy_on_pairs`. If there are no complete pairs in the test set or the model supplies no class scores, the file records `double_tap_skip_reason` and leaves the accuracies null. Existing result files are still valid. Use a fresh output folder to compute this metric for units that already have result files.
 
+#### Scores of the test taps
+
+Add `--save-scores` to the `sweep.py` command (to the `sbatch` command, which passes the options on) to store the class scores of every test tap in each result file. Give the option to every shard of the sweep. Without the option, the format of the files does not change. A result file without scores does not count as done when the option is on: its unit runs again and replaces the file. The summary reads files with and without scores.
+
+The file gets one key, `test_scores`. It holds columns of the same length, one entry per test tap: `session`, `take_label`, `take_stamp`, `tap` (the position of the tap within its take, counted from 0 over the taps that the loader returns, before the condition and confidence filters), `point` (the tap point label), `tap_pair` (the pair number within the take, or -1), `zone` (the true zone) and `scores` (one row per tap, one column per zone in zone order, rounded to 4 decimals). `score_kind` is `probability`, or `decision_function` for the linear support vector machine, which gives margins. For a zone that is absent from the training part, a probability is 0 and a margin is the row minimum minus 1. The file stores the scores of all test taps, not only the taps of a pair, because the analysis needs other taps of the same point. The identity of a tap does not change with the filters of the sweep. It can change when the loader changes (for example a new rule that drops taps), so compare files only from one version of the loader. A unit with 633 test taps and 8 zones gives a file of about 90 kB.
+
+#### Analysis of the double tap
+
+```sh
+cd host
+uv run python scripts/double_tap_analysis.py results/run1 --output results/double-tap
+```
+
+The command reads the result folders (give several to merge them) and writes `report.md`, `accuracy_coverage.png` and `configurations.csv` into the output folder. For each model it gives the best configuration (highest single-tap accuracy on the pairs) and the mean over the configurations. The best row is chosen on the test taps, so it is optimistic. The row `mean of N` is the unbiased comparison between models. Units of a held-out session or condition form separate configurations. The command stops if the result files used different tap selection options (`--conditions`, `--condition-alias`, `--min-confidence`). It reports three things:
+
+- The accuracy of four fusions of the two taps of a pair: mean of the probabilities (equal to the double-tap accuracy of the sweep, except for the linear support vector machine: the sweep averages its margins, the analysis averages the softmax of the margins), product of the probabilities (sum of the log probabilities, with a floor of 0.0001 for each probability), the tap with the higher top probability, and the mean after temperature scaling. The temperature of a unit is fitted on the test taps and labels of the other outer folds of the same seed. It never uses a label of the own fold. Those taps were scored by other models that did not train on them, so their scores resemble the scores of new taps. A unit without another fold (a held-out session or condition) has no temperature, and the temperature column stays empty.
+- Rejection when the two taps disagree: the share of pairs with different top classes, the accuracy of the agreeing pairs, and the accuracy of all pairs when a disagreeing pair asks for a third tap. The third tap is another test tap of the same tap point and session in the same unit. The analysis averages over all candidates. It fuses the three taps by majority vote, then with the best fusion of the configuration. A pair without a candidate stays at two taps. The report gives the expected number of taps per input.
+- Rejection on low confidence: the accuracy of the accepted pairs when the threshold on the top fused score accepts at least 100, 95, 90 and 80 % of the pairs. The figure draws accuracy against coverage for the best configuration of each model.
+
+Limits of the analysis. The simulated third tap can come from any take of the same point and session, so it is less correlated with the pair than a real third tap that a user taps right after the pair: the gain from the third tap is optimistic. A point lies whole in one fold only when the folds group by point; with the zone grid 16 x 8 (folds by tap) a pair can have no candidate. The best fusion is the best of four on the test items, so its accuracy is a little optimistic. The linear support vector machine gives margins: the first three fusions apply a softmax of temperature 1 to them, so these numbers depend on the scale of the margins. The accuracies pool the pairs of all seeds, so the units are not independent (see `summarise_sweep.py`).
+
 ## Before the first job
 
 On the cluster, the repository is in `~/touchwood` and the environment is in `~/touchwood/host/.venv`.
