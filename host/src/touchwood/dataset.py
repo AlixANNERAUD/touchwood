@@ -7,6 +7,9 @@ Raw dataset format (a dict of numpy arrays, N taps):
     group      (N,) str                     recording session (for session-wise splits)
     t_<b>      (N,) float                   onset time of board b on one shared clock, in milliseconds
                                             (optional, see `load_recordings`)
+    ws_<b>     (N,) float                   time of the first sample of `audio_<b>` on the same shared clock,
+                                            in milliseconds. It is NaN unless the take has USB sync frames
+                                            for every board (`time_source` `sync_frames`)
     confidence (N,) str                     label confidence or ``ungraded``
     condition  (N,) str                     take condition or ``unknown``
     take_label (N,) str                     take label from the filename
@@ -91,7 +94,8 @@ def load_recordings(
     Sync frames have priority for ``t_<board>``. Without sync frames, the lower-envelope fit of
     ``audio_host_time`` against sample index supplies the time. ``time_source`` records
     ``sync_frames``, ``host_arrival_time`` or ``unavailable`` for each tap. Missing
-    host times produce NaN. ``min_confidence`` can be ``low``, ``medium``, or ``high`` and filters labelled
+    host times produce NaN. ``ws_<board>`` is the shared time of the first sample of the audio window
+    (margin included). It needs sync frames: the host arrival time is too coarse for a waveform delay. ``min_confidence`` can be ``low``, ``medium``, or ``high`` and filters labelled
     taps. The default keeps every tap. Taps without a grade use ``ungraded`` and pass every
     confidence threshold. A tap whose IMU
     window is missing or rejected (window outside the IMU stream, take without IMU data, or a board
@@ -272,12 +276,16 @@ def load_recordings(
             out[f"audio_{board}"].append(cut_windows(audio[board], audio_onsets, AUDIO_LEN, PRE, audio_margin))
             if all_sync:
                 times = clocks[board].frames(onsets[board][ok])
+                window_starts = clocks[board].frames(audio_onsets - PRE - audio_margin)
             elif all_host:
                 slope, intercept = host_fits[board]
                 times = (slope * audio_sample_index(files[board], onsets[board][ok]) + intercept) * 1000.0
             else:
                 times = np.full(int(ok.sum()), np.nan)
+            if not all_sync:
+                window_starts = np.full(int(ok.sum()), np.nan)
             out[f"t_{board}"].append(times)
+            out[f"ws_{board}"].append(window_starts)
             windows = [cut_imu(files[board], onset) for onset in onsets[board][ok]]
             imu_fields = ("imu", "imu_frame_seq", "imu_frame_len", "imu_frame_timestamp", "audio_timestamp")
             overrun = bool(np.any(files[board].get("imu_frame_overrun", np.zeros(0, dtype=bool))))

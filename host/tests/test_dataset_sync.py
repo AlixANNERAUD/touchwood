@@ -119,3 +119,24 @@ def test_a_take_aligned_far_from_the_host_times_uses_host_time(tmp_path):
     finite = np.isfinite(raw["t_A"])
     assert finite.all()
     assert np.array_equal(finite, np.isfinite(raw["t_B"]))
+
+
+def test_window_start_times_follow_the_onset_times(tmp_path):
+    rng = np.random.default_rng(0)
+    a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0)
+    b = board_arrays(rng, start_ms=120.0, timer_ppm=-25, taps=TAP_SECONDS, delay_ms=1.5)
+    write_take(tmp_path, "s1", "p00_00", "101010", {"A": a, "B": b})
+    raw, _ = load_recordings(tmp_path)
+    # The window starts 80 samples (5 ms) before the onset, rounded to a sample (at most 0.5 sample = 0.03 ms).
+    for board in "AB":
+        assert raw[f"t_{board}"] - raw[f"ws_{board}"] == pytest.approx(5.0, abs=0.04)
+
+
+def test_window_start_times_need_sync_frames(tmp_path):
+    rng = np.random.default_rng(1)
+    a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0, sync=False)
+    b = board_arrays(rng, start_ms=120.0, timer_ppm=-25, taps=TAP_SECONDS, delay_ms=1.5, sync=False)
+    write_take(tmp_path, "s1", "p00_00", "101010", {"A": a, "B": b})
+    raw, _ = load_recordings(tmp_path)
+    assert np.isfinite(raw["t_A"]).all()  # the host arrival time is available ...
+    assert np.isnan(raw["ws_A"]).all() and np.isnan(raw["ws_B"]).all()  # ... but too coarse for a waveform delay
