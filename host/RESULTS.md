@@ -209,6 +209,8 @@ The single-tap column of this table counts all test taps, also the taps without 
 
 A band of 10 cm on each side of each internal border (20 cm wide) gives about 98.6 % with double taps, and 99.6 % when the 5 % least confident pairs ask for a new tap. Each zone keeps a target of 20 to 30 cm. A wider band gives less than 1 point more.
 
+The `riemann` model, with the same options and folds (sweep `run7-riemann`, mean of the same 6 configurations), gives 76.2 single and 79.7 double with no band. With the 10 cm band, it gives 93.2 single and 97.2 double, and 98.7 double with 5 % rejected. With the 10 cm band and double taps, `riemann` is 0.7 to 1.5 points below the other models on average, and below rf in each of the 6 configurations. `riemann` gives no gain here.
+
 On the 8 x 4 grid, 124 of the 128 test points are 5 cm from an internal border (the 4 corner points are 15 cm from one), so this grid cannot measure a dead band at 8 x 4.
 
 ### Board count with the dead band
