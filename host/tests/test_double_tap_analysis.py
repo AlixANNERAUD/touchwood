@@ -37,6 +37,16 @@ def knn_units(dataset, plan):
     return S.build_units([configuration], plan, dataset)
 
 
+def rows_of_tap_scores(dataset, stored):
+    """The dataset row of each stored tap, found by session, take stamp and tap number only."""
+    lookup = {
+        (dataset.sessions[row], dataset.raw["take_stamp"][row], dataset.raw["tap_number"][row]): row
+        for row in range(dataset.taps)
+    }
+    assert len(lookup) == dataset.taps
+    return [lookup[key] for key in zip(stored["session"], stored["take_stamp"], stored["tap"])]
+
+
 def make_unit(analysis, points, zones, probabilities, *, fold=0, seed=0, sessions=None, pairs=None, kind="probability"):
     """A unit of scores with the given tap points, true zones and probabilities."""
     n = len(points)
@@ -72,10 +82,12 @@ def test_the_scores_round_trip_through_the_result_file(analysis, dataset, tmp_pa
     assert np.array_equal(scores, np.round(scores, 4))
     assert np.allclose(scores.sum(axis=1), 1.0, atol=1e-3)
     # The identity of a tap: its place in its take, its tap point and the pair it belongs to.
-    test = np.flatnonzero(np.isin(dataset.point, [dataset.labels.index(label) for label in stored["point"]]))
-    assert set(stored["point"]) == {dataset.labels[p] for p in dataset.point[test]}
-    keys = list(zip(stored["session"], stored["take_stamp"], stored["tap"]))
-    assert len(set(keys)) == count
+    rows = rows_of_tap_scores(dataset, stored)
+    assert len(set(rows)) == count
+    data = dataset.for_configuration(unit.configuration)
+    outer = data.rows
+    _, test_rows = S.make_folds(data.y[outer], data.groups[outer], 3, unit.seed)[unit.fold]
+    assert sorted(rows) == sorted(outer[test_rows])  # exactly the test taps of the unit, in the stored order
     assert min(stored["tap_pair"]) >= 0
     # The stored zones are the true zones, and the analysis reads the file back.
     read = analysis.unit_from_result(S.read_result(unit.path(tmp_path)))
@@ -136,6 +148,61 @@ def test_the_summary_reads_results_with_and_without_scores(dataset, tmp_path):
     S.run(dataset, units[3:], SCORED_PLAN, tmp_path / "new", log=lambda _: None)
     frame = summarise.read_units([tmp_path / "old", tmp_path / "new"])
     assert len(frame) == len(units) and frame["double_tap_accuracy"].notna().all()
+
+
+def test_the_stored_zone_and_tap_match_the_dataset_row_of_each_tap(dataset):
+    unit = knn_units(dataset, SCORED_PLAN)[1]
+    stored = S.evaluate_unit(dataset, unit, SCORED_PLAN)["test_scores"]
+    data = dataset.for_configuration(unit.configuration)
+    for row, tap, point, zone, pair, label in zip(
+        rows_of_tap_scores(dataset, stored),
+        stored["tap"],
+        stored["point"],
+        stored["zone"],
+        stored["tap_pair"],
+        stored["take_label"],
+    ):
+        assert dataset.raw["tap_number"][row] == tap
+        assert dataset.labels[dataset.point[row]] == point
+        assert data.y[row] == zone
+        assert dataset.raw["tap_pair"][row] == pair and dataset.raw["take_label"][row] == label
+
+
+def test_the_tap_number_does_not_change_with_the_filters():
+    full = make_dataset(boards=("A",), conditions=("knuckle", "screwdriver_handle"))
+    raw = {key: value for key, value in full.raw.items() if key != "tap_number"}
+    assert full.taps == 512
+    for options in ({"conditions": ("screwdriver_handle",)}, {"min_confidence": "high"}):
+        filtered = S.Dataset(dict(raw), full.labels, source="test", **options)
+        assert 0 < filtered.taps < full.taps
+        assert "tap_number" not in raw  # the caller's dictionary is not changed
+        lookup = {
+            (full.sessions[row], full.raw["take_stamp"][row], full.raw["tap_number"][row]): row
+            for row in range(full.taps)
+        }
+        for row in range(filtered.taps):
+            key = (filtered.sessions[row], filtered.raw["take_stamp"][row], filtered.raw["tap_number"][row])
+            assert np.array_equal(filtered.raw["audio_A"][row], full.raw["audio_A"][lookup[key]])
+        assert set(filtered.raw["tap_number"]) <= set(full.raw["tap_number"])
+
+
+def test_the_linear_svm_stores_margins(dataset):
+    configuration = S.Configuration(("A",), "microphone", False, (4, 2), "linsvm")
+    unit = S.build_units([configuration], SCORED_PLAN, dataset)[0]
+    stored = S.evaluate_unit(dataset, unit, SCORED_PLAN)["test_scores"]
+    assert stored["score_kind"] == "decision_function"
+    assert not np.allclose(np.asarray(stored["scores"]).sum(axis=1), 1.0)
+
+
+def test_the_mean_fusion_equals_the_double_tap_accuracy_of_the_sweep(analysis, dataset):
+    configuration = S.Configuration(("A",), "microphone", False, (4, 2), "logreg")
+    for unit in S.build_units([configuration], SCORED_PLAN, dataset)[:3]:
+        result = S.evaluate_unit(dataset, unit, SCORED_PLAN)
+        items = analysis.collect_items([analysis.unit_from_result(result)])
+        assert len(items.truth) == result["n_double_tap_pairs"]
+        # The files round the scores to 4 decimals: a tie of the rounded scores can change one pair.
+        difference = abs(analysis.fusion_accuracies(items)["mean"] - result["double_tap_accuracy"])
+        assert difference <= 2 / len(items.truth)
 
 
 # --------------------------------------------------------------------------- the fusions
@@ -268,6 +335,22 @@ def test_the_temperature_of_a_fold_never_sees_the_labels_of_that_fold(analysis):
     assert first[0, 1] != second[0, 1] and first[0, 2] != second[0, 2]  # the other folds learn from them
 
 
+def test_a_held_out_unit_never_trains_the_temperature_of_a_fold(analysis):
+    generator = np.random.default_rng(3)
+    scores = generator.dirichlet(np.ones(3), 60)
+    folds = [
+        make_unit(analysis, [f"p{i}" for i in range(60)], generator.integers(0, 3, 60), scores, fold=f) for f in (0, 1)
+    ]
+    held_out = make_unit(analysis, [f"p{i}" for i in range(60)], generator.integers(0, 3, 60), scores, fold=None)
+    held_out.test_session = "s2"
+    assert held_out.label.endswith("(test session s2)") and folds[0].label == folds[0].configuration
+    alone = analysis.fold_temperatures(folds)
+    assert analysis.fold_temperatures([*folds, held_out])[0, 0] == alone[0, 0]
+    # The analysis keeps the held-out unit in a configuration of its own.
+    table, _ = analysis.analyse([*folds, held_out])
+    assert table.empty  # no pairs in these units: both labels group apart without a crash
+
+
 def test_a_held_out_unit_has_no_temperature(analysis):
     unit = make_unit(analysis, ["p1", "p2"], [0, 1], np.eye(2), fold=None)
     assert np.isnan(analysis.fold_temperatures([unit])[0, None])
@@ -288,6 +371,18 @@ def test_coverage_keeps_equal_scores_together(analysis):
     assert coverage[0] == 0.4 and accuracy[0] == 1.0 and coverage[-1] == 1.0
 
 
+def test_results_with_different_tap_selections_are_not_merged(analysis, dataset, tmp_path, capsys):
+    unit = knn_units(dataset, SCORED_PLAN)[0]
+    result = S.evaluate_unit(dataset, unit, SCORED_PLAN)
+    for name, conditions in (("first", ["knuckle"]), ("second", ["finger"])):
+        S.write_result(
+            unit.path(tmp_path / name), {**result, "dataset": {**result["dataset"], "conditions": conditions}}
+        )
+    assert analysis.main([str(tmp_path / "first"), str(tmp_path / "second")]) == 2
+    assert "tap selection mismatch" in capsys.readouterr().err
+    assert analysis.main([str(tmp_path / "first")]) == 0
+
+
 def test_the_analysis_writes_the_report_and_the_figure(analysis, dataset, tmp_path, capsys):
     S.run(dataset, knn_units(dataset, SCORED_PLAN), SCORED_PLAN, tmp_path / "results", log=lambda _: None)
     assert analysis.main([str(tmp_path / "results"), "--output", str(tmp_path / "report")]) == 0
@@ -297,7 +392,7 @@ def test_the_analysis_writes_the_report_and_the_figure(analysis, dataset, tmp_pa
     assert "| knn | best: A-microphone-notime-4x2-knn |" in report
     assert (tmp_path / "report" / "accuracy_coverage.png").stat().st_size > 1000
     assert (tmp_path / "report" / "configurations.csv").exists()
-    assert not re.search("[—–]", report)
+    assert not re.search("[\u2014\u2013]", report)
     # A folder without scores is an error.
     S.run(dataset, knn_units(dataset, PLAN)[:1], PLAN, tmp_path / "plain", log=lambda _: None)
     assert analysis.main([str(tmp_path / "plain")]) == 2

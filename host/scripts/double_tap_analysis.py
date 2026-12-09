@@ -14,7 +14,9 @@ accuracy is the share of correct items over all seeds and outer folds. A result 
 and counted in the report.
 
 Fusions of the two taps (the class scores of each tap are probabilities, see below):
-- `mean`: mean of the probabilities (the double-tap accuracy of `sweep.py`);
+- `mean`: mean of the probabilities. It equals the double-tap accuracy of `sweep.py`, up to ties that the rounding
+  of the scores creates, except for the linear SVM: the sweep averages its margins, and the analysis averages
+  `softmax(margins)`;
 - `product`: sum of the log probabilities. A probability below `PROBABILITY_FLOOR` counts as the floor, so
   one zero never decides alone (the files round the scores to 4 decimals);
 - `max_confidence`: the class of the tap with the higher top probability;
@@ -25,8 +27,11 @@ the first three fusions, so these three numbers depend on the scale of the margi
 corrects this for `temperature`.
 
 Rejection when the two taps disagree: a pair whose taps have different top classes asks for a third tap.
-The third tap is another test tap of the same tap point and session in the same unit (the points are
-whole in one fold). The analysis does not draw one: it takes the mean over every candidate. The three
+The third tap is another test tap of the same tap point and session in the same unit. The analysis does not
+draw one: it takes the mean over every candidate. The candidate can come from any take of the session, so it is
+less correlated with the pair than a real third tap, which a user taps right after the pair. The result is
+optimistic. A point lies whole in one fold only when the folds group by point. When they group by tap
+(the zone grid 16x8), a unit holds only some taps of a point, so a pair can have no candidate. The three
 taps are fused by majority vote (a three-way tie goes to the mean fusion) or by the best fusion.
 A pair without a candidate stays at two taps. "Best fusion" is the fusion with the highest two-tap accuracy of
 the configuration. It is chosen on the test items, so it is an optimistic choice among four. An item without a
@@ -35,6 +40,11 @@ temperature (see `fold_temperatures`) uses the temperature 1 in the rejection ta
 Rejection on low confidence: the confidence of a pair is the top score of its fused scores (best fusion). The
 table gives the accuracy of the accepted pairs when the threshold accepts at least 100, 95, 90 and 80 % of the
 pairs. Equal scores are accepted together, so the real coverage can be higher. It is in brackets.
+
+The row `best` of each table is the configuration with the highest single-tap accuracy on the pairs. This does
+not depend on a fusion, but the choice uses the test items, so the row is optimistic. The row `mean of N` is the
+unbiased comparison between models. Units of a held-out session or condition form their own configurations.
+Result files of one analysis must use the same tap selection options.
 """
 
 import argparse
@@ -79,6 +89,17 @@ class UnitScores:
     take_label: np.ndarray
     take_stamp: np.ndarray
     tap_pair: np.ndarray
+    test_session: str = ""  # the held-out session or condition of the unit, if any
+    test_condition: str = ""
+
+    @property
+    def label(self) -> str:
+        """The configuration, with the held-out session or condition. Units with one label share a test set."""
+        if self.test_session:
+            return f"{self.configuration} (test session {self.test_session})"
+        if self.test_condition:
+            return f"{self.configuration} (test condition {self.test_condition})"
+        return self.configuration
 
     @property
     def probabilities(self) -> np.ndarray:
@@ -107,23 +128,36 @@ def unit_from_result(result: dict) -> UnitScores | None:
         take_label=np.asarray(stored["take_label"], dtype=str),
         take_stamp=np.asarray(stored["take_stamp"], dtype=str),
         tap_pair=np.asarray(stored["tap_pair"], dtype=int),
+        test_session=result.get("test_session", ""),
+        test_condition=result.get("test_condition", ""),
     )
 
 
 def read_scores(folders: list[Path]) -> tuple[list[UnitScores], int, int]:
     """The units with scores, the number of results without scores and the number of unreadable files.
 
-    A unit that appears in several folders counts once (the last one wins).
+    A unit that appears in several folders counts once (the last one wins). Raises `ValueError` if the files
+    were written with different tap selection options (conditions, aliases, confidence): units of different
+    selections have different test taps and must not be merged.
     """
     by_unit: dict[str, dict] = {}
     unreadable = 0
+    first_path, expected = None, None
     for folder in folders:
         for path in sorted(Path(folder).glob("*/*.json")):
             result = S.read_result(path)
             if result is None:
                 unreadable += 1
-            else:
-                by_unit[result["unit"]] = result
+                continue
+            selection = S.tap_selection_options(result.get("dataset", {}))
+            if expected is None:
+                first_path, expected = path, selection
+            elif selection != expected:
+                raise ValueError(
+                    f"tap selection mismatch between {first_path} and {path}. Found {expected} and {selection}. "
+                    "Analyse only results with the same condition and confidence options."
+                )
+            by_unit[result["unit"]] = result
     units, without = [], 0
     for result in by_unit.values():
         unit = unit_from_result(result)
@@ -239,7 +273,8 @@ def fold_temperatures(units: list[UnitScores]) -> dict[tuple[int, int | None], f
     seed, never on its own test taps. The scores of these taps come from models that did not train on them,
     so they behave like the scores of new taps. The own fold is also left out because the model of the unit
     trained on the other folds: its scores on them would be too confident. A unit without another fold of
-    its seed (a held-out session or condition, or one fold only) has no temperature (NaN).
+    its seed (a held-out session or condition, or one fold only) has no temperature (NaN). A unit of a held-out
+    session or condition (`fold` is None) never serves as calibration data.
     """
     by_seed = defaultdict(list)
     for unit in units:
@@ -247,7 +282,7 @@ def fold_temperatures(units: list[UnitScores]) -> dict[tuple[int, int | None], f
     temperatures = {}
     for seed, members in by_seed.items():
         for unit in members:
-            others = [other for other in members if other is not unit]
+            others = [other for other in members if other is not unit and other.fold is not None]
             if not others or unit.fold is None:
                 temperatures[seed, unit.fold] = math.nan
                 continue
@@ -403,7 +438,7 @@ def analyse_configuration(units: list[UnitScores]) -> Analysis | None:
     best = best_fusion(accuracy)
     single = float((top_class(items.taps.reshape(-1, items.taps.shape[2])) == np.repeat(items.truth, 2)).mean())
     row = {
-        "configuration": units[0].configuration,
+        "configuration": units[0].label,
         "model": units[0].model,
         "units": len(units),
         "pairs": len(items.truth),
@@ -422,7 +457,7 @@ def analyse_configuration(units: list[UnitScores]) -> Analysis | None:
 def analyse(units: list[UnitScores]) -> tuple[pd.DataFrame, dict[str, Analysis]]:
     by_configuration = defaultdict(list)
     for unit in units:
-        by_configuration[unit.configuration].append(unit)
+        by_configuration[unit.label].append(unit)
     analyses = {}
     for configuration, members in by_configuration.items():
         analysis = analyse_configuration(members)
@@ -450,11 +485,11 @@ def model_order(models) -> list[str]:
 
 
 def summary_rows(table: pd.DataFrame, columns: dict[str, str]) -> list[tuple[str, str, pd.Series]]:
-    """For each model: its best configuration (highest `fusion_mean`) and the mean over its configurations."""
+    """For each model: its best configuration (highest `single_tap`) and the mean over its configurations."""
     rows = []
     for model in model_order(table["model"]):
         of_model = table[table["model"] == model]
-        best = of_model.loc[of_model["fusion_mean"].idxmax()]
+        best = of_model.loc[of_model["single_tap"].idxmax()]
         rows.append((model, f"best: {best['configuration']}", best))
         mean = of_model[list(columns)].mean(numeric_only=True)
         mean["pairs"] = of_model["pairs"].sum()
@@ -473,8 +508,9 @@ def render(table: pd.DataFrame, without: int, unreadable: int, folders: list[Pat
         "",
         (
             "All values are percentages of items. An item is one pair in one unit (one seed and one outer fold). "
-            "The row `best` is the configuration with the highest accuracy of the `mean` fusion. The row `mean` is "
-            "the unweighted mean over the configurations of the model (its pairs are the sum). "
+            "The row `best` is the configuration with the highest single-tap accuracy on the pairs. It is chosen on "
+            "the test items, so it is optimistic. The row `mean of N` is the unweighted mean over the configurations "
+            "of the model (its pairs are the sum). It is the unbiased comparison between models. "
             "See the header of `scripts/double_tap_analysis.py` for the definitions."
         ),
         "",
@@ -483,8 +519,9 @@ def render(table: pd.DataFrame, without: int, unreadable: int, folders: list[Pat
         (
             "The temperature of a unit is fitted on the test taps of the other outer folds of the same seed. It never "
             "uses a label of the own fold. A unit without another fold has no temperature: the `temperature` "
-            "column counts the other units only. The linear SVM gives margins, not probabilities: its first three "
-            "fusions use a softmax of temperature 1."
+            "column counts the other units only. The `mean` column equals the double-tap accuracy of the sweep, "
+            "except for the linear SVM. It gives margins, not probabilities: the sweep averages the margins, and "
+            "the first three fusions here average or combine `softmax(margins)`."
         ),
         "",
     ]
@@ -568,8 +605,8 @@ def draw_figure(table: pd.DataFrame, analyses: dict[str, Analysis], path: Path) 
     best = []
     for model in model_order(table["model"]):
         of_model = table[table["model"] == model]
-        best.append((model, of_model.loc[of_model["fusion_mean"].idxmax()]))
-    best = sorted(best, key=lambda entry: -entry[1]["fusion_mean"])[:MAXIMUM_SERIES]
+        best.append((model, of_model.loc[of_model["single_tap"].idxmax()]))
+    best = sorted(best, key=lambda entry: -entry[1]["single_tap"])[:MAXIMUM_SERIES]
     # The colour follows the model, in the fixed order of `touchwood.sweep.MODELS`.
     slot = {model: index for index, model in enumerate(model_order(table["model"]))}
     figure, axis = plt.subplots(figsize=(7.5, 4.5), facecolor=surface)
@@ -608,7 +645,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("folders", nargs="+", type=Path, help="result folders written with --save-scores")
     parser.add_argument("--output", type=Path, help="folder of the report (default: double_tap in the first folder)")
     arguments = parser.parse_args(argv)
-    units, without, unreadable = read_scores(arguments.folders)
+    try:
+        units, without, unreadable = read_scores(arguments.folders)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 2
     if not units:
         print(
             f"no result file with scores in {', '.join(map(str, arguments.folders))}. Run sweep.py with --save-scores.",

@@ -745,7 +745,9 @@ class Dataset:
     """The recordings of all taps, with the handcrafted features computed once.
 
     `raw` and `labels` come from `load_raw`. The features use no label, so computing them
-    before the cross-validation leaks nothing.
+    before the cross-validation leaks nothing. `self.raw` is always a new dictionary: a copy of `raw` with the
+    key `tap_number` added (see `tap_numbers`), cut to the selected taps. The dictionary that the caller passes
+    does not change.
     """
 
     def __init__(
