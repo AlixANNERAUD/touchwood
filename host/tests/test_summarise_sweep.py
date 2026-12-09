@@ -76,7 +76,12 @@ def write_fake(folder, result):
 
 @pytest.mark.parametrize(
     "selection",
-    [{"conditions": ["knuckle"]}, {"condition_aliases": {"finger": "knuckle"}}, {"min_confidence": "high"}],
+    [
+        {"conditions": ["knuckle"]},
+        {"condition_aliases": {"finger": "knuckle"}},
+        {"min_confidence": "high"},
+        {"train_extra_conditions": ["handle"]},
+    ],
 )
 def test_summary_rejects_mixed_selections_before_deduplication(summarise, tmp_path, selection):
     legacy = fake_result(folds=1)
@@ -94,6 +99,17 @@ def test_summary_accepts_legacy_and_explicit_default_selection(summarise, tmp_pa
     defaults = {"conditions": None, "condition_aliases": {}, "min_confidence": "low"}
     write_fake(tmp_path, dict(fake_result(fold=1), dataset=defaults))
     assert len(summarise.read_units([tmp_path])) == 2
+
+
+def test_summary_pairs_hybrid_augmentation_with_the_hybrid_baseline(summarise, tmp_path):
+    for model, accuracy in (("cnn_hybrid", 0.6), ("cnn_hybrid_aug", 0.8), ("cnn_hybrid_points", 0.9)):
+        write_fake(tmp_path, fake_result(model=model, folds=1, accuracy=accuracy))
+    units = summarise.read_units([tmp_path])
+    configurations = summarise.per_configuration(units)
+    paired = summarise.augmentation_pairs(configurations, "cnn_hybrid", "cnn_hybrid_aug")
+    assert paired.at["4x2", "pairs"] == 1
+    assert paired.at["4x2", "mean_difference"] == 0.2
+    assert "## Hybrid CNN augmentation, paired" in summarise.render(units, configurations)
 
 
 def test_only_complete_configurations_are_ranked_and_a_single_unit_has_no_spread(summarise, tmp_path):

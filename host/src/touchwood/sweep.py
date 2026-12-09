@@ -51,8 +51,12 @@ from .taps import CONFIDENCE_LEVELS, confidence_mask
 
 POINT_GRID = (16, 8)  # columns and rows of the tap points (host/DATASET.md)
 SENSORS = ("microphone", "imu", "both")
-MODELS = ("knn", "rf", "logreg", "linsvm", "cnn", "cnn_aug", "cnn_hybrid", "riemann")
-CNN_MODELS = ("cnn", "cnn_aug", "cnn_hybrid")
+DEFAULT_MODELS = ("knn", "rf", "logreg", "linsvm", "cnn", "cnn_aug", "cnn_hybrid", "riemann")
+MODELS = (*DEFAULT_MODELS, "cnn_hybrid_aug", "cnn_points", "cnn_hybrid_points")
+CNN_MODELS = ("cnn", "cnn_aug", "cnn_hybrid", "cnn_hybrid_aug", "cnn_points", "cnn_hybrid_points")
+HYBRID_MODELS = ("cnn_hybrid", "cnn_hybrid_aug", "cnn_hybrid_points")
+AUGMENTED_MODELS = ("cnn_aug", "cnn_hybrid_aug")
+POINT_MODELS = ("cnn_points", "cnn_hybrid_points")
 RESULT_SCHEMA = 1
 # The training sets are small (about 200 taps): a batch of 32 gives too few steps per epoch for the
 # CNN to leave chance level before early stopping ends the training.
@@ -83,9 +87,7 @@ GRIDS: dict[str, dict[str, list]] = {
     "rf": {"max_features": ["sqrt", 0.3], "min_samples_leaf": [1, 3]},
     "logreg": {"C": [0.01, 0.1, 1.0, 10.0, 100.0]},
     "linsvm": {"C": [0.001, 0.01, 0.1, 1.0, 10.0]},
-    "cnn": {"width": [0.5, 1.0], "learning_rate": [0.001, 0.003]},
-    "cnn_aug": {"width": [0.5, 1.0], "learning_rate": [0.001, 0.003]},
-    "cnn_hybrid": {"width": [0.5, 1.0], "learning_rate": [0.001, 0.003]},
+    **{model: {"width": [0.5, 1.0], "learning_rate": [0.001, 0.003]} for model in CNN_MODELS},
     "riemann": {"C": [0.01, 0.1, 1.0, 10.0, 100.0]},
 }
 # Grids of `--quick`: a laptop check, not a result.
@@ -94,15 +96,14 @@ QUICK_GRIDS: dict[str, dict[str, list]] = {
     "rf": {"max_features": ["sqrt"], "min_samples_leaf": [1, 3]},
     "logreg": {"C": [0.1, 10.0]},
     "linsvm": {"C": [0.01, 1.0]},
-    "cnn": {"width": [0.5], "learning_rate": [0.001, 0.003]},
-    "cnn_aug": {"width": [0.5], "learning_rate": [0.001, 0.003]},
-    "cnn_hybrid": {"width": [0.5], "learning_rate": [0.001, 0.003]},
+    **{model: {"width": [0.5], "learning_rate": [0.001, 0.003]} for model in CNN_MODELS},
     "riemann": {"C": [0.1, 10.0]},
 }
 
 # Seconds of one fit on one thread: (fixed part, part for each unit of `fit_scale`). Measured on a
 # laptop with the synthetic dataset and the default plan, see host/cluster/README.md. The CNN
 # values are for `CNN_EPOCHS` epochs. The fixed part of the CNN is the build and trace of the graph.
+# The hybrid augmentation and point variants use estimates from the related models.
 SECONDS_PER_FIT = {
     "knn": (0.002, 0.0005),
     "rf": (0.14, 0.03),
@@ -112,6 +113,9 @@ SECONDS_PER_FIT = {
     "cnn_aug": (3.6, 3.8),
     "cnn_hybrid": (2.4, 2.6),
     "riemann": (0.015, 0.001),
+    "cnn_hybrid_aug": (3.8, 4.2),
+    "cnn_points": (2.5, 2.8),
+    "cnn_hybrid_points": (2.4, 2.8),
 }
 # Cost of a CNN unit with a training fraction f, relative to the fraction 1: the first value plus the
 # second times f. A unit with a quarter of the taps still takes about three quarters of the time,
@@ -147,6 +151,8 @@ class Plan:
     train_fractions: tuple[float, ...] = (1.0,)
     test_session: str | None = None
     test_condition: str | None = None
+    cnn_widths: tuple[float, ...] | None = None
+    cnn_learning_rates: tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
         holdout = holdout_for(self.test_session, self.test_condition)
@@ -156,6 +162,19 @@ class Plan:
     @staticmethod
     def quick_plan() -> Plan:
         return Plan(outer_folds=3, inner_folds=2, seeds=(0,), cnn_epochs=30, quick=True)
+
+    @property
+    def cnn_grid(self) -> dict[str, list]:
+        return self.parameter_grid("cnn")
+
+    def parameter_grid(self, model: str) -> dict[str, list]:
+        grid = (QUICK_GRIDS if self.quick else GRIDS)[model].copy()
+        if model in CNN_MODELS:
+            if self.cnn_widths is not None:
+                grid["width"] = list(self.cnn_widths)
+            if self.cnn_learning_rates is not None:
+                grid["learning_rate"] = list(self.cnn_learning_rates)
+        return grid
 
 
 @dataclass(frozen=True)
@@ -216,7 +235,7 @@ def expand_grid(grid: dict[str, list]) -> list[dict]:
 
 
 def parameter_combinations(model: str, plan: Plan) -> list[dict]:
-    return expand_grid((QUICK_GRIDS if plan.quick else GRIDS)[model])
+    return expand_grid(plan.parameter_grid(model))
 
 
 class MissingDataError(ValueError):
@@ -227,14 +246,21 @@ class TapSelectionMismatch(ValueError):
     """A result folder contains files written with different tap selection options."""
 
 
+class CNNGridMismatch(ValueError):
+    """A result folder contains files written with a different CNN grid."""
+
+
 def tap_selection_options(metadata: dict) -> dict:
     """Read the recorded selection options, using the defaults for older results."""
     conditions = metadata.get("conditions")
-    return {
+    selection = {
         "conditions": sorted(set(conditions)) if conditions is not None else None,
         "condition_aliases": metadata.get("condition_aliases", {}),
         "min_confidence": metadata.get("min_confidence", "low"),
     }
+    if extra := metadata.get("train_extra_conditions"):
+        selection["train_extra_conditions"] = sorted(set(extra))
+    return selection
 
 
 @dataclass
@@ -314,11 +340,12 @@ def build_grid(
     *,
     test_session: str | None = None,
     test_condition: str | None = None,
+    board_subsets: tuple[tuple[str, ...], ...] | None = None,
 ) -> Grid:
     """Every configuration that was requested and that the data allows, and why the others are left out.
 
-    Board subsets: every non-empty subset of the boards (in `--quick`, the first board, the
-    first two and all). `sensors` and `time_options` select what to request. A requested
+    The default uses every non-empty subset of the boards (in `--quick`, the first board, the
+    first two and all). `board_subsets`, `sensors` and `time_options` select what to request. A requested
     configuration that the data cannot support is left out and listed in `Grid.missing`: call
     `Grid.check_complete` to make this an error. Time differences need two boards or more and the
     onset times of every board of the subset. A rule leaves out the CNN on a zone grid with one
@@ -333,9 +360,15 @@ def build_grid(
     """
     holdout = holdout_for(test_session, test_condition)
     if holdout is not None:
+        dataset.check_extra_conditions(holdout)
         dataset.held_out_split(*holdout)
     subsets = [c for n in range(1, len(dataset.boards) + 1) for c in itertools.combinations(dataset.boards, n)]
-    if quick:
+    if board_subsets is not None:
+        unknown = set(board_subsets) - set(subsets)
+        if unknown:
+            raise ValueError(f"unknown board subsets: {', '.join(sorted(''.join(subset) for subset in unknown))}")
+        subsets = list(board_subsets)
+    elif quick:
         subsets = [s for s in subsets if s in {dataset.boards[:1], dataset.boards[:2], dataset.boards}]
     grid = Grid([])
     no_imu = [b for b in dataset.boards if b not in dataset.imu]
@@ -396,7 +429,7 @@ def outer_fold_count(dataset: Dataset, zones: tuple[int, int], plan: Plan, rows:
     allows 2 outer folds.
     """
     zone_of_point = dataset.zone_of_point(zones)
-    rows = np.arange(dataset.taps) if rows is None else rows
+    rows = np.flatnonzero(dataset.primary) if rows is None else rows
     points = dataset.point[rows]
     taps_per_zone = np.bincount(zone_of_point[points]).max(initial=0)
     by_tap = dataset.points_per_zone(zones, dataset.subset_points(rows)) <= 1
@@ -411,6 +444,7 @@ def build_units(configurations: list[Configuration], plan: Plan, dataset: Datase
     """Every configuration and seed, for each outer fold, held-out session or held-out condition."""
     holdout = holdout_for(plan.test_session, plan.test_condition)
     if holdout is not None:
+        dataset.check_extra_conditions(holdout)
         dataset.held_out_split(*holdout)
         return [
             Unit(c, seed, None, plan.test_session, plan.test_condition)
@@ -495,7 +529,7 @@ def load_raw(source: str) -> tuple[dict, list[str]]:
     file. Change only this function when the loader changes.
 
     The windows of the recordings have a margin of `AUGMENT_AUDIO_SHIFT_SAMPLES` and
-    `AUGMENT_IMU_SHIFT_SAMPLES` samples on each side, for the onset shift of `cnn_aug`. All the
+    `AUGMENT_IMU_SHIFT_SAMPLES` samples on each side, for the onset shift of the augmented models. All the
     other learners use the centred window, which is the window without the margin.
     """
     if source == "synthetic":
@@ -675,12 +709,18 @@ class Dataset:
         conditions: tuple[str, ...] | None = None,
         condition_aliases: dict[str, str] | None = None,
         min_confidence: str = "low",
+        train_extra_conditions: tuple[str, ...] = (),
     ):
         if min_confidence not in CONFIDENCE_LEVELS:
             raise ValueError(f"min_confidence must be one of {', '.join(CONFIDENCE_LEVELS)}")
         aliases = dict(condition_aliases or {})
         self.tap_selection = tap_selection_options(
-            {"conditions": conditions, "condition_aliases": aliases, "min_confidence": min_confidence}
+            {
+                "conditions": conditions,
+                "condition_aliases": aliases,
+                "min_confidence": min_confidence,
+                "train_extra_conditions": train_extra_conditions,
+            }
         )
         recorded = raw.get("condition", np.full(len(raw["y"]), "unknown"))
         unknown_sources = sorted(aliases.keys() - set(recorded))
@@ -690,29 +730,36 @@ class Dataset:
                 f"Recorded conditions: {', '.join(sorted(set(recorded)))}"
             )
         effective = np.asarray([aliases.get(name, name) for name in recorded], dtype=str)
-        if conditions is not None:
-            available = set(effective)
-            unknown_conditions = sorted(set(conditions) - available)
+        available = set(effective)
+        for requested, description in ((conditions, "selected"), (train_extra_conditions, "extra training")):
+            unknown_conditions = sorted(set(requested or ()) - available)
             if unknown_conditions:
                 raise ValueError(
-                    f"unknown selected conditions: {', '.join(unknown_conditions)}. "
+                    f"unknown {description} conditions: {', '.join(unknown_conditions)}. "
                     f"Available conditions after aliases: {', '.join(sorted(available))}"
                 )
         selected = effective != "none" if conditions is None else np.isin(effective, conditions)
+        extra = np.isin(effective, train_extra_conditions)
+        if (selected & extra).any():
+            raise ValueError("use --conditions to select conditions distinct from --train-extra-conditions")
         if "confidence" in raw:
-            selected &= confidence_mask(raw["confidence"], min_confidence)
+            confidence = confidence_mask(raw["confidence"], min_confidence)
+            selected &= confidence
+            extra &= confidence
         if not selected.any():
             raise ValueError("no taps match the condition and confidence filters")
         self._filtered = not selected.all()
-        if self._filtered:
-            raw = {key: value[selected] for key, value in raw.items()}
+        kept = selected | extra
+        if not kept.all():
+            raw = {key: value[kept] for key, value in raw.items()}
+        self.primary = selected[kept]
         self.raw = raw
         self.labels = labels
         self.source = source
         self.taps = len(raw["y"])
         self.point = np.asarray(raw["y"])
         self.sessions = np.asarray(raw.get("group", []), dtype=str)
-        self.conditions = effective[selected]
+        self.conditions = effective[kept]
         self.pairs = self._find_pairs()
         self.boards = tuple(sorted(k[len("audio_") :] for k in raw if k.startswith("audio_")))
         if not self.boards:
@@ -725,7 +772,12 @@ class Dataset:
         self._row_cache: dict[tuple[tuple[str, ...], bool], np.ndarray] = {}
 
     def rows_for(self, boards: tuple[str, ...], uses_imu: bool = False) -> np.ndarray:
-        """Rows recorded by every selected board with the required IMU windows, if any."""
+        """Rows for splitting, with windows from every selected board and sensor."""
+        eligible = self.eligible_rows(boards, uses_imu)
+        return eligible if self.primary.all() else eligible[self.primary[eligible]]
+
+    def eligible_rows(self, boards: tuple[str, ...], uses_imu: bool) -> np.ndarray:
+        """All rows with the required windows, including eligible training extras."""
         key = (boards, uses_imu)
         if key not in self._row_cache:
             eligible = np.ones(self.taps, dtype=bool)
@@ -735,6 +787,10 @@ class Dataset:
                     eligible &= self.raw.get(f"available_imu_{board}", board in self.imu)
             self._row_cache[key] = np.flatnonzero(eligible)
         return self._row_cache[key]
+
+    def check_extra_conditions(self, holdout: tuple[str, str]) -> None:
+        if "train_extra_conditions" in self.tap_selection:
+            raise ValueError(f"--train-extra-conditions and --test-{holdout[0]} cannot be used together")
 
     def has_times(self, boards: tuple[str, ...], rows: np.ndarray | None = None) -> bool:
         return all(b in self.times and (rows is None or np.isfinite(self.times[b][rows]).any()) for b in boards)
@@ -791,6 +847,17 @@ class Dataset:
         return ConfigurationData(self, configuration)
 
 
+def handcrafted_blocks(configuration: Configuration, audio: dict, imu: dict) -> list[np.ndarray]:
+    """Feature blocks in board order, with microphone features before IMU features."""
+    blocks = []
+    for board in configuration.boards:
+        if configuration.uses_microphone:
+            blocks.append(audio[board])
+        if configuration.uses_imu:
+            blocks.append(imu[board])
+    return blocks
+
+
 class ConfigurationData:
     """The inputs of one configuration: labels, groups and the matrix of handcrafted features."""
 
@@ -804,12 +871,7 @@ class ConfigurationData:
         points_per_zone = dataset.points_per_zone(configuration.zones, dataset.subset_points(self.rows))
         self.grouping = "tap" if points_per_zone <= 1 else "point"
         self.groups = np.arange(dataset.taps) if self.grouping == "tap" else dataset.point
-        blocks = []
-        for b in configuration.boards:
-            if configuration.uses_microphone:
-                blocks.append(dataset.audio[b])
-            if configuration.uses_imu:
-                blocks.append(dataset.imu[b])
+        blocks = handcrafted_blocks(configuration, dataset.audio, dataset.imu)
         self.time = None
         if configuration.time_differences:
             self.time = time_differences(dataset.times, configuration.boards)
@@ -1056,8 +1118,7 @@ def build_cnn(
 ):
     """The small CNN of the project for any board subset, sensor choice and time differences.
 
-    With `n_handcrafted` above 0, the handcrafted features go to the head as one more input
-    (`cnn_hybrid`).
+    With `n_handcrafted` above 0, the handcrafted features go to the head as one more input.
 
     It reuses the encoders and the head of `touchwood.model`, which the notebook and the
     firmware export use. A branch is one board and one sensor. With two branches or more,
@@ -1161,10 +1222,12 @@ def scaled_time(data: ConfigurationData, train: np.ndarray) -> tuple[np.ndarray,
     return np.nan_to_num((data.time - mean) / std).astype(np.float32), std
 
 
-def scaled_handcrafted(data: ConfigurationData, train: np.ndarray) -> np.ndarray:
-    """Handcrafted features of every tap, standardised with the training taps only. A missing value gives 0."""
+def scaled_handcrafted(data: ConfigurationData, train: np.ndarray, features: np.ndarray | None = None) -> np.ndarray:
+    """Standardise features with the original training taps. A missing value gives 0."""
+    if features is None:
+        features = data.handcrafted
     with np.errstate(invalid="ignore", divide="ignore"):  # a column without a value in the training taps
-        scaled = StandardScaler().fit(data.handcrafted[train]).transform(data.handcrafted)
+        scaled = StandardScaler().fit(data.handcrafted[train]).transform(features)
     return np.nan_to_num(scaled).astype(np.float32)
 
 
@@ -1176,7 +1239,7 @@ def cnn_inputs(data: ConfigurationData, train: np.ndarray) -> dict[str, np.ndarr
     time = scaled_time(data, train)
     if time is not None:
         inputs["time"] = time[0]
-    if data.configuration.model == "cnn_hybrid":
+    if data.configuration.model in HYBRID_MODELS:
         inputs["handcrafted"] = scaled_handcrafted(data, train)
     return inputs
 
@@ -1198,7 +1261,7 @@ def augment_cnn_inputs(
        shift by design. The shift models an error of the window position of up to 2 ms; carried into the
        time differences (standard deviation about 1 ms on the first session), it would hide them.
 
-    The synthetic dataset has no margin, so `cnn_aug` on `--data synthetic` applies no onset shift.
+    The synthetic dataset has no margin, so it gets no onset shift.
     """
     from . import dataset as dataset_module
 
@@ -1210,26 +1273,49 @@ def augment_cnn_inputs(
         for sensor, margin in margins.items()
     }
     windows = crop_windows(data.dataset.raw, configuration, rows, shifts)
-    batch = cnn_model_inputs(windows, configuration, cnn_imu_scale(data, train))
+    imu_scale = cnn_imu_scale(data, train)
+    hybrid = configuration.model in HYBRID_MODELS
+    if hybrid:
+        # Both inputs must come from the same raw windows after gain and noise.
+        batch = {
+            key: value.astype(np.float32)[:, None, :, None]
+            if key.startswith("audio_")
+            else value.astype(np.float32)[:, None]
+            for key, value in windows.items()
+        }
+    else:
+        batch = cnn_model_inputs(windows, configuration, imu_scale)
     force_db = rng.uniform(-AUGMENT_FORCE_DB, AUGMENT_FORCE_DB, len(rows))
     for b in configuration.boards:
         gain_db = force_db + rng.uniform(-AUGMENT_BOARD_GAIN_DB, AUGMENT_BOARD_GAIN_DB, len(rows))
+        gain = (10.0 ** (gain_db / 20.0))[:, None, None, None]
         if f"audio_{b}" in batch:
             audio = batch[f"audio_{b}"]
+            if hybrid:
+                audio = (audio - audio.mean(axis=2, keepdims=True)) * gain
             rms = np.sqrt(np.mean(audio**2, axis=(1, 2, 3), keepdims=True)) + 1e-6
             snr = 10.0 ** (rng.uniform(*AUGMENT_NOISE_SNR_DB, len(rows)) / 20.0)[:, None, None, None]
             batch[f"audio_{b}"] = (audio + rng.normal(0.0, 1.0, audio.shape) * rms / snr).astype(np.float32)
-            batch[f"loge_{b}"] = (batch[f"loge_{b}"] + (gain_db / 20.0 / dataset_module.LOGE_SCALE)[:, None]).astype(
-                np.float32
-            )
+            if not hybrid:
+                batch[f"loge_{b}"] = (
+                    batch[f"loge_{b}"] + (gain_db / 20.0 / dataset_module.LOGE_SCALE)[:, None]
+                ).astype(np.float32)
         if f"imu_{b}" in batch:
             imu = batch[f"imu_{b}"]
             mean = imu.mean(axis=2, keepdims=True)
-            residual = (imu - mean) * (10.0 ** (gain_db / 20.0))[:, None, None, None]
+            residual = (imu - mean) * gain
             rms = np.sqrt(np.mean(residual**2, axis=2, keepdims=True)) + 1e-6
             snr = 10.0 ** (rng.uniform(*AUGMENT_NOISE_SNR_DB, len(rows)) / 20.0)[:, None, None, None]
             noise = rng.normal(0.0, 1.0, imu.shape) * rms / snr
             batch[f"imu_{b}"] = (mean + residual + noise).astype(np.float32)
+    if hybrid:
+        windows = {key: value[:, 0].reshape(windows[key].shape) for key, value in batch.items()}
+        audio = {
+            b: audio_features(windows[f"audio_{b}"]) for b in configuration.boards if configuration.uses_microphone
+        }
+        imu = {b: imu_features(windows[f"imu_{b}"]) for b in configuration.boards if configuration.uses_imu}
+        batch = cnn_model_inputs(windows, configuration, imu_scale)
+        batch["handcrafted"] = scaled_handcrafted(data, train, np.hstack(handcrafted_blocks(configuration, audio, imu)))
     time = scaled_time(data, train)
     if time is not None:
         scaled, std = time
@@ -1256,6 +1342,11 @@ def cnn_validation_split(data: ConfigurationData, train: np.ndarray, seed: int) 
     return fit_rows, validation_rows
 
 
+def point_to_zone_scores(scores: np.ndarray, point_zones: np.ndarray, n_zones: int) -> np.ndarray:
+    """Sum the score of each point into its zone, in zone order."""
+    return scores @ (point_zones[:, None] == np.arange(n_zones)).astype(scores.dtype)
+
+
 def cnn_fit_predict(
     data: ConfigurationData,
     parameters: dict,
@@ -1278,27 +1369,62 @@ def cnn_fit_predict(
 
     limit_tensorflow_threads()
     keras.utils.set_random_seed(seed)
+    primary = data.dataset.primary[train]
+    fit_rows, validation_rows = cnn_validation_split(data, train[primary], seed)
+    if not primary.all():
+        extra_rows = extra_training_rows(data, fit_rows, validation_rows, train[~primary])
+        fit_rows = np.concatenate([fit_rows, extra_rows])
+        train = np.concatenate([train[primary], extra_rows])
     inputs = cnn_inputs(data, train)
     n_time = 0 if data.time is None else data.time.shape[1]
-    n_handcrafted = data.handcrafted.shape[1] if data.configuration.model == "cnn_hybrid" else 0
-    model = build_cnn(data.configuration, n_time, data.n_zones, parameters["width"], n_handcrafted=n_handcrafted)
+    model_name = data.configuration.model
+    n_handcrafted = data.handcrafted.shape[1] if model_name in HYBRID_MODELS else 0
+    train_on_points = model_name in POINT_MODELS
+    labels = data.y
+    n_classes = data.n_zones
+    if train_on_points:
+        points = np.unique(data.dataset.point[fit_rows])
+        point_zones = data.dataset.zone_of_point(data.configuration.zones)[points]
+        labels = np.searchsorted(points, data.dataset.point)
+        n_classes = len(points)
+    model = build_cnn(data.configuration, n_time, n_classes, parameters["width"], n_handcrafted=n_handcrafted)
     names = ["zone", *[layer.name for layer in model.layers if layer.name.startswith("aux_")]]
     model.compile(
         optimizer=keras.optimizers.Adam(parameters["learning_rate"]),
         loss={n: "sparse_categorical_crossentropy" for n in names},
         loss_weights={"zone": 1.0, **{n: 0.3 for n in names if n != "zone"}},
-        metrics={"zone": ["accuracy"]},
+        metrics=None if train_on_points else {"zone": ["accuracy"]},
         jit_compile=False,  # XLA compilation costs seconds per fit and the models are small
     )
     # With a single output, Keras names the metric "accuracy" instead of "zone_accuracy".
     monitor = "val_zone_accuracy" if len(names) > 1 else "val_accuracy"
-    fit_rows, validation_rows = cnn_validation_split(data, train, seed)
 
     def pick(rows):
         return {k: v[rows] for k, v in inputs.items()}
 
     def targets(rows):
-        return {n: data.y[rows] for n in names}
+        return {n: labels[rows] for n in names}
+
+    callbacks = []
+    if train_on_points:
+
+        class ValidationZoneAccuracy(keras.callbacks.Callback):
+            def on_epoch_end(self, epoch, logs=None):
+                samples = [
+                    self.model(pick(validation_rows[start : start + 128]), training=False)["zone"]
+                    for start in range(0, len(validation_rows), 128)
+                ]
+                scores = point_to_zone_scores(np.concatenate(samples), point_zones, data.n_zones)
+                logs["val_zone_accuracy"] = float(accuracy_score(data.y[validation_rows], scores.argmax(axis=1)))
+
+        callbacks.append(ValidationZoneAccuracy())
+        monitor = rate_monitor = "val_zone_accuracy"
+        rate_mode = "max"
+        validation = None
+    else:
+        rate_monitor = "val_loss"
+        rate_mode = "min"
+        validation = pick(validation_rows), targets(validation_rows)
 
     class KerasAugmentedBatches(keras.utils.PyDataset):
         def __init__(self):
@@ -1317,21 +1443,27 @@ def cnn_fit_predict(
             rows = self.rows[index * CNN_BATCH_SIZE : (index + 1) * CNN_BATCH_SIZE]
             return augment_cnn_inputs(data, train, rows, self.rng), targets(rows)
 
-    fit_source = KerasAugmentedBatches() if data.configuration.model == "cnn_aug" else pick(fit_rows)
-    fit_targets = None if data.configuration.model == "cnn_aug" else targets(fit_rows)
+    augmented = model_name in AUGMENTED_MODELS
+    fit_source = KerasAugmentedBatches() if augmented else pick(fit_rows)
+    fit_targets = None if augmented else targets(fit_rows)
     model.fit(
         fit_source,
         fit_targets,
-        validation_data=(pick(validation_rows), targets(validation_rows)),
+        validation_data=validation,
         epochs=plan.cnn_epochs,
         batch_size=CNN_BATCH_SIZE,
         verbose=0,
         callbacks=[
+            *callbacks,
             keras.callbacks.EarlyStopping(monitor, patience=CNN_PATIENCE, restore_best_weights=True, mode="max"),
-            keras.callbacks.ReduceLROnPlateau("val_loss", factor=0.5, patience=max(CNN_PATIENCE // 2, 1)),
+            keras.callbacks.ReduceLROnPlateau(
+                rate_monitor, mode=rate_mode, factor=0.5, patience=max(CNN_PATIENCE // 2, 1)
+            ),
         ],
     )
     scores = model.predict(pick(test), verbose=0, batch_size=128)["zone"]
+    if train_on_points:
+        scores = point_to_zone_scores(scores, point_zones, data.n_zones)
     prediction = scores.argmax(axis=1)
     keras.backend.clear_session()
     return ScoredPrediction(prediction, np.arange(data.n_zones), scores) if return_scores else prediction
@@ -1344,6 +1476,13 @@ LEARNERS = {name: cnn_fit_predict if name in CNN_MODELS else sklearn_fit_predict
 # --------------------------------------------------------------------------- nested cross-validation
 
 
+def extra_training_rows(data: ConfigurationData, train: np.ndarray, test: np.ndarray, extra: np.ndarray) -> np.ndarray:
+    """Keep extra taps at training points that are absent from this split's held-out taps."""
+    points = data.dataset.point
+    allowed = np.setdiff1d(points[train], points[test])
+    return extra[np.isin(points[extra], allowed)]
+
+
 def select_parameters(
     data: ConfigurationData,
     train: np.ndarray,
@@ -1352,10 +1491,12 @@ def select_parameters(
     groups: np.ndarray | None = None,
     *,
     folds_allowed: bool = True,
+    extra: np.ndarray | None = None,
 ) -> tuple[dict, float | None, list[dict], int]:
     """Inner loop: the combination with the best mean accuracy on the inner folds.
 
     Sees `train` only. `groups` replaces the groups of the inner folds (see `selection_groups`).
+    Add eligible taps from `extra` after the split of each inner fold.
     On a tie, the first combination in the grid wins. If `train` is too small
     for inner folds, or `folds_allowed` is false, the first combination is taken without a score.
     Returns (parameters, inner accuracy or None, one entry per combination, number of inner folds).
@@ -1368,6 +1509,8 @@ def select_parameters(
     )
     if not folds:
         return parameter_combinations(data.configuration.model, plan)[0], None, [], 0
+    if extra is not None and len(extra):
+        folds = [(np.concatenate([fit, extra_training_rows(data, fit, test, extra)]), test) for fit, test in folds]
     results = []
     for parameters in parameter_combinations(data.configuration.model, plan):
         scores = [
@@ -1386,6 +1529,7 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
     data = dataset.for_configuration(configuration)
     holdout = holdout_for(unit.test_session, unit.test_condition)
     holdout_fields = {}
+    extra = None
     if holdout is None:
         # Configurations with the same eligible taps share the folds for one seed and grid.
         rows = data.rows
@@ -1396,7 +1540,11 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         groups, inner_grouping = selection_groups(data, train, configuration.train_fraction)
         grouping = data.grouping
         folds_allowed = True
+        if not dataset.primary.all():
+            eligible = dataset.eligible_rows(configuration.boards, configuration.uses_imu)
+            extra = extra_training_rows(data, train, test, eligible[~dataset.primary[eligible]])
     else:
+        dataset.check_extra_conditions(holdout)
         kind, name = holdout
         train, test = dataset.held_out_split(kind, name, data.rows)
         if not len(train) or not len(test):
@@ -1411,8 +1559,10 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
             "requested_seeds": len(plan.seeds),
         }
     parameters, inner_accuracy, inner_results, inner_count = select_parameters(
-        data, train, 1000 * unit.seed + (unit.fold or 0), plan, groups, folds_allowed=folds_allowed
+        data, train, 1000 * unit.seed + (unit.fold or 0), plan, groups, folds_allowed=folds_allowed, extra=extra
     )
+    if extra is not None:
+        train = np.concatenate([train, extra])
     truth = data.y[test]
     # Map dataset rows to prediction rows. A pair counts only if both rows are in this test set.
     test_index = np.full(dataset.taps, -1)
@@ -1456,6 +1606,7 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         "outer_folds": outer_folds,
         "inner_folds": inner_count,
         "quick": plan.quick,
+        "cnn_grid": plan.cnn_grid,
         "grouping": grouping,
         "inner_grouping": inner_grouping,
         "n_zones": data.n_zones,
@@ -1527,6 +1678,17 @@ def check_result_tap_selection(path: Path, result: dict, expected: dict) -> None
         )
 
 
+def check_result_cnn_grid(path: Path, result: dict, plan: Plan | None) -> None:
+    default = Plan(quick=result.get("quick", False)).cnn_grid
+    recorded = result.get("cnn_grid", default)
+    expected = default if plan is None else plan.cnn_grid
+    if recorded != expected:
+        raise CNNGridMismatch(
+            f"CNN grid mismatch in {path}. Recorded {recorded}, requested {expected}. "
+            "Use the same CNN grid options or choose a new output folder."
+        )
+
+
 # --------------------------------------------------------------------------- execution
 
 
@@ -1555,6 +1717,7 @@ def _work(unit: Unit) -> tuple[str, float, str | None]:
             write_result(path, evaluate_unit(_WORKER.dataset, unit, _WORKER.plan))
         else:
             check_result_tap_selection(path, result, _WORKER.dataset.tap_selection)
+            check_result_cnn_grid(path, result, _WORKER.plan)
     except Exception as error:  # noqa: BLE001 - one failed unit must not stop the others
         return unit.key, time.perf_counter() - started, f"{type(error).__name__}: {error}"
     return unit.key, time.perf_counter() - started, None
@@ -1568,11 +1731,13 @@ class RunReport:
     not_started: int = 0
 
 
-def pending_units(units: list[Unit], output: Path, *, tap_selection: dict | None = None) -> tuple[list[Unit], int]:
+def pending_units(
+    units: list[Unit], output: Path, *, tap_selection: dict | None = None, plan: Plan | None = None
+) -> tuple[list[Unit], int]:
     """The units without a valid result file, and the number of units with one.
 
     A file that is partial or corrupt does not count: its unit runs again.
-    Every readable result in the output folder must use the requested tap selection.
+    Every readable result in the output folder must use the requested tap selection and CNN grid.
     """
     selection = tap_selection_options(tap_selection or {})
     completed = set()
@@ -1580,6 +1745,7 @@ def pending_units(units: list[Unit], output: Path, *, tap_selection: dict | None
         result = read_result(path)
         if result is not None:
             check_result_tap_selection(path, result, selection)
+            check_result_cnn_grid(path, result, plan)
             completed.add(path)
     todo = [unit for unit in units if unit.path(output) not in completed]
     return todo, len(units) - len(todo)
@@ -1613,7 +1779,7 @@ def run(
     """
     job_start = time.time() if started_at is None else started_at
     output = Path(output)
-    todo, skipped = pending_units(units, output, tap_selection=dataset.tap_selection)
+    todo, skipped = pending_units(units, output, tap_selection=dataset.tap_selection, plan=plan)
     report = RunReport(skipped=skipped)
     log(f"{len(units)} units in this run, {skipped} already done, {len(todo)} to run, {workers} worker(s)")
     started = time.monotonic()

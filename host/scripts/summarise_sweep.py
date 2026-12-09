@@ -188,15 +188,17 @@ def time_pairs(configurations: pd.DataFrame) -> pd.DataFrame:
     return grouped.agg(pairs="size", mean_difference="mean", wins=lambda d: int((d > 0).sum())).round(3)
 
 
-def augmentation_pairs(configurations: pd.DataFrame) -> pd.DataFrame:
+def augmentation_pairs(
+    configurations: pd.DataFrame, base_model: str = "cnn", augmented_model: str = "cnn_aug"
+) -> pd.DataFrame:
     """Paired comparison of the CNN with and without training augmentation."""
     keys = [k for k in KEYS if k != "model"]
-    cnn = configurations[configurations["model"] == "cnn"].set_index(keys)["accuracy_mean"]
-    augmented = configurations[configurations["model"] == "cnn_aug"].set_index(keys)["accuracy_mean"]
-    pairs = pd.concat({"cnn_aug": augmented, "cnn": cnn}, axis=1).dropna()
+    base = configurations[configurations["model"] == base_model].set_index(keys)["accuracy_mean"]
+    augmented = configurations[configurations["model"] == augmented_model].set_index(keys)["accuracy_mean"]
+    pairs = pd.concat({augmented_model: augmented, base_model: base}, axis=1).dropna()
     if pairs.empty:
         return pairs
-    pairs["difference"] = pairs["cnn_aug"] - pairs["cnn"]
+    pairs["difference"] = pairs[augmented_model] - pairs[base_model]
     grouped = pairs.groupby(["zones"])["difference"]
     return grouped.agg(pairs="size", mean_difference="mean", wins=lambda d: int((d > 0).sum())).round(3)
 
@@ -430,6 +432,10 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
         "",
     ]
     lines += table_block(augmentation_pairs(complete))
+    hybrid_pairs = augmentation_pairs(complete, "cnn_hybrid", "cnn_hybrid_aug")
+    if not hybrid_pairs.empty:
+        lines += ["", "## Hybrid CNN augmentation, paired", ""]
+        lines += table_block(hybrid_pairs)
     lines += ["", "## Learning curve", ""]
     curve = learning_curve(units, configurations)
     if curve.empty:

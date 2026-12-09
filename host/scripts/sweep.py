@@ -37,9 +37,10 @@ for name in (
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
 import argparse
-import dataclasses
+import math
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from touchwood import sweep as S
@@ -65,6 +66,23 @@ def condition_names(text: str) -> tuple[str, ...]:
     return tuple(sorted(set(names)))
 
 
+def positive_floats(text: str) -> tuple[float, ...]:
+    try:
+        values = tuple(dict.fromkeys(float(value) for value in text.split(",")))
+    except ValueError:
+        values = ()
+    if not values or not all(math.isfinite(value) and value > 0 for value in values):
+        raise argparse.ArgumentTypeError("enter comma-separated positive, finite numbers")
+    return values
+
+
+def board_subsets(text: str) -> tuple[tuple[str, ...], ...]:
+    subsets = tuple(tuple(sorted(subset.strip())) for subset in text.split(","))
+    if not all(subsets):
+        raise argparse.ArgumentTypeError("each board subset must be nonempty")
+    return tuple(dict.fromkeys(subsets))
+
+
 def condition_alias(text: str) -> tuple[str, str]:
     names = tuple(name.strip() for name in text.split("="))
     if len(names) != 2 or not all(names):
@@ -77,13 +95,20 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--data", default=str(HOST / "data" / "raw"), help='recordings root or "synthetic"')
     parser.add_argument("--output", type=Path, help="folder of the result files (default: results/sweep)")
     parser.add_argument("--zones", default="4x2", help="comma-separated zone grids: 4x2, 8x4, 16x8 (default 4x2)")
-    parser.add_argument("--models", default=",".join(S.MODELS), help="comma-separated: " + ", ".join(S.MODELS))
+    parser.add_argument("--models", default=",".join(S.DEFAULT_MODELS), help="comma-separated: " + ", ".join(S.MODELS))
+    parser.add_argument("--boards", type=board_subsets, help="comma-separated board subsets, for example ABCD,ABC,ABD")
     parser.add_argument("--seeds", type=int, default=3, help="number of seeds, 0 to N-1 (default 3)")
     parser.add_argument("--outer-folds", type=int, default=5)
     parser.add_argument("--inner-folds", type=int, default=3)
     holdout = parser.add_mutually_exclusive_group()
     holdout.add_argument("--test-session", help="test on this session and train on all other recording sessions")
     holdout.add_argument("--test-condition", help="test on this condition and train on other selected conditions")
+    holdout.add_argument(
+        "--train-extra-conditions",
+        type=condition_names,
+        default=(),
+        help="comma-separated conditions to add only at training points in each split",
+    )
     parser.add_argument(
         "--conditions", type=condition_names, help="comma-separated tap conditions (default all except none)"
     )
@@ -108,6 +133,10 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--cnn-epochs", type=int, default=S.CNN_EPOCHS, help=f"maximum epochs of the CNN (default {S.CNN_EPOCHS})"
+    )
+    parser.add_argument("--cnn-widths", type=positive_floats, help="CNN widths, comma-separated (default 0.5,1.0)")
+    parser.add_argument(
+        "--cnn-learning-rates", type=positive_floats, help="CNN learning rates, comma-separated (default 0.001,0.003)"
     )
     parser.add_argument("--quick", action="store_true", help="small subset for a laptop check (not a result)")
     parser.add_argument("--workers", type=int, default=1, help="worker processes, one thread each")
@@ -166,22 +195,18 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def plan_from(arguments: argparse.Namespace) -> S.Plan:
-    if arguments.quick:
-        return dataclasses.replace(
-            S.Plan.quick_plan(),
-            train_fractions=arguments.train_fractions,
-            test_session=arguments.test_session,
-            test_condition=arguments.test_condition,
-        )
-    seeds = tuple(range(arguments.seeds))
-    return S.Plan(
-        arguments.outer_folds,
-        arguments.inner_folds,
-        seeds,
-        arguments.cnn_epochs,
+    plan = (
+        S.Plan.quick_plan()
+        if arguments.quick
+        else S.Plan(arguments.outer_folds, arguments.inner_folds, tuple(range(arguments.seeds)), arguments.cnn_epochs)
+    )
+    return replace(
+        plan,
         train_fractions=arguments.train_fractions,
         test_session=arguments.test_session,
         test_condition=arguments.test_condition,
+        cnn_widths=arguments.cnn_widths,
+        cnn_learning_rates=arguments.cnn_learning_rates,
     )
 
 
@@ -204,7 +229,7 @@ def print_listing(grid, units, plan, output, workers, shard, shards, skip_missin
     if grid.missing and not skip_missing:
         print("a run stops with an error until you request fewer sensors, or give --skip-missing")
     mine = S.shard_units(units, plan, shard, shards)
-    todo, done = S.pending_units(mine, output, tap_selection=tap_selection)
+    todo, done = S.pending_units(mine, output, tap_selection=tap_selection, plan=plan)
     measured = S.measured_unit_seconds(output)
     print(f"units in the sweep: {len(units)}")
     print(f"units in shard {shard} of {shards}: {len(mine)} ({done} done, {len(todo)} to run)")
@@ -241,6 +266,7 @@ def main(argv: list[str] | None = None) -> int:
             conditions=arguments.conditions,
             condition_aliases=arguments.condition_alias,
             min_confidence=arguments.min_confidence,
+            train_extra_conditions=arguments.train_extra_conditions,
         )
         zones = [S.parse_zones(z) for z in arguments.zones.split(",")]
         grid = S.build_grid(
@@ -254,6 +280,7 @@ def main(argv: list[str] | None = None) -> int:
             plan.outer_folds,
             test_session=plan.test_session,
             test_condition=plan.test_condition,
+            board_subsets=arguments.boards,
         )
     except (ValueError, FileNotFoundError) as error:
         print(error, file=sys.stderr)
@@ -298,7 +325,7 @@ def main(argv: list[str] | None = None) -> int:
             started_at=started_at,
             units_per_worker=arguments.units_per_worker or None,
         )
-    except S.TapSelectionMismatch as error:
+    except (S.TapSelectionMismatch, S.CNNGridMismatch) as error:
         print(error, file=sys.stderr)
         return 2
     print(

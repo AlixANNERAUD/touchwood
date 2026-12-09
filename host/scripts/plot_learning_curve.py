@@ -20,7 +20,19 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 # Order of the legend and the colours: the handcrafted-feature models first, then the CNN models.
-MODEL_ORDER = ("rf", "logreg", "linsvm", "knn", "riemann", "cnn_hybrid", "cnn_aug", "cnn")
+MODEL_ORDER = (
+    "rf",
+    "logreg",
+    "linsvm",
+    "knn",
+    "riemann",
+    "cnn_hybrid",
+    "cnn_aug",
+    "cnn",
+    "cnn_hybrid_aug",
+    "cnn_points",
+    "cnn_hybrid_points",
+)
 MODEL_NAMES = {
     "rf": "Random forest",
     "logreg": "Logistic regression",
@@ -30,9 +42,12 @@ MODEL_NAMES = {
     "cnn_hybrid": "CNN hybrid",
     "cnn_aug": "CNN + augmentation",
     "cnn": "CNN",
+    "cnn_hybrid_aug": "CNN hybrid + augmentation",
+    "cnn_points": "CNN trained on points",
+    "cnn_hybrid_points": "CNN hybrid trained on points",
 }
 # Models drawn with a dashed line: the CNN models without the handcrafted features.
-DASHED = {"cnn", "cnn_aug"}
+DASHED = {"cnn", "cnn_aug", "cnn_points"}
 
 
 def zone_count(zones: str) -> int:
@@ -44,7 +59,8 @@ def plot(curve: pd.DataFrame, statistic: str, title: str | None):
     grids = sorted(curve["zones"].unique(), key=zone_count)
     models = [m for m in MODEL_ORDER if m in set(curve["model"])]
     models += sorted(set(curve["model"]) - set(models))
-    colours = {model: f"C{index}" for index, model in enumerate(models)}
+    palette = [f"C{index}" for index in range(10)] + ["black"]
+    colours = dict(zip(models, palette, strict=False))
     figure, axes = plt.subplots(1, len(grids), figsize=(5.5 * len(grids), 4.2), sharey=True, squeeze=False)
     for axis, zones in zip(axes[0], grids):
         grid = curve[curve["zones"] == zones]
@@ -57,7 +73,7 @@ def plot(curve: pd.DataFrame, statistic: str, title: str | None):
                 100 * rows[statistic],
                 marker="o",
                 linestyle="--" if model in DASHED else "-",
-                color=colours[model],
+                color=colours.get(model),
                 label=MODEL_NAMES.get(model, model),
             )
         axis.axhline(100 / zone_count(zones), color="grey", linestyle=":", linewidth=1, label="Chance level")

@@ -6,7 +6,7 @@ The sweep compares models with nested cross-validation. `scripts/sweep.py` runs 
 
 A **configuration** is:
 
-- a subset of the boards A, B, C (7 subsets);
+- a nonempty subset of the recorded boards (15 subsets for four boards);
 - the sensors: microphone, IMU, or both;
 - the time differences between the boards: with or without (subsets of 2 boards or more only);
 - the zone grid: 4 x 2 (default), 8 x 4 or 16 x 8 (option `--zones`);
@@ -26,9 +26,18 @@ A **unit of work** is one configuration, one seed and one outer fold, held-out s
 | `cnn` | signal windows, time differences | the small CNN of the project | width, learning rate |
 | `cnn_aug` | as `cnn`, with augmentation of the training taps only | as `cnn` | as `cnn` |
 | `cnn_hybrid` | as `cnn`, plus the handcrafted features as one more input of the head | as `cnn` | as `cnn` |
+| `cnn_hybrid_aug` | as `cnn_hybrid`, with augmentation of the fit taps | as `cnn` | as `cnn` |
+| `cnn_points` | as `cnn` | as `cnn`, trained on tap points and scored on zones | as `cnn` |
+| `cnn_hybrid_points` | as `cnn_hybrid` | as `cnn_hybrid`, trained on tap points and scored on zones | as `cnn` |
 | `riemann` | covariance matrices of the signal windows, time differences | logistic regression | `C`, the grid of `logreg` |
 
-The handcrafted features are in `src/touchwood/features.py`. `cnn_hybrid` standardises them with the training taps of each fit only.
+Select the three new variants with `--models`. The default model list stays the same.
+
+The handcrafted features are in `src/touchwood/features.py`. The hybrid models standardise them with the training-tap statistics. `cnn_hybrid_aug` computes these features again on each batch of augmented signal windows. It uses the same windows for the CNN inputs and uses the original statistics to standardise the features.
+
+The point models learn one class per 10 cm square in the fit taps. The main and auxiliary classifiers learn the same point labels. The zone score is the sum of the probabilities for its fit points. The zone with the highest score is the prediction. Early stopping and learning-rate reduction use zone accuracy on the validation taps.
+
+Use `--cnn-widths 1,1.5,2 --cnn-learning-rates 0.003,0.01` to replace both lists for every CNN model. You can also replace one list. The default widths are 0.5 and 1.0, or 0.5 with `--quick`. The default learning rates are 0.001 and 0.003 in both modes. Keep the CNN grid fixed when you resume. Each result records it in `cnn_grid`. Older files use the default grid for their mode.
 
 `riemann` uses, for each board, the covariance matrix of a time-delay embedding of the microphone window (8 lags, so 8 x 8) and the covariance matrix of the 6 axes of the IMU window (6 x 6). It removes the mean of each window first. No covariance crosses two boards or two sensors. The shrinkage is very small (1e-6), with the diagonal of the matrix as its target: the eigenvalues of the audio matrices go down to a few millionths of their mean, and a larger shrinkage would erase them. A reference matrix, the log-Euclidean mean of the training taps of each fit, maps each matrix to a vector: the upper triangle of `log(R^-1/2 C R^-1/2)` (the tangent space at `R`). The vectors and the time differences then go to logistic regression.
 
@@ -103,7 +112,9 @@ Use `--test-condition` to test on every eligible tap of one condition. The other
     --test-condition screwdriver_handle
 ```
 
-Each result records the effective training and test conditions and the selection options. Use a new output folder when you change `--conditions`, `--condition-alias` or `--min-confidence`. The sweep and the summary stop if the recorded selection options differ. Result files without these options use the defaults. When you merge results, use folders with the same recordings.
+Use `--conditions knuckle --train-extra-conditions screwdriver_handle` to add handle taps for training. Give distinct effective names for the primary and extra conditions. Aliases and the minimum confidence apply to both. The outer folds, inner folds and CNN validation split use only the primary conditions. At each split, an extra tap can join training if its point is in the training part and absent from the held-out part. This rule also applies to tap-grouped folds. The option works with all models and excludes both `--test-session` and `--test-condition`.
+
+Each result records the effective training and test conditions and the selection options. Use a new output folder when you change `--conditions`, `--train-extra-conditions`, `--condition-alias` or `--min-confidence`. The sweep and the summary stop if the recorded selection options differ. Result files without these options use the defaults. When you merge results, use folders with the same recordings.
 
 ### Double-tap evaluation
 
@@ -129,6 +140,8 @@ Check the work list without running it:
 ```
 
 The command prints the number of configurations, the configurations that are left out and why, the number of units, the time estimate for each model, and the number of units already done.
+
+Use `--boards ABCD,ABC,ABD` to select these three board subsets. With `--quick`, an explicit board list replaces the usual subset restriction.
 
 A requested configuration that the data cannot support stops the run with an error. For example, recordings without IMU data cannot support the IMU and "both" configurations. Request what the data has with `--sensors`, or give `--skip-missing` to leave the unsupported configurations out and run the others. The same holds for the time differences (`--time-differences without`) when a board has no onset times. `--list` shows the configurations that the data lacks and does not stop.
 
@@ -194,7 +207,7 @@ The held-out condition table reports the best and mean accuracy of complete conf
 
 ## Time estimate
 
-`--list` prints the number of units and an estimate. The estimate comes from `SECONDS_PER_FIT` in `src/touchwood/sweep.py`. After a first job, `--list` also prints the measured mean time of each model.
+`--list` prints the number of units and an estimate. The estimate comes from `SECONDS_PER_FIT` in `src/touchwood/sweep.py`. The costs for the hybrid augmentation and point variants are estimates. The fit count reflects the requested CNN grid. After a first job, `--list` also prints the measured mean time of each model.
 
 Measured on a laptop (one thread per unit, synthetic dataset of 256 taps, grid 4 x 2, default options: 5 outer folds, 3 inner folds):
 

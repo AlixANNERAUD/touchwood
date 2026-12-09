@@ -780,6 +780,120 @@ def test_resume_treats_missing_tap_selection_as_default(dataset, tmp_path):
     assert S.pending_units([unit, other], tmp_path, tap_selection=dataset.tap_selection) == ([other], 1)
 
 
+@pytest.mark.parametrize("quick", [[], ["--quick"]])
+def test_cnn_grid_options_and_resume(quick, dataset, tmp_path, monkeypatch, capsys):
+    script = sweep_script()
+    monkeypatch.setattr(S, "load_raw", lambda _: (dataset.raw, dataset.labels))
+    options = ["--cnn-widths", "1.5,2", "--cnn-learning-rates", "0.003,0.01"]
+    plan = script.plan_from(script.parse_arguments([*quick, *options]))
+    expected = {"width": [1.5, 2.0], "learning_rate": [0.003, 0.01]}
+    for model in S.CNN_MODELS:
+        assert S.parameter_combinations(model, plan) == S.expand_grid(expected)
+    for option in ("--cnn-widths", "--cnn-learning-rates"):
+        for invalid in ("0", "-1", "nan", "inf", "1,", "word"):
+            with pytest.raises(SystemExit):
+                script.parse_arguments([option, invalid])
+    capsys.readouterr()
+
+    arguments = [
+        *quick,
+        "--models",
+        "knn",
+        "--boards",
+        "A",
+        "--seeds",
+        "1",
+        "--sensors",
+        "microphone",
+        "--output",
+        str(tmp_path),
+    ]
+    assert script.main([*arguments, *options]) == 0
+    results = list(tmp_path.glob("*/*.json"))
+    assert results and all(path.parent.name.startswith("A-") for path in results)
+    for path in results:
+        assert S.read_result(path)["cnn_grid"] == expected
+    assert script.main([*arguments, *options, "--list"]) == 0
+    for mode in ([], ["--list"]):
+        assert script.main([*arguments, *mode]) == 2
+        assert "CNN grid mismatch" in capsys.readouterr().err
+    for path in results:
+        legacy = S.read_result(path)
+        del legacy["cnn_grid"]
+        S.write_result(path, legacy)
+    assert script.main([*arguments, "--list"]) == 0
+    assert script.main([*arguments, *options, "--list"]) == 2
+    assert "CNN grid mismatch" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("zones", [(4, 2), (16, 8)])
+def test_extra_conditions_keep_each_primary_fold_and_join_only_at_training_points(zones, monkeypatch):
+    raw_dataset = make_dataset(boards=("A",), conditions=("handle", "finger"))
+    raw = dict(raw_dataset.raw, tap_id=np.arange(raw_dataset.taps))
+    raw["available_audio_A"] = np.ones(raw_dataset.taps, dtype=bool)
+    raw["available_audio_A"][::4] = False  # Some extra taps lack the selected board.
+    options = {"conditions": ("knuckle",), "condition_aliases": {"finger": "knuckle", "handle": "extra"}}
+    primary = S.Dataset(raw, raw_dataset.labels, **options)
+    expanded = S.Dataset(raw, raw_dataset.labels, **options, train_extra_conditions=("extra",))
+    calls = []
+
+    def learner(data, parameters, train, test, seed, plan, *, return_scores=False):
+        calls.append((train, test))
+        return S.ScoredPrediction(data.y[test], None, None) if return_scores else data.y[test]
+
+    monkeypatch.setitem(S.LEARNERS, "knn", learner)
+    configuration = S.Configuration(("A",), "microphone", False, zones, "knn")
+    units = S.build_units([configuration], PLAN, primary)
+    assert units == S.build_units([configuration], PLAN, expanded)
+    for unit in units:
+        S.evaluate_unit(primary, unit, PLAN)
+        baseline = calls[:]
+        calls.clear()
+        result = S.evaluate_unit(expanded, unit, PLAN)
+        outer_test = calls[-1][1]
+        eligible = np.flatnonzero(~expanded.primary & expanded.raw["available_audio_A"])
+        assert len(baseline) == len(calls)
+        for (old_train, old_test), (train, test) in zip(baseline, calls):
+            main = expanded.primary[train]
+            np.testing.assert_array_equal(primary.raw["tap_id"][old_train], expanded.raw["tap_id"][train[main]])
+            np.testing.assert_array_equal(primary.raw["tap_id"][old_test], expanded.raw["tap_id"][test])
+            allowed = set(expanded.point[train[main]]) - set(expanded.point[np.r_[outer_test, test]])
+            assert set(train[~main]) == {row for row in eligible if expanded.point[row] in allowed}
+        outer_train = calls[-1][0]
+        outer_extra = outer_train[~expanded.primary[outer_train]]
+        assert not np.isin(expanded.point[outer_extra], expanded.point[outer_test]).any()
+        calls.clear()
+        assert result["test_conditions"] == ["knuckle"]
+        assert result["train_conditions"] == sorted(set(expanded.conditions[outer_train]))
+        assert result["dataset"]["train_extra_conditions"] == ["extra"]
+
+
+def test_extra_conditions_are_exclusive_and_checked_on_resume(tmp_path, monkeypatch, capsys):
+    script = sweep_script()
+    dataset = make_dataset(boards=("A",), conditions=("knuckle", "handle"))
+    monkeypatch.setattr(S, "load_raw", lambda _: (dataset.raw, dataset.labels))
+    extra = ["--train-extra-conditions", "handle"]
+    for holdout in ("--test-session", "--test-condition"):
+        with pytest.raises(SystemExit):
+            script.parse_arguments([*extra, holdout, "knuckle"])
+    with pytest.raises(ValueError, match="distinct"):
+        S.Dataset(dataset.raw, dataset.labels, conditions=("handle",), train_extra_conditions=("handle",))
+    arguments = [
+        "--quick",
+        "--models",
+        "knn",
+        "--conditions",
+        "knuckle",
+        "--sensors",
+        "microphone",
+        "--output",
+        str(tmp_path),
+    ]
+    assert script.main([*arguments, *extra]) == 0
+    assert script.main([*arguments, "--list"]) == 2
+    assert "tap selection mismatch" in capsys.readouterr().err
+
+
 def test_a_stopped_run_continues_where_it_stopped(dataset, tmp_path):
     units = cheap_units(dataset)
     stopped = S.run(dataset, units, PLAN, tmp_path, stop_after=0.0, log=lambda _: None)
