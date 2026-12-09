@@ -114,9 +114,9 @@ SECONDS_PER_FIT = {
     "logreg": (0.01, 0.001),
     "linsvm": (0.003, 0.005),
     "riemann": (0.015, 0.001),
-    "cnn": (0.5, 38.0),
-    "cnn_aug": (0.5, 46.0),
-    "cnn_hybrid": (0.5, 38.0),
+    "cnn": (0.5, 39.0),
+    "cnn_aug": (0.5, 45.3),
+    "cnn_hybrid": (0.5, 39.0),
     "cnn_hybrid_aug": (0.5, 73.0),
     "cnn_points": (0.5, 36.0),
     "cnn_hybrid_points": (0.5, 36.0),
@@ -129,9 +129,9 @@ KERAS_SECONDS_PER_FIT = {
     "cnn_points": (2.5, 2.8),
     "cnn_hybrid_points": (2.4, 2.8),
 }
-# Cost of a CNN unit with a training fraction f, relative to the fraction 1: the first value plus the
-# second times f. A unit with a quarter of the taps still takes about three quarters of the time,
-# because the build of the graph costs the same and early stopping runs more epochs.
+# Measured Keras cost at fraction f relative to fraction 1: the first value plus the second times f.
+# A quarter of the taps took about three quarters of the time because graph tracing took the same
+# time and early stopping took more epochs. This can overestimate partial training with PyTorch.
 CNN_FRACTION_COST = (0.7, 0.3)
 # Cost of a unit relative to the 4 x 2 grid: more zones make the linear models and the forest
 # slower. The 16 x 8 grid has no inner selection (see `inner_folds`), so it is cheap.

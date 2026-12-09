@@ -156,7 +156,7 @@ sbatch cluster/sweep.slurm --data data/raw --output ~/sweep/run1
 
 The job uses 2 nodes with 192 cores each. Each node runs one shard of the work list with 192 worker processes. Each worker uses one thread. The job asks for 3500 MB per CPU, 672 GB per node (see "Memory"). Every option after the script name goes to `sweep.py`. Add `--zones 4x2,8x4,16x8` to test more zone grids.
 
-A later job on the same `--output` folder can add work: more `--seeds`, `--models`, `--zones`, `--sensors`, `--time-differences` or `--train-fractions`. These are part of the unit key. Keep `--data`, `--outer-folds`, `--inner-folds`, `--cnn-epochs` and `--quick` as they were: they change the results but not the keys.
+A later job on the same `--output` folder can add work: more `--seeds`, `--models`, `--zones`, `--sensors`, `--time-differences` or `--train-fractions`. These are part of the unit key. Keep `--data`, `--outer-folds`, `--inner-folds`, `--cnn-backend`, `--cnn-epochs` and `--quick` unchanged when you resume. They change the results for the same unit keys.
 
 The account allows 1 running job per user. A job array does not help. Do not submit a second job while one runs.
 
@@ -213,9 +213,11 @@ The held-out condition table reports the best and mean accuracy of complete conf
 
 ### PyTorch fit estimates
 
-Laptop measurements used one thread, the 4 x 2 grid, width 1, learning rate 0.003 and the two recorded sessions filtered to `knuckle` with `finger=knuckle`. Each fit used one outer training fold of approximately 1328 taps. The four-board microphone fits took 11.7 s over three epochs for `cnn`, 13.6 s for `cnn_aug` and 10.8 s for `cnn_hybrid_points`. For `cnn_hybrid_aug` with four boards, both sensors and time differences, the two fits after worker warm-up averaged 87.4 s over eight epochs. The plain CNN supplies the hybrid estimate. The hybrid point fit supplies both point estimates.
+Laptop measurements used one thread, the 4 x 2 grid, width 1, learning rate 0.003 and the two recorded sessions filtered to `knuckle` with `finger=knuckle`. Each fit used one outer training fold of approximately 1328 taps. The four-board microphone fits took 11.7 s over three epochs for `cnn`, 13.6 s for `cnn_aug` and 10.8 s for `cnn_hybrid_points`. For `cnn_hybrid_aug` with four boards, both sensors and time differences, the two fits after worker warm-up averaged 87.4 s over eight epochs. The `cnn_hybrid` estimate uses the `cnn` measurement because it adds prepared features only to the head. The hybrid point fit supplies both point estimates.
 
-The estimate divides training time by the epoch count and by the sensor cost. Each board adds 1 for the microphone and 0.5 for the IMU. The estimate uses up to 40 epochs, the duration of one local hybrid parity fit. A smaller `--cnn-epochs` decreases the estimate. It uses a fixed allowance of 0.5 s per fit. Actual time also depends on the number of taps, CNN width and when training stops. The earlier cluster parity runs measured 70 to 97 s per PyTorch fit on their configurations. The laptop estimates do not predict cluster throughput.
+The estimate divides training time by the epoch count and by the sensor cost. Each board adds 1 for the microphone and 0.5 for the IMU. The estimate uses up to 40 epochs, the duration of one local hybrid parity fit. A smaller `--cnn-epochs` decreases the estimate. It uses a fixed allowance of 0.5 s per fit. Actual time also depends on the number of taps, CNN width and when training stops. The estimates for training fractions below 1 use the Keras measurement described below. They can overestimate PyTorch time because PyTorch does not trace a graph for each fit.
+
+Cluster job 3453466 ran `scripts/cnn_parity.py` on four configurations, with three seeds and five folds. It used 120 worker slots on one node. The mean fit time per configuration ranged from 70 to 97 s for PyTorch and from 71 to 123 s for Keras. The laptop estimates do not predict cluster throughput.
 
 ### Earlier Keras sweep measurements
 
@@ -234,12 +236,16 @@ The following laptop measurements used one thread, 256 synthetic taps, a 4 x 2 g
 
 In these Keras measurements, a CNN unit with the training fraction 0.25 took about three quarters of the time of the fraction 1. Graph tracing took the same time and early stopping took more epochs.
 
-| Work (all board subsets, sensors and time differences, 3 seeds) | Configurations | Units | `--list` estimate, one thread | `--list` estimate, 384 workers |
-|---|---|---|---|---|
-| all models, grid 4 x 2 | 264 | 3960 | 46 h | 7 min |
-| all models, grids 4 x 2, 8 x 4 and 16 x 8 | 693 | 8910 | 93 h | 15 min |
-| the learning-curve command below | 1485 | 22275 | 295 h | 46 min |
-| the learning-curve command below, in a folder that holds the first sweep | 1485 | 18315 to run | 229 h | 36 min |
+### Work estimates by backend
+
+These `--list` estimates use all subsets of three boards, all sensors and time difference settings, and three seeds. Each time column gives total thread time and then elapsed time at 384 workers. The last row assumes that the same unit keys as in the first sweep already have results from the selected backend.
+
+| Work | Configurations | Units to run | `--cnn-backend keras` | `--cnn-backend torch` |
+|---|---:|---:|---:|---:|
+| Default models, grid 4 x 2 | 264 | 3960 | 46 h / 7 min | 424 h / 66 min |
+| Default models, grids 4 x 2, 8 x 4 and 16 x 8 | 693 | 8910 | 93 h / 15 min | 848 h / 133 min |
+| The learning-curve command below | 1485 | 22275 | 295 h / 46 min | 2683 h / 419 min |
+| The learning-curve command with earlier results | 1485 | 18315 | 229 h / 36 min | 2103 h / 329 min |
 
 In the first Keras sweep (6732 units of `knn`, `rf`, `logreg`, `linsvm`, `cnn` and `cnn_aug`), the units took 185 hours on the cluster, 2.8 times the estimate of 67 hours. For the CNN models the factor was 2 to 4. With the measured times of that sweep, expect about 1.8 hours on 384 workers for the learning-curve command in the folder of the first sweep, and about 2.3 hours in an empty folder. These two values are extrapolations: `cnn_hybrid`, `riemann` and the smaller fractions did not run on the cluster yet. The longest CNN unit in that sweep took about 10 minutes. `--list` prints the measured mean time of each model that has results in `--output`.
 
