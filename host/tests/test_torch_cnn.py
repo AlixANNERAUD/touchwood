@@ -7,7 +7,17 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from touchwood.torch_cnn import TouchwoodCNN, cnn_fit_predict, fit_cnn, tensor_inputs
+from touchwood.torch_cnn import (
+    AUDIO_EMBEDDING,
+    IMU_EMBEDDING,
+    TouchwoodCNN,
+    _validation_loss,
+    _validation_scheduler,
+    _zone_matrix,
+    cnn_fit_predict,
+    fit_cnn,
+    tensor_inputs,
+)
 
 
 def window_inputs(boards, sensors, taps=2, *, time=False, handcrafted=False):
@@ -34,7 +44,7 @@ def one_thread():
     torch.set_num_threads(1)
 
 
-@pytest.mark.parametrize(("boards", "sensors"), product(BOARD_SUBSETS, ("microphone", "imu", "both")))
+@pytest.mark.parametrize(("boards", "sensors"), list(product(BOARD_SUBSETS, ("microphone", "imu", "both"))))
 def test_input_shapes(boards, sensors):
     inputs = window_inputs(boards, sensors, time=len(boards) > 1, handcrafted=len(boards) % 2 == 0)
     model = TouchwoodCNN(
@@ -49,6 +59,85 @@ def test_input_shapes(boards, sensors):
     branches = [f"aux_{key}" for key in inputs if key.startswith(("audio_", "imu_"))]
     assert set(outputs) == {"zone", *(branches if len(branches) > 1 else [])}
     assert all(value.shape == (2, 4) for value in outputs.values())
+
+
+@pytest.mark.parametrize(
+    ("boards", "sensors", "width", "with_extras"),
+    [(("A",), "microphone", 0.5, False), (("A", "B"), "imu", 1.0, False), (("C", "A"), "both", 0.5, True)],
+)
+def test_sweep_architecture_and_copied_weights(boards, sensors, width, with_extras):
+    keras = pytest.importorskip("keras")
+
+    from touchwood import sweep, torch_cnn
+
+    assert torch_cnn.CNN_BATCH_SIZE == sweep.CNN_BATCH_SIZE
+    assert torch_cnn.CNN_EPOCHS == sweep.CNN_EPOCHS
+    assert torch_cnn.CNN_PATIENCE == sweep.CNN_PATIENCE
+
+    n_time, n_handcrafted = (len(boards) - 1, 7) if with_extras else (0, 0)
+    configuration = sweep.Configuration(boards, sensors, with_extras, (4, 2), "cnn")
+    reference = sweep.build_cnn(configuration, n_time, 3, width, n_handcrafted=n_handcrafted)
+    model = TouchwoodCNN(boards, sensors, 3, width=width, n_time=n_time, n_handcrafted=n_handcrafted).eval()
+    assert sum(parameter.numel() for parameter in model.parameters()) == sum(
+        int(np.prod(weight.shape)) for weight in reference.trainable_weights
+    )
+    assert reference.count_params() == sum(
+        value.numel() for name, value in model.state_dict().items() if not name.endswith("num_batches_tracked")
+    )
+
+    def copy_dense(layer, source):
+        weights, bias = source.get_weights()
+        layer.weight.copy_(torch.from_numpy(weights.T))
+        layer.bias.copy_(torch.from_numpy(bias))
+
+    with torch.no_grad():
+        for sensor, encoder in model.encoders.items():
+            source_layers = (layer for layer in reference.get_layer(f"{sensor}_encoder").layers if layer.weights)
+            target_layers = (
+                layer for layer in encoder.modules() if isinstance(layer, torch.nn.Conv2d | torch.nn.BatchNorm2d)
+            )
+            for layer, source in zip(target_layers, source_layers, strict=True):
+                if isinstance(layer, torch.nn.Conv2d):
+                    weights, bias = source.get_weights()
+                    axes = (2, 3, 0, 1) if isinstance(source, keras.layers.DepthwiseConv2D) else (3, 2, 0, 1)
+                    layer.weight.copy_(torch.from_numpy(weights.transpose(axes)))
+                    layer.bias.copy_(torch.from_numpy(bias))
+                else:
+                    for target, values in zip(
+                        (layer.weight, layer.bias, layer.running_mean, layer.running_var),
+                        source.get_weights(),
+                        strict=True,
+                    ):
+                        target.copy_(torch.from_numpy(values))
+        copy_dense(model.head[1], reference.get_layer("head").get_layer("h_dense"))
+        copy_dense(model.head[3], reference.get_layer("head").get_layer("h_out"))
+        for name, layer in model.auxiliary.items():
+            copy_dense(layer, reference.get_layer(f"aux_{name}"))
+
+        inputs = window_inputs(boards, sensors, time=with_extras, handcrafted=with_extras)
+        expected = reference(inputs, training=False)
+        actual = model(tensor_inputs(inputs))
+        assert actual.keys() == expected.keys()
+        for name, logits in actual.items():
+            assert tuple(logits.shape) == tuple(expected[name].shape)
+            np.testing.assert_allclose(logits.softmax(dim=1).numpy(), expected[name].numpy(), atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("sensor", "length", "channels", "embedding"),
+    [("audio", 800, 1, AUDIO_EMBEDDING), ("imu", 100, 6, IMU_EMBEDDING)],
+)
+def test_encoder_pool_and_embedding_dimensions(sensor, length, channels, embedding):
+    encoder = TouchwoodCNN(("A",), "both", 3).encoders[sensor].eval()
+    pool_widths = []
+    with (
+        encoder[-2].register_forward_pre_hook(lambda module, inputs: pool_widths.append(inputs[0].shape[-1])),
+        torch.inference_mode(),
+    ):
+        features = encoder(torch.zeros(2, 1, length, channels))
+    assert encoder[-2].kernel_size == (1, 46)
+    assert pool_widths == [46]
+    assert features.shape == (2, embedding)
 
 
 def test_encoders_are_shared_and_head_features_keep_board_order():
@@ -141,3 +230,75 @@ def test_restore_best_weights_and_augment_fit_rows_only(training_data):
     for name, value in first.model.state_dict().items():
         torch.testing.assert_close(stopped.model.state_dict()[name], value, atol=0, rtol=0)
     np.testing.assert_array_equal(stopped.predict(inputs, test), first.predict(inputs, test))
+
+
+def test_restore_best_weights_from_second_epoch(training_data, monkeypatch):
+    inputs, fit, validation, _, targets, options = training_data
+    forward = TouchwoodCNN.forward
+    validation_calls = 0
+
+    def controlled_validation(model, batch):
+        nonlocal validation_calls
+        if model.training:
+            return forward(model, batch)
+        validation_calls += 1
+        scores = [8.0, 0.0, 0.0, 0.0] if validation_calls == 2 else [0.0, 8.0, 0.0, 0.0]
+        return {"zone": torch.tensor(scores).expand(len(batch["imu_A"]), -1)}
+
+    monkeypatch.setattr(TouchwoodCNN, "forward", controlled_validation)
+    arguments = (inputs, fit, validation, targets, np.zeros(len(validation), dtype=int), np.arange(4))
+    at_best = fit_cnn(*arguments, epochs=2, **options)
+    validation_calls = 0
+    stopped = fit_cnn(*arguments, epochs=8, patience=2, **options)
+    assert (stopped.epochs, stopped.best_epoch, stopped.validation_accuracy) == (4, 2, 1.0)
+    for name, values in at_best.model.state_dict().items():
+        torch.testing.assert_close(stopped.model.state_dict()[name], values, atol=0, rtol=0)
+
+
+def test_validation_loss_uses_class_probabilities_or_summed_zone_probabilities():
+    logits = torch.tensor([[2.0, 0.5, -0.5], [1.0, -1.0, 2.0]])
+    targets = torch.tensor([2, 0])
+    torch.testing.assert_close(
+        _validation_loss(logits * 50, targets, torch.eye(3)), torch.nn.functional.cross_entropy(logits * 50, targets)
+    )
+    mapping = _zone_matrix(np.arange(3), np.array([0, 1, 0]), None)
+    probabilities = logits.softmax(dim=1)
+    expected = -torch.stack((probabilities[0, 1], probabilities[1, 0] + probabilities[1, 2])).log().mean()
+    torch.testing.assert_close(_validation_loss(logits, torch.tensor([1, 0]), mapping), expected)
+
+
+def test_plateau_halves_learning_rate_after_seven_bad_epochs():
+    optimizer = torch.optim.Adam([torch.nn.Parameter(torch.zeros(1))], lr=0.003)
+    scheduler = _validation_scheduler(optimizer, 15)
+    scheduler.step(1.0)
+    for _ in range(6):
+        scheduler.step(1.0)
+        assert optimizer.param_groups[0]["lr"] == 0.003
+    scheduler.step(1.0)
+    assert optimizer.param_groups[0]["lr"] == 0.0015
+
+
+@pytest.mark.parametrize(
+    ("mapping", "n_zones", "message"),
+    [
+        ({0: 0}, None, "entry for each fit class"),
+        ({0: 0, 1: 1.5}, None, "zone indices must be integers"),
+        (np.array([]), None, "entry for each fit class"),
+        (np.array(0), None, "zone index or probability row"),
+        (np.array([0, -1]), None, "zone indices must be integers"),
+        (np.array([0, 2]), 2, "zone indices must be integers"),
+        (np.eye(2), 3, "invalid values or dimensions"),
+        (np.array([[2, -1], [1, 0]]), None, "invalid values or dimensions"),
+        (np.array([[0, 0], [1, 0]]), None, "total probability of one"),
+        (np.array([[np.nan, 0], [1, 0]]), None, "total probability of one"),
+    ],
+)
+def test_zone_matrix_rejects_invalid_maps(mapping, n_zones, message):
+    with pytest.raises(ValueError, match=message):
+        _zone_matrix(np.arange(2), mapping, n_zones)
+
+
+def test_fit_rejects_validation_rows_present_in_training(training_data):
+    inputs, fit, _, _, targets, options = training_data
+    with pytest.raises(ValueError, match="must be disjoint"):
+        fit_cnn(inputs, fit, fit[-2:], targets, np.zeros(2, dtype=int), np.arange(4), **options)

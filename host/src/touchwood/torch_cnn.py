@@ -5,14 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
+from math import log
 
 import numpy as np
 import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .sweep import CNN_BATCH_SIZE, CNN_EPOCHS, CNN_PATIENCE
-
+CNN_BATCH_SIZE = 16
+CNN_EPOCHS = 100
+CNN_PATIENCE = 15
 AUDIO_EMBEDDING = 32
 IMU_EMBEDDING = 16
 AUXILIARY_LOSS_WEIGHT = 0.3
@@ -145,24 +147,32 @@ class TouchwoodCNN(nn.Module):
 
 
 def _zone_matrix(class_ids: np.ndarray, class_to_zone: ZoneMap, n_zones: int | None) -> Tensor:
+    if not len(class_ids):
+        raise ValueError("the zone map requires at least one fit class")
     if isinstance(class_to_zone, Mapping):
-        n_zones = n_zones if n_zones is not None else max(class_to_zone.values()) + 1
+        if any(int(label) not in class_to_zone for label in class_ids):
+            raise ValueError("the zone map needs an entry for each fit class")
         mapping = np.asarray([class_to_zone[int(label)] for label in class_ids])
+        indices = np.asarray(list(class_to_zone.values()))
     else:
         mapping = np.asarray(class_to_zone)
         if mapping.ndim not in (1, 2):
             raise ValueError("use a zone index or probability row for each class")
-        if mapping.ndim == 1 and n_zones is None:
-            n_zones = int(mapping.max()) + 1
+        indices = mapping
         if len(mapping) != len(class_ids):
             if class_ids.min() < 0 or class_ids.max() >= len(mapping):
                 raise ValueError("the zone map needs an entry for each fit class")
             mapping = mapping[class_ids]
     if mapping.ndim == 1:
-        if not np.issubdtype(mapping.dtype, np.integer) or (mapping < 0).any() or (mapping >= n_zones).any():
+        if not np.issubdtype(indices.dtype, np.integer) or (indices < 0).any():
             raise ValueError("zone indices must be integers in zone order")
-        mapping = np.eye(n_zones, dtype=np.float32)[mapping]
-    if (n_zones is not None and mapping.shape[1] != n_zones) or (mapping < 0).any():
+        n_zones = int(indices.max()) + 1 if n_zones is None else n_zones
+        if (indices >= n_zones).any():
+            raise ValueError("zone indices must be integers in zone order")
+        matrix = np.zeros((len(class_ids), n_zones), dtype=np.float32)
+        matrix[np.arange(len(class_ids)), mapping] = 1
+        mapping = matrix
+    if (n_zones is not None and mapping.shape[1] != n_zones) or mapping.dtype.kind not in "biuf" or (mapping < 0).any():
         raise ValueError("the zone matrix has invalid values or dimensions")
     if not np.allclose(mapping.sum(axis=1), 1):
         raise ValueError("each class must assign a total probability of one to the zones")
@@ -176,6 +186,21 @@ def tensor_inputs(inputs: Inputs) -> dict[str, Tensor]:
 def _loss(outputs: dict[str, Tensor], targets: Tensor, loss_function: Callable[[Tensor, Tensor], Tensor]) -> Tensor:
     return loss_function(outputs["zone"], targets) + AUXILIARY_LOSS_WEIGHT * sum(
         loss_function(logits, targets) for name, logits in outputs.items() if name != "zone"
+    )
+
+
+def _validation_loss(logits: Tensor, zones: Tensor, zone_matrix: Tensor) -> Tensor:
+    log_probabilities = logits.log_softmax(dim=1)
+    class_weights = zone_matrix.T[zones]
+    log_zone_probabilities = torch.logsumexp(log_probabilities + class_weights.log(), dim=1)
+    # Give a finite loss to a validation zone with no fit class.
+    return -log_zone_probabilities.masked_fill(~class_weights.any(dim=1), log(1e-7)).mean()
+
+
+def _validation_scheduler(optimizer: torch.optim.Optimizer, patience: int):
+    # The scheduler reduces the rate when the number of bad epochs exceeds its patience.
+    return torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, factor=0.5, patience=max(patience // 2, 1) - 1, threshold=1e-4, threshold_mode="abs", eps=0
     )
 
 
@@ -228,6 +253,7 @@ def fit_cnn(
 
     The validation loss uses zone probabilities for the main and auxiliary outputs. This also
     works when validation holds out points that have no training class.
+    Calling `torch.set_num_threads` changes the thread count for the whole process.
     """
     fit_rows, validation_rows = np.asarray(fit_rows), np.asarray(validation_rows)
     fit_targets, validation_zones = np.asarray(fit_targets), np.asarray(validation_zones)
@@ -235,6 +261,8 @@ def fit_cnn(
         raise ValueError("supply one target per fit or validation row")
     if not len(fit_rows) or not len(validation_rows) or min(epochs, patience, threads) < 1:
         raise ValueError("fit and validation rows, epochs, patience and threads must be nonempty or positive")
+    if np.intersect1d(fit_rows, validation_rows).size:
+        raise ValueError("fit and validation rows must be disjoint")
     if not np.issubdtype(fit_targets.dtype, np.integer) or not np.issubdtype(validation_zones.dtype, np.integer):
         raise ValueError("fit targets and validation zones must be integers")
     class_ids, targets = np.unique(fit_targets, return_inverse=True)
@@ -244,8 +272,9 @@ def fit_cnn(
 
     torch.set_num_threads(threads)
     torch.manual_seed(seed)
-    rng = np.random.default_rng(seed)
-    augmentation_rng = np.random.default_rng(seed)
+    shuffle_seed, augmentation_seed = np.random.SeedSequence(seed).spawn(2)
+    shuffle_rng = np.random.default_rng(shuffle_seed)
+    augmentation_rng = np.random.default_rng(augmentation_seed)
     tensors = tensor_inputs(inputs)
     model = TouchwoodCNN(
         boards,
@@ -256,20 +285,14 @@ def fit_cnn(
         n_handcrafted=tensors["handcrafted"].shape[1] if "handcrafted" in tensors else 0,
     )
     optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate, eps=1e-7)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer, factor=0.5, patience=max(patience // 2, 1) - 1, threshold=1e-4, threshold_mode="abs", eps=0
-    )
+    scheduler = _validation_scheduler(optimizer, patience)
     targets = torch.as_tensor(targets, dtype=torch.long)
     validation_targets = torch.as_tensor(validation_zones, dtype=torch.long)
-
-    def validation_loss(logits: Tensor, zones: Tensor) -> Tensor:
-        probabilities = logits.softmax(dim=1) @ zone_matrix
-        return F.nll_loss(probabilities.clamp_min(1e-7).log(), zones)
 
     best_accuracy = -1.0
     for epoch in range(1, epochs + 1):
         model.train()
-        order = rng.permutation(len(fit_rows))
+        order = shuffle_rng.permutation(len(fit_rows))
         for start in range(0, len(order), CNN_BATCH_SIZE):
             selected = order[start : start + CNN_BATCH_SIZE]
             rows = fit_rows[selected]
@@ -290,7 +313,9 @@ def fit_cnn(
                 rows = validation_rows[start : start + CNN_BATCH_SIZE]
                 zones = validation_targets[start : start + len(rows)]
                 outputs = model({name: values[rows] for name, values in tensors.items()})
-                validation_total += _loss(outputs, zones, validation_loss).item() * len(rows)
+                validation_total += _loss(
+                    outputs, zones, lambda logits, zones: _validation_loss(logits, zones, zone_matrix)
+                ).item() * len(rows)
                 scores = outputs["zone"].softmax(dim=1) @ zone_matrix
                 correct += (scores.argmax(dim=1) == zones).sum().item()
         accuracy = correct / len(validation_rows)
