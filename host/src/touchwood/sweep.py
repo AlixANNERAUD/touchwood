@@ -171,6 +171,8 @@ class Plan:
     cnn_widths: tuple[float, ...] | None = None
     cnn_learning_rates: tuple[float, ...] | None = None
     cnn_backend: str = DEFAULT_CNN_BACKEND
+    # Store the class scores of every test tap in the result files. This does not change the work list.
+    save_scores: bool = False
 
     def __post_init__(self) -> None:
         if self.cnn_backend not in CNN_BACKENDS:
@@ -724,6 +726,21 @@ def shrunk_covariance(windows: np.ndarray) -> np.ndarray:
     return (1.0 - RIEMANN_SHRINKAGE) * covariance + (RIEMANN_SHRINKAGE * covariance + RIEMANN_FLOOR) * identity
 
 
+def tap_numbers(raw: dict) -> np.ndarray:
+    """Position of each tap within its take (session, take label and take stamp), counted from 0.
+
+    The count runs over the taps that the loader returned, before the condition and confidence filters.
+    So the number of a tap does not change with the filters of a sweep.
+    """
+    count: dict[tuple, int] = defaultdict(int)
+    numbers = np.zeros(len(raw["y"]), dtype=int)
+    take = zip(*(np.asarray(raw.get(key, [""] * len(raw["y"]))) for key in ("group", "take_label", "take_stamp")))
+    for row, key in enumerate(take):
+        numbers[row] = count[key]
+        count[key] += 1
+    return numbers
+
+
 class Dataset:
     """The recordings of all taps, with the handcrafted features computed once.
 
@@ -769,6 +786,7 @@ class Dataset:
                     f"unknown {description} conditions: {', '.join(unknown_conditions)}. "
                     f"Available conditions after aliases: {', '.join(sorted(available))}"
                 )
+        raw = {**raw, "tap_number": tap_numbers(raw)}
         selected = effective != "none" if conditions is None else np.isin(effective, conditions)
         extra = np.isin(effective, train_extra_conditions)
         if (selected & extra).any():
@@ -1091,6 +1109,7 @@ class ScoredPrediction:
     labels: np.ndarray
     classes: np.ndarray
     scores: np.ndarray | None
+    kind: str = "probability"  # or "decision_function": margins of the linear SVM
 
 
 def sklearn_fit_predict(
@@ -1119,13 +1138,15 @@ def sklearn_fit_predict(
     if not return_scores:
         return labels
     scores = None
+    kind = "probability"
     if hasattr(estimator, "predict_proba"):
         scores = estimator.predict_proba(test_matrix)
     elif hasattr(estimator, "decision_function"):
         scores = estimator.decision_function(test_matrix)
         if scores.ndim == 1:
             scores = np.column_stack((-scores, scores))
-    return ScoredPrediction(labels, estimator.classes_, scores)
+        kind = "decision_function"
+    return ScoredPrediction(labels, estimator.classes_, scores, kind)
 
 
 def limit_tensorflow_threads() -> None:
@@ -1596,6 +1617,39 @@ def select_parameters(
     return results[best]["parameters"], results[best]["accuracy"], results, len(folds)
 
 
+SCORE_DECIMALS = 4
+
+
+def tap_scores(dataset: Dataset, data: ConfigurationData, test: np.ndarray, scored: ScoredPrediction) -> dict:
+    """The class scores of the test taps, with the identity of each tap, as columns for the result file.
+
+    `scores` has one column for each zone, in zone order, rounded to `SCORE_DECIMALS` decimals. A zone that the
+    training part does not contain has the probability 0, or, for decision values, the row minimum minus 1.
+    `score_kind` is `probability` or `decision_function` (the linear SVM gives margins, not probabilities).
+    The files store the scores of every test tap, not only of the taps of a pair.
+    A tap is identified by its session, take label, take stamp and number within the take, with its tap point.
+    `tap_pair` is the pair number of the tap within its take, or -1 (see `Dataset._find_pairs`).
+    """
+    raw = dataset.raw
+    kind = scored.kind
+    zone_scores = np.zeros((len(test), data.n_zones))
+    if kind == "decision_function":
+        zone_scores[:] = (scored.scores.min(axis=1) - 1.0)[:, None]
+    zone_scores[:, scored.classes] = scored.scores
+    return {
+        "score_kind": kind,
+        "n_zones": data.n_zones,
+        "session": dataset.sessions[test].tolist() if dataset.sessions.shape == (dataset.taps,) else [""] * len(test),
+        "take_label": np.asarray(raw.get("take_label", np.full(dataset.taps, "")))[test].tolist(),
+        "take_stamp": np.asarray(raw.get("take_stamp", np.full(dataset.taps, "")))[test].tolist(),
+        "tap": raw["tap_number"][test].tolist(),
+        "point": [dataset.labels[p] for p in dataset.point[test]],
+        "tap_pair": np.asarray(raw.get("tap_pair", np.full(dataset.taps, -1)))[test].astype(int).tolist(),
+        "zone": data.y[test].tolist(),
+        "scores": np.round(zone_scores, SCORE_DECIMALS).tolist(),
+    }
+
+
 def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
     """Choose hyperparameters on the training part, then score the test taps."""
     started = time.perf_counter()
@@ -1650,9 +1704,11 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         "single_tap_accuracy_on_pairs": None,
         "double_tap_skip_reason": "no complete pairs in the test set",
     }
-    if len(pairs):
+    scored = None
+    if len(pairs) or plan.save_scores:
         scored = learner(data, parameters, train, test, unit.seed, plan, return_scores=True)
         prediction = scored.labels
+    if len(pairs):
         if scored.scores is not None:
             combined = scored.classes[scored.scores[pairs].mean(axis=1).argmax(axis=1)]
             double_tap.update(
@@ -1662,8 +1718,11 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
             )
         else:
             double_tap["double_tap_skip_reason"] = "model provides no class scores"
-    else:
+    elif scored is None:
         prediction = learner(data, parameters, train, test, unit.seed, plan)
+    score_fields = {}
+    if plan.save_scores:
+        score_fields["test_scores"] = None if scored.scores is None else tap_scores(dataset, data, test, scored)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)  # zones absent from the test fold
         balanced = balanced_accuracy_score(truth, prediction)
@@ -1705,6 +1764,7 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         "host": platform.node(),
         **holdout_fields,
         **double_tap,
+        **score_fields,
     }
 
 
@@ -1820,7 +1880,7 @@ def _work(unit: Unit) -> tuple[str, float, str | None]:
     try:
         path = unit.path(_WORKER.output)
         result = read_result(path)
-        if result is None:
+        if result is None or not has_required_scores(result, _WORKER.plan):
             # Configure inter-operation threads before the worker first uses PyTorch.
             if (
                 unit.configuration.model in CNN_MODELS
@@ -1848,6 +1908,11 @@ class RunReport:
     not_started: int = 0
 
 
+def has_required_scores(result: dict, plan: Plan | None) -> bool:
+    """False if the plan asks for the test scores and the result file has none (a file from before the option)."""
+    return plan is None or not plan.save_scores or "test_scores" in result
+
+
 def pending_units(
     units: list[Unit], output: Path, *, tap_selection: dict | None = None, plan: Plan | None = None
 ) -> tuple[list[Unit], int]:
@@ -1855,7 +1920,8 @@ def pending_units(
 
     A file that is partial or corrupt does not count: its unit runs again.
     Every readable result in the output folder must use the requested tap selection.
-    CNN results must also use the requested grid and backend.
+    CNN results must also use the requested grid and backend. With `plan.save_scores`, a result without
+    the test scores does not count: its unit runs again and replaces the file.
     """
     selection = tap_selection_options(tap_selection or {})
     completed = set()
@@ -1865,7 +1931,8 @@ def pending_units(
             check_result_tap_selection(path, result, selection)
             check_result_cnn_grid(path, result, plan)
             check_result_cnn_backend(path, result, plan)
-            completed.add(path)
+            if has_required_scores(result, plan):
+                completed.add(path)
     todo = [unit for unit in units if unit.path(output) not in completed]
     return todo, len(units) - len(todo)
 
