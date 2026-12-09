@@ -1349,3 +1349,18 @@ def test_the_cnn_fit_taps_cover_every_zone_of_a_reduced_training_set(dataset):
             plain_fit, _ = S.inner_folds(data.y, data.groups, subset, S.CNN_VALIDATION_FOLDS, seed)[0]
             repaired += set(data.y[plain_fit]) != set(data.y[subset])
     assert repaired  # the plain split loses a zone in some units: the test covers the repair
+
+
+def test_combining_sessions_fills_a_missing_window_start_time_with_nan():
+    def session(boards, count):
+        raw = {"y": np.zeros(count, dtype=int), "group": np.full(count, "-".join(boards))}
+        for board in boards:
+            raw[f"audio_{board}"] = np.zeros((count, 4))
+            raw[f"t_{board}"] = np.arange(count, dtype=float)
+            raw[f"ws_{board}"] = np.arange(count, dtype=float) - 5.0
+        return raw, ["p00_00"]
+
+    raw, _ = S.combine_recordings([session(("A",), 3), session(("A", "D"), 2)])
+    assert np.isnan(raw["t_D"][:3]).all() and np.isnan(raw["ws_D"][:3]).all()
+    assert raw["ws_D"][3:] == pytest.approx([-5.0, -4.0])
+    assert raw["ws_A"].tolist() == [-5.0, -4.0, -3.0, -5.0, -4.0]

@@ -140,3 +140,16 @@ def test_window_start_times_need_sync_frames(tmp_path):
     raw, _ = load_recordings(tmp_path)
     assert np.isfinite(raw["t_A"]).all()  # the host arrival time is available ...
     assert np.isnan(raw["ws_A"]).all() and np.isnan(raw["ws_B"]).all()  # ... but too coarse for a waveform delay
+
+
+def test_window_start_times_include_the_margin(tmp_path):
+    rng = np.random.default_rng(0)
+    a = board_arrays(rng, start_ms=0.0, timer_ppm=+40, taps=TAP_SECONDS, delay_ms=0.0)
+    b = board_arrays(rng, start_ms=120.0, timer_ppm=-25, taps=TAP_SECONDS, delay_ms=1.5)
+    write_take(tmp_path, "s1", "p00_00", "101010", {"A": a, "B": b})
+    margin = 32  # samples on each side of the window
+    raw, _ = load_recordings(tmp_path, audio_margin=margin)
+    assert raw["audio_A"].shape[1] == 800 + 2 * margin
+    # The window starts 80 samples (5 ms) plus the margin (2 ms) before the onset.
+    for board in "AB":
+        assert raw[f"t_{board}"] - raw[f"ws_{board}"] == pytest.approx(5.0 + margin / 16, abs=0.04)

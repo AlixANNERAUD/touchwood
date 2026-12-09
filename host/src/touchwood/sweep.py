@@ -610,7 +610,7 @@ def combine_recordings(recordings: list[tuple[dict, list[str]]]) -> tuple[dict, 
             "take_label": "",
             "take_stamp": "",
             "tap_pair": -1,
-        }.get(key, np.nan if key.startswith("t_") else 0)
+        }.get(key, np.nan if key.startswith(("t_", "ws_")) else 0)
         dtype = None if isinstance(fill, str) else example.dtype
         raw[key] = np.concatenate(
             [

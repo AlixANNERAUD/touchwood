@@ -1,7 +1,7 @@
 """Compare the delay between boards from onsets and from cross-correlation, on one recorded session.
 
     uv run python scripts/delay_quality.py --data data/raw --session 20261208_table1_s2 \\
-        --condition knuckle --condition-alias finger=knuckle
+        --condition knuckle --condition-alias finger=knuckle --output ~/results/delays
 
 The script needs a session whose boards share one clock (USB start-of-frame synchronisation).
 For every pair of boards it computes, for each tap:
@@ -31,9 +31,16 @@ The continuous takes (`sequence_*`, labelled with refined fractional-sample onse
 takes (onsets from the energy detector, 2 ms steps) are reported apart, because their onset delays
 have different errors.
 
+Result on session 20261208_table1_s2 (1498 knuckle taps of the continuous takes, mean over the 6
+pairs): the onset delays have a robust within-point spread of 0.076 ms, a ratio of 10.7, a correlation
+of 0.91 and 1.6 % gross errors. The best cross-correlation (plain, cropped) has 0.143 ms, a ratio of
+7.5, a correlation of 0.60 and 31 % gross errors. The phase transform is the worst. The plate is
+dispersive, the signal has almost no energy above 2 kHz, and the correlation has ambiguous peaks. The
+sweep therefore does not use these delays. See `touchwood.delays`.
+
 Output (to stdout and to --output): `delay_quality.md`, `delay_quality.csv` and one figure per method
 for the pairs of --figure-pairs: the mean delay of each tap point on the 16 x 8 grid, and the
-within-point spread. The output folder must not be inside the repository.
+within-point spread. --output is required and must be outside the repository.
 """
 
 from __future__ import annotations
@@ -86,11 +93,15 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument(
         "--output",
+        required=True,
         type=Path,
-        default=Path.home() / ".cache" / "touchwood-scratch" / "delays",
-        help="folder for the report, the CSV file and the figures",
+        help="folder for the report, the CSV file and the figures (outside the repository)",
     )
-    return parser.parse_args()
+    arguments = parser.parse_args()
+    repository = Path(__file__).resolve().parents[2]
+    if arguments.output.resolve().is_relative_to(repository):
+        parser.error(f"--output must be outside the repository {repository}: the results are not versioned")
+    return arguments
 
 
 def load_taps(arguments: argparse.Namespace) -> dict:

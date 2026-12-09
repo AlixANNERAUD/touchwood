@@ -23,6 +23,29 @@ Three correlators are available (`METHODS`):
 
 The features use no label, so the delays can be computed once for the whole dataset before the
 cross-validation.
+
+Result: these delays are not better than the onset delays, and the sweep does not use them. The
+measurement is `scripts/delay_quality.py` on session 20261208_table1_s2 (1498 knuckle taps of the
+continuous takes, 4 boards, mean over the 6 board pairs):
+
+    delay                          robust within   ratio   corr   gross
+    onset (refined onsets)             0.076 ms     10.7    0.91    1.6 %
+    best correlation (xcorr, crop)     0.143 ms      7.5    0.60   31 %
+    phat (worst)                       0.484 ms      2.3    0.56   41 %
+
+"Robust within" is the spread of the delay over the taps of one point (median absolute deviation).
+"Ratio" is the spread between points divided by that spread. "Corr" is the correlation with the
+difference of the distances to the two boards. "Gross" is the share of taps more than 0.5 ms from
+the median of their point. The reasons:
+
+- The table is a dispersive plate. The waveforms at two distances are not shifted copies of each
+  other, so the correlation has several close peaks. About 40 % of the taps have a second peak that
+  is at least 0.8 of the first one.
+- The microphone signal has almost no energy above 2 kHz (99.5 % of the power is below it). The
+  phase transform gives the same weight to every bin, so it amplifies the empty bins. It is the
+  worst method.
+- A search limited to 0.15 ms around the onset delay removes the ambiguity but gives 0.105 ms robust
+  spread. The onset delays give 0.091 ms on the same taps (all 1665 knuckle taps, exploratory run).
 """
 
 from __future__ import annotations
@@ -45,8 +68,11 @@ PHAT_FLOOR = 1e-3  # share of the largest cross-spectrum magnitude below which P
 TAPER_ALPHA = 0.1  # the Tukey taper acts on 5 percent of the window at each end only
 CHUNK = 128  # taps per block of the computation, to bound the memory
 
-# Board positions in cm from the far left corner of the table (host/DATASET.md). A, B and C keep
-# their place in every session. D exists from the second session.
+# Board positions in cm from the far left corner of the table. They must match the table of board
+# positions in host/DATASET.md (section 2). That table is prose: no code module holds the positions
+# in one place (`scripts/board_layout.py` and `scripts/label_sequence.py` take their own). Change
+# these values when the table changes. A, B and C keep their place in every session. D exists from
+# the second session.
 BOARD_POSITIONS_CM = {"A": (30.0, 70.0), "B": (140.0, 60.0), "C": (50.0, 10.0), "D": (110.0, 10.0)}
 
 
