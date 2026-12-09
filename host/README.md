@@ -126,8 +126,8 @@ float model on 325 taps. LiteRT itself agrees with the float model on 324 taps.
 nanoglia is not bit-exact with LiteRT on the convolutions. The first `CONV_2D` /
 `DEPTHWISE_CONV_2D` already differs: on the first differing tap, 6 of the 12672 output
 values of the first depthwise convolution of the audio encoder differ by one int8 step.
-The difference reaches 2 steps deeper in the audio encoder, where earlier steps
-accumulate. `AVERAGE_POOL_2D` adds no difference of its own (its outputs differ only where
+In some intermediate tensors of the audio encoder, earlier differences accumulate to 2
+steps. At the output of each encoder, the difference is at most 1 step. `AVERAGE_POOL_2D` adds no difference of its own (its outputs differ only where
 a pooled input already differed), `RESHAPE` only copies, and the head
 (`FULLY_CONNECTED` then `SOFTMAX`) is bit-exact. LiteRT gives the same outputs with and
 without its XNNPACK delegate here. The difference is therefore between the CMSIS-NN int8
