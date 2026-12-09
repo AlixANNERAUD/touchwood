@@ -240,12 +240,14 @@ def test_a_small_run_writes_every_unit_and_the_report(transfer, tmp_path):
     assert f"{len(tasks)} already done, 0 to run" in messages[0]
 
 
-def test_check_setup_stops_on_other_draws(transfer, tmp_path):
-    setup = {"data": "data/raw", "quick": False, "draws": 10, "shots": [1, 2], "weights": [1.0]}
+def test_check_setup_stops_on_other_draws_or_seeds(transfer, tmp_path):
+    setup = {"data": "data/raw", "quick": False, "draws": 10, "shots": [1, 2], "weights": [1.0], "reference_seeds": 3}
     transfer.check_setup(tmp_path, setup)
     transfer.check_setup(tmp_path, dict(setup))
     with pytest.raises(ValueError, match="draws"):
         transfer.check_setup(tmp_path, {**setup, "draws": 2})
+    with pytest.raises(ValueError, match="reference_seeds"):
+        transfer.check_setup(tmp_path, {**setup, "reference_seeds": 1})
 
 
 def test_report_only_without_setup_returns_error(transfer, tmp_path, capsys):
