@@ -17,6 +17,10 @@ microphone and IMU, handcrafted features and time differences, 4 x 2 zones, knuc
 The methods change the feature matrix (see `transform_matrix`), then optionally add labelled taps of
 the target domain (few-shot calibration, see `draw_calibration`). The hyperparameters come from the
 inner folds of the sweep (`select_parameters`) on the source domain only, grouped by tap point.
+The domain statistics of the methods (medians, means and standard deviations) use every tap of the
+domain without labels, also the test taps of the target domain. This is a transductive setting: an
+installed device records unlabelled taps of the new session before the calibration. It is slightly
+optimistic, because the statistics also use taps that come later than a real calibration.
 The in-session reference is the cross-validation of the sweep, grouped by tap point, on the target
 domain alone.
 
@@ -704,7 +708,9 @@ def write_report(output: Path) -> Path:
             f"Data: `{setup['data']}`. Boards A, B and C, microphone and IMU, handcrafted features and time differences, "
             f"4 x 2 zones (chance level 12.5 %), knuckle taps (`finger=knuckle` for session 1). Models: {', '.join(models)}, "
             "with the pipelines of `touchwood.sweep`. The inner folds of the sweep choose the hyperparameters on the "
-            "source domain only."
+            "source domain only. The domain statistics of the methods use every tap of the target domain without "
+            "labels, also the test taps (transductive setting: an installed device records unlabelled taps of the "
+            "new session)."
         ),
         "",
         "Domains (eligible taps):",
@@ -877,7 +883,17 @@ def check_setup(output: Path, setup: dict) -> None:
     path = output / "setup.json"
     if path.exists():
         previous = json.loads(path.read_text())
-        keys = ("data", "quick", "shots", "weights", "exclude_guided", "inner_folds", "outer_folds")
+        keys = (
+            "data",
+            "quick",
+            "draws",
+            "shots",
+            "weights",
+            "reference_seeds",
+            "exclude_guided",
+            "inner_folds",
+            "outer_folds",
+        )
         changed = [k for k in keys if previous.get(k) != setup.get(k)]
         if changed:
             raise ValueError(f"{output} holds units with other options ({', '.join(changed)}): use a new --output")
@@ -889,7 +905,11 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parse_arguments(argv)
     output = arguments.output
     if arguments.report_only:
-        print(f"report: {write_report(output)}")
+        try:
+            print(f"report: {write_report(output)}")
+        except (OSError, ValueError) as error:
+            print(f"cannot write the report: {error}", file=sys.stderr)
+            return 2
         return 0
     plan = S.Plan.quick_plan() if arguments.quick else S.Plan()
     print(f"loading {arguments.data}", flush=True)

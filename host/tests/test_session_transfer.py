@@ -238,3 +238,16 @@ def test_a_small_run_writes_every_unit_and_the_report(transfer, tmp_path):
     messages = []
     transfer.run_tasks(tasks, 1, (experiment, plan, (1, 2), (1.0, 5.0), tmp_path), log=messages.append)
     assert f"{len(tasks)} already done, 0 to run" in messages[0]
+
+
+def test_check_setup_stops_on_other_draws(transfer, tmp_path):
+    setup = {"data": "data/raw", "quick": False, "draws": 10, "shots": [1, 2], "weights": [1.0]}
+    transfer.check_setup(tmp_path, setup)
+    transfer.check_setup(tmp_path, dict(setup))
+    with pytest.raises(ValueError, match="draws"):
+        transfer.check_setup(tmp_path, {**setup, "draws": 2})
+
+
+def test_report_only_without_setup_returns_error(transfer, tmp_path, capsys):
+    assert transfer.main(["--report-only", "--output", str(tmp_path / "missing")]) == 2
+    assert "cannot write the report" in capsys.readouterr().err
