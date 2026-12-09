@@ -28,7 +28,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .model import AUDIO_LEN, IMU_AXES, IMU_LEN
+from .features import AUDIO_LEN, IMU_AXES, IMU_LEN
+from .features import AUDIO_RATE_HZ as FS
+from .features import LOGE_SCALE as LOGE_SCALE  # noqa: PLC0414 - public export
+from .features import prepare as prepare  # noqa: PLC0414 - public export
 from .sync import BLOCK, align, fit_take, lower_envelope_fit, usable
 from .taps import (
     CONFIDENCE_LEVELS,
@@ -41,37 +44,8 @@ from .taps import (
     match_onsets,
 )
 
-FS = 16_000
 PRE = round(TAP_PRE_SECONDS * FS)
 IMU_PRE = 4  # IMU samples kept before the audio onset
-LOGE_SCALE = 4.5  # log10(32768) ≈ 4.5, maps the log peak of an int16 window to ~[0, 1]
-
-
-def prepare(raw: dict, boards: tuple[str, ...], use_imu: bool, imu_scale: float = 1.0) -> dict:
-    """Raw dataset -> model inputs. The firmware must apply exactly the same transform.
-
-    - Audio is normalised **per board** by its own peak, so each board can run its encoder alone
-      (split computing). The peak itself is kept as a separate log-energy feature (`loge_b`):
-      the head sees the energy *ratio* between boards, which a shared normalisation would
-      otherwise need both boards' raw data to compute.
-    - IMU keeps its physical scale (one global constant), since amplitude carries information.
-    """
-    if use_imu:
-        for board in boards:
-            if f"imu_{board}" in raw and not np.isfinite(raw[f"imu_{board}"]).all():
-                raise ValueError(f"imu_{board} contains a non-finite window; filter invalid taps before prepare")
-        if "imu_valid" in raw and not np.asarray(raw["imu_valid"], dtype=bool).all():
-            raise ValueError("raw data contains invalid IMU taps; filter them before prepare")
-    inputs = {}
-    for b in boards:
-        a = raw[f"audio_{b}"].astype(np.float32)
-        a = a - a.mean(axis=1, keepdims=True)
-        peak = np.abs(a).max(axis=1, keepdims=True) + 1e-6
-        inputs[f"audio_{b}"] = (a / peak)[:, None, :, None]
-        inputs[f"loge_{b}"] = (np.log10(peak + 1.0) / LOGE_SCALE).astype(np.float32)
-        if use_imu and f"imu_{b}" in raw:
-            inputs[f"imu_{b}"] = (raw[f"imu_{b}"].astype(np.float32) / imu_scale)[:, None, :, :]
-    return inputs
 
 
 def subset(d: dict, idx: np.ndarray) -> dict:

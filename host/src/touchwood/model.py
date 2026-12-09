@@ -16,9 +16,8 @@ from __future__ import annotations
 import keras
 from keras import layers
 
-AUDIO_LEN = 800  # 50 ms @ 16 kHz
-IMU_LEN = 100  # ~100 ms @ ~1 kHz
-IMU_AXES = 6
+from .features import AUDIO_LEN, IMU_AXES, IMU_LEN
+
 AUDIO_EMB = 32
 IMU_EMB = 16
 

@@ -197,10 +197,16 @@ def _validation_loss(logits: Tensor, zones: Tensor, zone_matrix: Tensor) -> Tens
     return -log_zone_probabilities.masked_fill(~class_weights.any(dim=1), log(1e-7)).mean()
 
 
-def _validation_scheduler(optimizer: torch.optim.Optimizer, patience: int):
+def _validation_scheduler(optimizer: torch.optim.Optimizer, patience: int, mode: str = "min"):
     # The scheduler reduces the rate when the number of bad epochs exceeds its patience.
     return torch.optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer, factor=0.5, patience=max(patience // 2, 1) - 1, threshold=1e-4, threshold_mode="abs", eps=0
+        optimizer,
+        mode=mode,
+        factor=0.5,
+        patience=max(patience // 2, 1) - 1,
+        threshold=1e-4,
+        threshold_mode="abs",
+        eps=0,
     )
 
 
@@ -243,6 +249,7 @@ def fit_cnn(
     epochs: int = CNN_EPOCHS,
     patience: int = CNN_PATIENCE,
     threads: int = 1,
+    reduce_on_zone_accuracy: bool = False,
 ) -> TrainingResult:
     """Train on one CPU worker. Restore the first epoch with the best zone accuracy.
 
@@ -251,8 +258,8 @@ def fit_cnn(
     are indexed by class identifier. A matrix uses one column per zone. Use n_zones to retain empty
     trailing zones with an index map.
 
-    The validation loss uses zone probabilities for the main and auxiliary outputs. This also
-    works when validation holds out points that have no training class.
+    The learning rate follows validation loss by default. For point targets, use
+    `reduce_on_zone_accuracy` to follow validation zone accuracy instead.
     Calling `torch.set_num_threads` changes the thread count for the whole process.
     """
     fit_rows, validation_rows = np.asarray(fit_rows), np.asarray(validation_rows)
@@ -285,7 +292,7 @@ def fit_cnn(
         n_handcrafted=tensors["handcrafted"].shape[1] if "handcrafted" in tensors else 0,
     )
     optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate, eps=1e-7)
-    scheduler = _validation_scheduler(optimizer, patience)
+    scheduler = _validation_scheduler(optimizer, patience, mode="max" if reduce_on_zone_accuracy else "min")
     targets = torch.as_tensor(targets, dtype=torch.long)
     validation_targets = torch.as_tensor(validation_zones, dtype=torch.long)
 
@@ -313,13 +320,13 @@ def fit_cnn(
                 rows = validation_rows[start : start + CNN_BATCH_SIZE]
                 zones = validation_targets[start : start + len(rows)]
                 outputs = model({name: values[rows] for name, values in tensors.items()})
-                validation_total += _loss(
-                    outputs, zones, lambda logits, zones: _validation_loss(logits, zones, zone_matrix)
-                ).item() * len(rows)
+                if not reduce_on_zone_accuracy:
+                    loss = _loss(outputs, zones, lambda logits, zones: _validation_loss(logits, zones, zone_matrix))
+                    validation_total += loss.item() * len(rows)
                 scores = outputs["zone"].softmax(dim=1) @ zone_matrix
                 correct += (scores.argmax(dim=1) == zones).sum().item()
         accuracy = correct / len(validation_rows)
-        scheduler.step(validation_total / len(validation_rows))
+        scheduler.step(accuracy if reduce_on_zone_accuracy else validation_total / len(validation_rows))
         if accuracy > best_accuracy:
             best_accuracy, best_epoch = accuracy, epoch
             best_weights = deepcopy(model.state_dict())

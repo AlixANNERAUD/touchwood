@@ -37,6 +37,8 @@ The handcrafted features are in `src/touchwood/features.py`. The hybrid models s
 
 The point models learn one class per 10 cm square in the fit taps. The main and auxiliary classifiers learn the same point labels. The zone score is the sum of the probabilities for its fit points. The zone with the highest score is the prediction. Early stopping and learning-rate reduction use zone accuracy on the validation taps.
 
+The CNN uses PyTorch by default. Use `--cnn-backend keras` for a comparison or to continue an older Keras sweep. Each result records the selected backend in `cnn_backend`. A CNN result without that field uses Keras. The sweep checks existing CNN results when you resume. The summary requires one backend across all CNN results that it merges.
+
 Use `--cnn-widths 1,1.5,2 --cnn-learning-rates 0.003,0.01` to replace both lists for every CNN model. You can also replace one list. The default widths are 0.5 and 1.0, or 0.5 with `--quick`. The default learning rates are 0.001 and 0.003 in both modes. Each result records the grid in `cnn_grid`. The sweep checks the grid of existing CNN results when you resume. The summary requires the same grid in all CNN results that it merges. Older files use the default grid for their mode.
 
 `riemann` uses, for each board, the covariance matrix of a time-delay embedding of the microphone window (8 lags, so 8 x 8) and the covariance matrix of the 6 axes of the IMU window (6 x 6). It removes the mean of each window first. No covariance crosses two boards or two sensors. The shrinkage is very small (1e-6), with the diagonal of the matrix as its target: the eigenvalues of the audio matrices go down to a few millionths of their mean, and a larger shrinkage would erase them. A reference matrix, the log-Euclidean mean of the training taps of each fit, maps each matrix to a vector: the upper triangle of `log(R^-1/2 C R^-1/2)` (the tangent space at `R`). The vectors and the time differences then go to logistic regression.
@@ -130,7 +132,7 @@ On the cluster, the repository is in `~/touchwood` and the environment is in `~/
 cd ~/touchwood
 git pull
 cd host
-~/.local/bin/uv sync
+~/.local/bin/uv sync --extra cpu
 ```
 
 Check the work list without running it:
@@ -152,7 +154,7 @@ cd ~/touchwood/host
 sbatch cluster/sweep.slurm --data data/raw --output ~/sweep/run1
 ```
 
-The job uses 2 nodes with 192 cores each. Each node runs one shard of the work list with 192 worker processes. Each worker uses one thread. The job asks for 2500 MB per CPU, 480 GB per node (see "Memory"). Every option after the script name goes to `sweep.py`. Add `--zones 4x2,8x4,16x8` to test more zone grids.
+The job uses 2 nodes with 192 cores each. Each node runs one shard of the work list with 192 worker processes. Each worker uses one thread. The job asks for 3500 MB per CPU, 672 GB per node (see "Memory"). Every option after the script name goes to `sweep.py`. Add `--zones 4x2,8x4,16x8` to test more zone grids.
 
 A later job on the same `--output` folder can add work: more `--seeds`, `--models`, `--zones`, `--sensors`, `--time-differences` or `--train-fractions`. These are part of the unit key. Keep `--data`, `--outer-folds`, `--inner-folds`, `--cnn-epochs` and `--quick` as they were: they change the results but not the keys.
 
@@ -207,9 +209,17 @@ The held-out condition table reports the best and mean accuracy of complete conf
 
 ## Time estimate
 
-`--list` prints the number of units and an estimate. The estimate comes from `SECONDS_PER_FIT` in `src/touchwood/sweep.py`. The costs for the hybrid augmentation and point variants are estimates. The fit count reflects the requested CNN grid. After a first job, `--list` also prints the measured mean time of each model.
+`--list` prints the number of units and an estimate. The PyTorch estimate comes from `SECONDS_PER_FIT` in `src/touchwood/sweep.py`. The Keras estimate uses `KERAS_SECONDS_PER_FIT`. Both use the fit count from the requested CNN grid. After a first job, `--list` also prints the measured mean unit time for each model.
 
-Measured on a laptop (one thread per unit, synthetic dataset of 256 taps, grid 4 x 2, default options: 5 outer folds, 3 inner folds):
+### PyTorch fit estimates
+
+Laptop measurements used one thread, the 4 x 2 grid, width 1, learning rate 0.003 and the two recorded sessions filtered to `knuckle` with `finger=knuckle`. Each fit used one outer training fold of approximately 1328 taps. The four-board microphone fits took 11.7 s over three epochs for `cnn`, 13.6 s for `cnn_aug` and 10.8 s for `cnn_hybrid_points`. For `cnn_hybrid_aug` with four boards, both sensors and time differences, the two fits after worker warm-up averaged 87.4 s over eight epochs. The plain CNN supplies the hybrid estimate. The hybrid point fit supplies both point estimates.
+
+The estimate divides training time by the epoch count and by the sensor cost. Each board adds 1 for the microphone and 0.5 for the IMU. The estimate uses up to 40 epochs, the duration of one local hybrid parity fit. A smaller `--cnn-epochs` decreases the estimate. It uses a fixed allowance of 0.5 s per fit. Actual time also depends on the number of taps, CNN width and when training stops. The earlier cluster parity runs measured 70 to 97 s per PyTorch fit on their configurations. The laptop estimates do not predict cluster throughput.
+
+### Earlier Keras sweep measurements
+
+The following laptop measurements used one thread, 256 synthetic taps, a 4 x 2 grid, five outer folds and three inner folds.
 
 | Model | Seconds per unit |
 |---|---|
@@ -222,7 +232,7 @@ Measured on a laptop (one thread per unit, synthetic dataset of 256 taps, grid 4
 | `cnn_hybrid` | 65 (1 board, microphone), 123 (3 boards, microphone), 196 (3 boards, both sensors, time differences) |
 | `riemann` | 0.2 to 0.3 |
 
-A CNN unit with the training fraction 0.25 takes about three quarters of the time of the fraction 1: the build of the graph costs the same, and the early stop runs more epochs.
+In these Keras measurements, a CNN unit with the training fraction 0.25 took about three quarters of the time of the fraction 1. Graph tracing took the same time and early stopping took more epochs.
 
 | Work (all board subsets, sensors and time differences, 3 seeds) | Configurations | Units | `--list` estimate, one thread | `--list` estimate, 384 workers |
 |---|---|---|---|---|
@@ -231,37 +241,38 @@ A CNN unit with the training fraction 0.25 takes about three quarters of the tim
 | the learning-curve command below | 1485 | 22275 | 295 h | 46 min |
 | the learning-curve command below, in a folder that holds the first sweep | 1485 | 18315 to run | 229 h | 36 min |
 
-The cluster is slower than the estimate. In the first sweep (6732 units of `knn`, `rf`, `logreg`, `linsvm`, `cnn` and `cnn_aug`), the units took 185 hours on the cluster, 2.8 times the estimate of 67 hours. For the CNN models the factor was 2 to 4. With the measured times of that sweep, expect about 1.8 hours on 384 workers for the learning-curve command in the folder of the first sweep, and about 2.3 hours in an empty folder. These two values are extrapolations: `cnn_hybrid`, `riemann` and the smaller fractions did not run on the cluster yet. The longest CNN unit takes about 10 minutes there. `--list` prints the measured mean time of each model that has results in `--output`.
+In the first Keras sweep (6732 units of `knn`, `rf`, `logreg`, `linsvm`, `cnn` and `cnn_aug`), the units took 185 hours on the cluster, 2.8 times the estimate of 67 hours. For the CNN models the factor was 2 to 4. With the measured times of that sweep, expect about 1.8 hours on 384 workers for the learning-curve command in the folder of the first sweep, and about 2.3 hours in an empty folder. These two values are extrapolations: `cnn_hybrid`, `riemann` and the smaller fractions did not run on the cluster yet. The longest CNN unit in that sweep took about 10 minutes. `--list` prints the measured mean time of each model that has results in `--output`.
 
 The learning-curve command:
 
 ```sh
-sbatch cluster/sweep.slurm --data data/raw --output ~/sweep/run1 --zones 4x2,8x4 \
+sbatch cluster/sweep.slurm --data data/raw --output ~/sweep/run1 --zones 4x2,8x4 --cnn-backend keras \
     --models rf,logreg,cnn,cnn_aug,cnn_hybrid,riemann --train-fractions 0.25,0.5,0.75,1.0
 ```
 
 It leaves out 99 CNN configurations: the grid 8 x 4 with the fraction 0.25 (see "Learning curve"). Without `cnn_aug` at the fractions below 1, the work in the folder of the first sweep drops to about 1.3 hours on the cluster. To get this, run `cnn_aug` with the fraction 1 only, and the other models with all fractions, in two jobs.
 
-`--quick` runs 240 units on a laptop (3 boards, no IMU-only configuration, 3 outer folds, 1 seed). `--list` estimates about 41 minutes on one thread. The estimate is too low for the CNN with `--quick`: the measured mean time per unit was 73 s for `cnn` and 81 s for `cnn_aug` (30 epochs at most), against estimates of 23 s and 34 s. The other measured means are 0.1 s (`knn`), 2.0 s (`rf`), 0.2 s (`logreg`) and 0.15 s (`linsvm`).
+The earlier Keras run with `--quick` had 240 units (3 boards, no IMU-only configuration, 3 outer folds, 1 seed). The estimate was about 41 minutes on one thread. It was too low for the CNN fits. The measured mean time per unit was 73 s for `cnn` and 81 s for `cnn_aug` (30 epochs at most), against estimates of 23 s and 34 s. The other measured means are 0.1 s (`knn`), 2.0 s (`rf`), 0.2 s (`logreg`) and 0.15 s (`linsvm`).
 
 ## Memory
 
-The sweep loads TensorFlow only in the processes that need it: `touchwood.sweep` and `touchwood.features` do not import `touchwood.dataset` or `touchwood.model` at the top level. A test checks this. Resident memory of one worker process, measured on the laptop with the synthetic dataset (5 MB):
+Workers import the selected training library when they run a CNN unit. Input preparation also runs without either training library. The following laptop measurements used the earlier Keras path and a synthetic dataset of 5 MB.
 
 | Worker | Resident memory |
 |---|---|
-| Before the change: the import of `touchwood.dataset` loads TensorFlow | 684 MB |
-| Now, with a model of scikit-learn (no TensorFlow) | 172 MB |
-| After a CNN unit (3 boards, both sensors, time differences), peak | 1266 MB |
+| A scikit-learn worker | 172 MB |
+| Peak for a Keras worker (3 boards, both sensors, time differences) | 1266 MB |
 
 Keras and TensorFlow keep about 850 MB in a worker process after each CNN unit. `keras.backend.clear_session()` does not free it. On the laptop with the first session, a worker used 1.7 GB after one CNN unit and 6.0 GB after six. Job 3416440 ran out of memory after 15 minutes for this reason.
 
-The sweep runs units without CNNs first and reuses their workers. It then starts a separate pool for the CNN units. By default, the pool replaces each CNN worker after one unit. With `--workers 1`, CNN units run in spawned processes when worker replacement is enabled. Use `--units-per-worker` to change the limit or set it to 0 to keep workers for the full CNN phase. A new process costs about 2 seconds to start, while a CNN unit takes several minutes. With 192 workers and the default limit, peak memory is about 350 GB per node. Each worker also holds a copy of the dataset. The job asks for `--mem-per-cpu=3500M`, so 672 GB per node, below the 740 GB of a node. Check the peak with `sacct -j <jobid> --format=JobID,MaxRSS,ReqMem` after a job.
+On the laptop, one PyTorch worker started at 214 MiB of resident memory. After three successive `ABCD-both-time-4x2-cnn_hybrid_aug` units it used 587, 563 and 561 MiB. The units used the two recorded sessions filtered to knuckle taps, one width-1 fit per unit and eight epochs per fit. Resident memory levelled off in this run. The default still replaces workers because this measurement covers one configuration and no inner fits.
+
+The sweep runs units without CNNs first and reuses their workers. It then starts a separate pool for the CNN units. By default, the pool replaces each CNN worker after one unit. With `--workers 1`, CNN units run in spawned processes when worker replacement is enabled. Use `--units-per-worker` to change the limit or set it to 0 to keep workers for the full CNN phase. A new process costs about 2 seconds to start, while a CNN unit takes several minutes. With 192 Keras workers and the default limit, the first session used about 350 GB per node. Each worker also holds a copy of the dataset. The job asks for `--mem-per-cpu=3500M`, so 672 GB per node, below the 740 GB of a node. Check the peak with `sacct -j <jobid> --format=JobID,MaxRSS,ReqMem` after a job.
 
 ## Limitations
 
 - The IMU windows must have 100 samples for the CNN. The loader gives the length. The CNN crops or pads other lengths. The handcrafted features assume the nominal rate of 952 Hz (`IMU_RATE_HZ` in `src/touchwood/features.py`).
 - A tap without a shared time (NaN in `t_<board>`) gets the median time difference of the training taps for the handcrafted models and `riemann`, and zero (the mean) for the CNN models.
-- The CNN builds and traces a new model for each fit. This costs about 2 seconds per fit.
+- Keras builds and traces a new model for each fit. This costs about 2 seconds per fit.
 - The CNN trains with batches of 16 taps, at most 100 epochs (`--cnn-epochs`), and stops after 15 epochs without improvement on a validation set. The validation set is one fold of six of the training taps (about 17 percent), grouped by tap point and stratified by zone. If a zone has fewer than 6 taps in the training set, the number of folds is smaller and the validation set is larger. The training raises an error if even 2 folds are impossible. With batches of 32 and a patience of 10, the CNN stayed at chance level on 200 taps.
 - See "Cross-validation" for the limits of the grid 16 x 8, and "Learning curve" for the limits of the small training fractions.

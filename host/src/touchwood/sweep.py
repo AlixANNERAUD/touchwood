@@ -13,8 +13,8 @@ With a held-out session or condition, the inner folds and the CNN validation set
 
 The data access is in `load_raw`. It is the only function to change when the loader changes.
 
-Memory: this module does not import `touchwood.dataset` or `touchwood.model` at the top level,
-because they import TensorFlow. A worker process loads TensorFlow only when it runs a CNN unit.
+The data loader and feature preparation use NumPy. A worker imports a training backend
+when it runs a CNN unit.
 """
 
 from __future__ import annotations
@@ -25,12 +25,14 @@ import multiprocessing
 import os
 import platform
 import re
+import sys
 import time
 import warnings
 from collections import defaultdict
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
-from functools import cached_property
+from functools import cached_property, partial
+from importlib.util import find_spec
 from pathlib import Path
 from urllib.parse import quote
 
@@ -46,7 +48,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import LinearSVC
 
-from .features import audio_features, imu_features, time_differences
+from .features import AUDIO_LEN, IMU_LEN, LOGE_SCALE, audio_features, imu_features, prepare, time_differences
 from .taps import CONFIDENCE_LEVELS, confidence_mask
 
 POINT_GRID = (16, 8)  # columns and rows of the tap points (host/DATASET.md)
@@ -54,6 +56,8 @@ SENSORS = ("microphone", "imu", "both")
 DEFAULT_MODELS = ("knn", "rf", "logreg", "linsvm", "cnn", "cnn_aug", "cnn_hybrid", "riemann")
 MODELS = (*DEFAULT_MODELS, "cnn_hybrid_aug", "cnn_points", "cnn_hybrid_points")
 CNN_MODELS = ("cnn", "cnn_aug", "cnn_hybrid", "cnn_hybrid_aug", "cnn_points", "cnn_hybrid_points")
+CNN_BACKENDS = ("torch", "keras")
+DEFAULT_CNN_BACKEND = "torch"
 HYBRID_MODELS = ("cnn_hybrid", "cnn_hybrid_aug", "cnn_hybrid_points")
 AUGMENTED_MODELS = ("cnn_aug", "cnn_hybrid_aug")
 POINT_MODELS = ("cnn_points", "cnn_hybrid_points")
@@ -100,19 +104,27 @@ QUICK_GRIDS: dict[str, dict[str, list]] = {
     "riemann": {"C": [0.1, 10.0]},
 }
 
-# Seconds of one fit on one thread: (fixed part, part for each unit of `fit_scale`). Measured on a
-# laptop with the synthetic dataset and the default plan, see host/cluster/README.md. The CNN
-# values are for `CNN_EPOCHS` epochs. The fixed part of the CNN is the build and trace of the graph.
-# The hybrid augmentation and point variants use estimates from the related models.
+# One-thread fit times on a laptop. Each pair is a fixed cost and a cost per unit of `fit_scale`.
+# The PyTorch estimates use 40 training epochs, the length of the local hybrid parity fit.
+# See host/cluster/README.md for the measurements and extrapolation.
+TORCH_ESTIMATE_EPOCHS = 40
 SECONDS_PER_FIT = {
     "knn": (0.002, 0.0005),
     "rf": (0.14, 0.03),
     "logreg": (0.01, 0.001),
     "linsvm": (0.003, 0.005),
+    "riemann": (0.015, 0.001),
+    "cnn": (0.5, 38.0),
+    "cnn_aug": (0.5, 46.0),
+    "cnn_hybrid": (0.5, 38.0),
+    "cnn_hybrid_aug": (0.5, 73.0),
+    "cnn_points": (0.5, 36.0),
+    "cnn_hybrid_points": (0.5, 36.0),
+}
+KERAS_SECONDS_PER_FIT = {
     "cnn": (2.5, 2.6),
     "cnn_aug": (3.6, 3.8),
     "cnn_hybrid": (2.4, 2.6),
-    "riemann": (0.015, 0.001),
     "cnn_hybrid_aug": (3.8, 4.2),
     "cnn_points": (2.5, 2.8),
     "cnn_hybrid_points": (2.4, 2.8),
@@ -153,8 +165,11 @@ class Plan:
     test_condition: str | None = None
     cnn_widths: tuple[float, ...] | None = None
     cnn_learning_rates: tuple[float, ...] | None = None
+    cnn_backend: str = DEFAULT_CNN_BACKEND
 
     def __post_init__(self) -> None:
+        if self.cnn_backend not in CNN_BACKENDS:
+            raise ValueError(f"unknown CNN backend: {self.cnn_backend}")
         holdout = holdout_for(self.test_session, self.test_condition)
         if holdout is not None and self.train_fractions != (1.0,):
             raise ValueError(f"a held-out {holdout[0]} requires the full training set")
@@ -248,6 +263,14 @@ class TapSelectionMismatch(ValueError):
 
 class CNNGridMismatch(ValueError):
     """A result folder contains files written with a different CNN grid."""
+
+
+class CNNBackendMismatch(ValueError):
+    """A result folder contains files written with a different CNN backend."""
+
+
+class CNNBackendUnavailable(RuntimeError):
+    """The selected CNN backend is missing."""
 
 
 def tap_selection_options(metadata: dict) -> dict:
@@ -476,7 +499,11 @@ def estimate_seconds(unit: Unit, plan: Plan) -> float:
     configuration = unit.configuration
     fixed, per_scale = SECONDS_PER_FIT[configuration.model]
     if configuration.model in CNN_MODELS:
-        per_scale *= plan.cnn_epochs / CNN_EPOCHS
+        if plan.cnn_backend == "keras":
+            fixed, per_scale = KERAS_SECONDS_PER_FIT[configuration.model]
+            per_scale *= plan.cnn_epochs / CNN_EPOCHS
+        else:
+            per_scale *= min(plan.cnn_epochs, TORCH_ESTIMATE_EPOCHS) / TORCH_ESTIMATE_EPOCHS
     fits = len(parameter_combinations(configuration.model, plan)) * plan.inner_folds + 1
     zone_cost = ZONE_COST.get(configuration.zones, 1.0)
     if configuration.model in CNN_MODELS and zone_cost > 1.0:
@@ -534,7 +561,7 @@ def load_raw(source: str) -> tuple[dict, list[str]]:
     """
     if source == "synthetic":
         return synthetic_raw()
-    from . import dataset as dataset_module  # imports TensorFlow: only the process that loads the data needs it
+    from . import dataset as dataset_module
 
     root = Path(source)
     margins = {"audio_margin": AUGMENT_AUDIO_SHIFT_SAMPLES, "imu_margin": AUGMENT_IMU_SHIFT_SAMPLES}
@@ -1163,12 +1190,10 @@ def build_cnn(
 
 def cnn_imu_scale(data: ConfigurationData, train: np.ndarray) -> float:
     """One IMU scale for all boards, from the centred IMU windows of the training taps only."""
-    from . import model as M
-
     if not data.configuration.uses_imu:
         return 1.0
     windows = [
-        _center_window(np.asarray(data.dataset.raw[f"imu_{b}"]), M.IMU_LEN)[train] for b in data.configuration.boards
+        _center_window(np.asarray(data.dataset.raw[f"imu_{b}"]), IMU_LEN)[train] for b in data.configuration.boards
     ]
     return float(np.std(np.concatenate(windows))) or 1.0
 
@@ -1182,9 +1207,7 @@ def crop_windows(
     (centred) window. `shifts` maps `audio_<board>` and `imu_<board>` to one shift per tap, in
     samples; a key without a shift gets the centred window. A shift is clamped to the margin.
     """
-    from . import model as M
-
-    lengths = {"audio": M.AUDIO_LEN, "imu": M.IMU_LEN}
+    lengths = {"audio": AUDIO_LEN, "imu": IMU_LEN}
     out = {}
     for b in configuration.boards:
         for sensor, used in (("audio", configuration.uses_microphone), ("imu", configuration.uses_imu)):
@@ -1203,12 +1226,10 @@ def crop_windows(
 
 
 def cnn_model_inputs(windows: dict, configuration: Configuration, imu_scale: float) -> dict[str, np.ndarray]:
-    """Nominal-length windows -> model inputs, with the transform of `touchwood.dataset.prepare`."""
-    from . import dataset as dataset_module
-
+    """Convert nominal-length windows to model inputs."""
     boards = configuration.boards
     if configuration.uses_microphone:
-        return dataset_module.prepare(windows, boards, configuration.uses_imu, imu_scale)
+        return prepare(windows, boards, configuration.uses_imu, imu_scale)
     return {f"imu_{b}": (windows[f"imu_{b}"].astype(np.float32) / imu_scale)[:, None, :, :] for b in boards}
 
 
@@ -1263,8 +1284,6 @@ def augment_cnn_inputs(
 
     The synthetic dataset has no margin, so it gets no onset shift.
     """
-    from . import dataset as dataset_module
-
     configuration = data.configuration
     margins = {"audio": AUGMENT_AUDIO_SHIFT_SAMPLES, "imu": AUGMENT_IMU_SHIFT_SAMPLES}
     shifts = {
@@ -1299,9 +1318,7 @@ def augment_cnn_inputs(
                 batch[f"audio_{b}"] = audio * gain + noise
             else:
                 batch[f"audio_{b}"] = (audio + noise).astype(np.float32)
-                batch[f"loge_{b}"] = (
-                    batch[f"loge_{b}"] + (gain_db / 20.0 / dataset_module.LOGE_SCALE)[:, None]
-                ).astype(np.float32)
+                batch[f"loge_{b}"] = (batch[f"loge_{b}"] + (gain_db / 20.0 / LOGE_SCALE)[:, None]).astype(np.float32)
         if f"imu_{b}" in batch:
             imu = batch[f"imu_{b}"]
             mean = imu.mean(axis=2, keepdims=True)
@@ -1370,10 +1387,6 @@ def cnn_fit_predict(
     this: if it has not, the function raises `ValueError` and the sweep leaves the CNN out of
     such zone grids (see `cnn_exclusion`).
     """
-    import keras
-
-    limit_tensorflow_threads()
-    keras.utils.set_random_seed(seed)
     primary = data.dataset.primary[train]
     fit_rows, validation_rows = cnn_validation_split(data, train[primary], seed)
     if not primary.all():
@@ -1381,21 +1394,73 @@ def cnn_fit_predict(
         fit_rows = np.concatenate([fit_rows, extra_rows])
         train = np.concatenate([train[primary], extra_rows])
     inputs = cnn_inputs(data, train)
-    n_time = 0 if data.time is None else data.time.shape[1]
-    model_name = data.configuration.model
-    n_handcrafted = data.handcrafted.shape[1] if model_name in HYBRID_MODELS else 0
-    train_on_points = model_name in POINT_MODELS
-    labels = data.y
-    n_classes = data.n_zones
+    configuration = data.configuration
+    fit_targets = data.y[fit_rows]
+    validation_zones = data.y[validation_rows]
+    train_on_points = configuration.model in POINT_MODELS
+    class_to_zone = np.arange(data.n_zones)
     if train_on_points:
-        points = np.unique(data.dataset.point[fit_rows])
-        point_zones = data.dataset.zone_of_point(data.configuration.zones)[points]
-        labels = np.searchsorted(points, data.dataset.point)
-        n_classes = len(points)
-    model = build_cnn(data.configuration, n_time, n_classes, parameters["width"], n_handcrafted=n_handcrafted)
+        points, fit_targets = np.unique(data.dataset.point[fit_rows], return_inverse=True)
+        class_to_zone = data.dataset.zone_of_point(configuration.zones)[points]
+    augment = partial(augment_cnn_inputs, data, train) if configuration.model in AUGMENTED_MODELS else None
+
+    arguments = (inputs, fit_rows, validation_rows, test, fit_targets, validation_zones, class_to_zone)
+    if plan.cnn_backend == "torch":
+        from .torch_cnn import cnn_fit_predict as torch_fit_predict
+
+        scores = torch_fit_predict(
+            *arguments,
+            boards=configuration.boards,
+            sensors=configuration.sensors,
+            seed=seed,
+            n_zones=data.n_zones,
+            augment=augment,
+            epochs=plan.cnn_epochs,
+            reduce_on_zone_accuracy=train_on_points,
+            **parameters,
+        )
+    else:
+        scores = keras_fit_scores(
+            *arguments,
+            configuration=configuration,
+            seed=seed,
+            n_zones=data.n_zones,
+            augment=augment,
+            epochs=plan.cnn_epochs,
+            **parameters,
+        )
+    prediction = scores.argmax(axis=1)
+    return ScoredPrediction(prediction, np.arange(data.n_zones), scores) if return_scores else prediction
+
+
+def keras_fit_scores(
+    inputs,
+    fit_rows,
+    validation_rows,
+    test,
+    fit_targets,
+    validation_zones,
+    class_to_zone,
+    *,
+    configuration,
+    seed,
+    learning_rate,
+    width,
+    epochs,
+    n_zones,
+    augment,
+) -> np.ndarray:
+    import keras
+
+    limit_tensorflow_threads()
+    keras.utils.set_random_seed(seed)
+    n_time = inputs["time"].shape[1] if "time" in inputs else 0
+    n_handcrafted = inputs["handcrafted"].shape[1] if "handcrafted" in inputs else 0
+    train_on_points = configuration.model in POINT_MODELS
+    model = build_cnn(configuration, n_time, len(class_to_zone), width, n_handcrafted=n_handcrafted)
     names = ["zone", *[layer.name for layer in model.layers if layer.name.startswith("aux_")]]
     model.compile(
-        optimizer=keras.optimizers.Adam(parameters["learning_rate"]),
+        optimizer=keras.optimizers.Adam(learning_rate),
         loss={n: "sparse_categorical_crossentropy" for n in names},
         loss_weights={"zone": 1.0, **{n: 0.3 for n in names if n != "zone"}},
         metrics=None if train_on_points else {"zone": ["accuracy"]},
@@ -1407,8 +1472,8 @@ def cnn_fit_predict(
     def pick(rows):
         return {k: v[rows] for k, v in inputs.items()}
 
-    def targets(rows):
-        return {n: labels[rows] for n in names}
+    def targets(labels):
+        return dict.fromkeys(names, labels)
 
     callbacks = []
     if train_on_points:
@@ -1419,8 +1484,8 @@ def cnn_fit_predict(
                     self.model(pick(validation_rows[start : start + 128]), training=False)["zone"]
                     for start in range(0, len(validation_rows), 128)
                 ]
-                scores = point_to_zone_scores(np.concatenate(samples), point_zones, data.n_zones)
-                logs["val_zone_accuracy"] = float(accuracy_score(data.y[validation_rows], scores.argmax(axis=1)))
+                scores = point_to_zone_scores(np.concatenate(samples), class_to_zone, n_zones)
+                logs["val_zone_accuracy"] = float(accuracy_score(validation_zones, scores.argmax(axis=1)))
 
         callbacks.append(ValidationZoneAccuracy())
         monitor = rate_monitor = "val_zone_accuracy"
@@ -1429,33 +1494,32 @@ def cnn_fit_predict(
     else:
         rate_monitor = "val_loss"
         rate_mode = "min"
-        validation = pick(validation_rows), targets(validation_rows)
+        validation = pick(validation_rows), targets(validation_zones)
 
     class KerasAugmentedBatches(keras.utils.PyDataset):
         def __init__(self):
             super().__init__(workers=1, use_multiprocessing=False)
-            self.rows = np.array(fit_rows, copy=True)
+            self.order = np.arange(len(fit_rows))
             self.rng = np.random.default_rng(seed)
             self.on_epoch_end()
 
         def on_epoch_end(self):
-            self.rng.shuffle(self.rows)
+            self.rng.shuffle(self.order)
 
         def __len__(self):
-            return int(np.ceil(len(self.rows) / CNN_BATCH_SIZE))
+            return int(np.ceil(len(self.order) / CNN_BATCH_SIZE))
 
         def __getitem__(self, index):
-            rows = self.rows[index * CNN_BATCH_SIZE : (index + 1) * CNN_BATCH_SIZE]
-            return augment_cnn_inputs(data, train, rows, self.rng), targets(rows)
+            selected = self.order[index * CNN_BATCH_SIZE : (index + 1) * CNN_BATCH_SIZE]
+            return augment(fit_rows[selected], self.rng), targets(fit_targets[selected])
 
-    augmented = model_name in AUGMENTED_MODELS
-    fit_source = KerasAugmentedBatches() if augmented else pick(fit_rows)
-    fit_targets = None if augmented else targets(fit_rows)
+    fit_source = KerasAugmentedBatches() if augment is not None else pick(fit_rows)
+    fit_labels = None if augment is not None else targets(fit_targets)
     model.fit(
         fit_source,
-        fit_targets,
+        fit_labels,
         validation_data=validation,
-        epochs=plan.cnn_epochs,
+        epochs=epochs,
         batch_size=CNN_BATCH_SIZE,
         verbose=0,
         callbacks=[
@@ -1467,11 +1531,8 @@ def cnn_fit_predict(
         ],
     )
     scores = model.predict(pick(test), verbose=0, batch_size=128)["zone"]
-    if train_on_points:
-        scores = point_to_zone_scores(scores, point_zones, data.n_zones)
-    prediction = scores.argmax(axis=1)
     keras.backend.clear_session()
-    return ScoredPrediction(prediction, np.arange(data.n_zones), scores) if return_scores else prediction
+    return point_to_zone_scores(scores, class_to_zone, n_zones) if train_on_points else scores
 
 
 # A learner is `fit_predict(data, parameters, train, test, seed, plan) -> predictions for the `test` taps`.
@@ -1612,6 +1673,7 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         "inner_folds": inner_count,
         "quick": plan.quick,
         "cnn_grid": plan.cnn_grid,
+        "cnn_backend": plan.cnn_backend,
         "grouping": grouping,
         "inner_grouping": inner_grouping,
         "n_zones": data.n_zones,
@@ -1683,14 +1745,35 @@ def check_result_tap_selection(path: Path, result: dict, expected: dict) -> None
         )
 
 
+def is_cnn_result(result: dict) -> bool:
+    configuration = result.get("configuration")
+    return isinstance(configuration, dict) and configuration.get("model") in CNN_MODELS
+
+
+def recorded_cnn_backend(result: dict) -> str | None:
+    """Read the backend for a CNN result. Older files used Keras."""
+    return result.get("cnn_backend", "keras") if is_cnn_result(result) else None
+
+
 def recorded_cnn_grid(result: dict) -> dict | None:
     """Read the grid for a CNN result. Use the default grid for an older file."""
-    configuration = result.get("configuration")
-    if not isinstance(configuration, dict) or configuration.get("model") not in CNN_MODELS:
+    if not is_cnn_result(result):
         return None
     if "cnn_grid" in result:
         return result["cnn_grid"]
     return Plan(quick=result.get("quick", False)).cnn_grid
+
+
+def check_result_cnn_backend(path: Path, result: dict, plan: Plan | None) -> None:
+    if not is_cnn_result(result):
+        return
+    recorded = recorded_cnn_backend(result)
+    expected = plan.cnn_backend if plan is not None else DEFAULT_CNN_BACKEND
+    if recorded != expected:
+        raise CNNBackendMismatch(
+            f"CNN backend mismatch in {path}. Recorded {recorded}, requested {expected}. "
+            "Use the same --cnn-backend or choose a new output folder."
+        )
 
 
 def check_result_cnn_grid(path: Path, result: dict, plan: Plan | None) -> None:
@@ -1730,10 +1813,20 @@ def _work(unit: Unit) -> tuple[str, float, str | None]:
         path = unit.path(_WORKER.output)
         result = read_result(path)
         if result is None:
+            # Configure inter-operation threads before the worker first uses PyTorch.
+            if (
+                unit.configuration.model in CNN_MODELS
+                and _WORKER.plan.cnn_backend == "torch"
+                and "torch" not in sys.modules
+            ):
+                import torch
+
+                torch.set_num_interop_threads(1)
             write_result(path, evaluate_unit(_WORKER.dataset, unit, _WORKER.plan))
         else:
             check_result_tap_selection(path, result, _WORKER.dataset.tap_selection)
             check_result_cnn_grid(path, result, _WORKER.plan)
+            check_result_cnn_backend(path, result, _WORKER.plan)
     except Exception as error:  # noqa: BLE001 - one failed unit must not stop the others
         return unit.key, time.perf_counter() - started, f"{type(error).__name__}: {error}"
     return unit.key, time.perf_counter() - started, None
@@ -1754,7 +1847,7 @@ def pending_units(
 
     A file that is partial or corrupt does not count: its unit runs again.
     Every readable result in the output folder must use the requested tap selection.
-    CNN results must also use the requested grid.
+    CNN results must also use the requested grid and backend.
     """
     selection = tap_selection_options(tap_selection or {})
     completed = set()
@@ -1763,6 +1856,7 @@ def pending_units(
         if result is not None:
             check_result_tap_selection(path, result, selection)
             check_result_cnn_grid(path, result, plan)
+            check_result_cnn_backend(path, result, plan)
             completed.add(path)
     todo = [unit for unit in units if unit.path(output) not in completed]
     return todo, len(units) - len(todo)
@@ -1797,6 +1891,12 @@ def run(
     job_start = time.time() if started_at is None else started_at
     output = Path(output)
     todo, skipped = pending_units(units, output, tap_selection=dataset.tap_selection, plan=plan)
+    cnn_units = [unit for unit in todo if unit.configuration.model in CNN_MODELS]
+    if cnn_units and plan.cnn_backend == "torch" and find_spec("torch") is None:
+        raise CNNBackendUnavailable(
+            "PyTorch is required for --cnn-backend torch. Install it with `uv sync --extra cpu`, "
+            "or select --cnn-backend keras."
+        )
     report = RunReport(skipped=skipped)
     log(f"{len(units)} units in this run, {skipped} already done, {len(todo)} to run, {workers} worker(s)")
     started = time.monotonic()
@@ -1857,7 +1957,7 @@ def run(
                     finished(*future.result())
 
     run_phase([unit for unit in todo if unit.configuration.model not in CNN_MODELS], None)
-    run_phase([unit for unit in todo if unit.configuration.model in CNN_MODELS], units_per_worker)
+    run_phase(cnn_units, units_per_worker)
     report.not_started = len(todo) - report.done - len(report.failed)
     return report
 

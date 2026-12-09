@@ -1,4 +1,4 @@
-"""Handcrafted features of a tap, for the classical models of the sweep.
+"""Prepare tap windows and calculate handcrafted features.
 
 Each function takes the windows of one board and returns a matrix with one row per tap. The
 features do not use the labels, so they can be computed once for the whole dataset before the
@@ -14,10 +14,11 @@ import itertools
 
 import numpy as np
 
-# Copies of `touchwood.dataset.FS` and `touchwood.model.IMU_AXES`: those modules import TensorFlow,
-# which the worker processes of the sweep do not need. A test compares the copies.
 AUDIO_RATE_HZ = 16_000
+AUDIO_LEN = 800  # 50 ms at 16 kHz
+IMU_LEN = 100
 IMU_AXES = 6
+LOGE_SCALE = 4.5  # Maps the log peak of a signed 16-bit window to about [0, 1].
 AUDIO_BANDS = 16  # number of log-spaced frequency bands
 AUDIO_LOW_HZ = 100.0
 AUDIO_HIGH_HZ = 8000.0
@@ -26,6 +27,33 @@ IMU_RATE_HZ = 952.0  # nominal sampling rate of the IMU
 IMU_BAND_EDGES_HZ = (2.0, 20.0, 50.0, 100.0, 200.0, 470.0)
 IMU_FEATURES = IMU_AXES * (2 + len(IMU_BAND_EDGES_HZ) - 1)
 EPSILON = 1e-9
+
+
+def prepare(raw: dict, boards: tuple[str, ...], use_imu: bool, imu_scale: float = 1.0) -> dict:
+    """Raw dataset -> model inputs. The firmware must apply exactly the same transform.
+
+    - Audio is normalised **per board** by its own peak, so each board can run its encoder alone
+      (split computing). The peak itself is kept as a separate log-energy feature (`loge_b`):
+      the head sees the energy *ratio* between boards, which a shared normalisation would
+      otherwise need both boards' raw data to compute.
+    - IMU keeps its physical scale (one global constant), since amplitude carries information.
+    """
+    if use_imu:
+        for board in boards:
+            if f"imu_{board}" in raw and not np.isfinite(raw[f"imu_{board}"]).all():
+                raise ValueError(f"imu_{board} contains a non-finite window; filter invalid taps before prepare")
+        if "imu_valid" in raw and not np.asarray(raw["imu_valid"], dtype=bool).all():
+            raise ValueError("raw data contains invalid IMU taps; filter them before prepare")
+    inputs = {}
+    for b in boards:
+        a = raw[f"audio_{b}"].astype(np.float32)
+        a = a - a.mean(axis=1, keepdims=True)
+        peak = np.abs(a).max(axis=1, keepdims=True) + 1e-6
+        inputs[f"audio_{b}"] = (a / peak)[:, None, :, None]
+        inputs[f"loge_{b}"] = (np.log10(peak + 1.0) / LOGE_SCALE).astype(np.float32)
+        if use_imu and f"imu_{b}" in raw:
+            inputs[f"imu_{b}"] = (raw[f"imu_{b}"].astype(np.float32) / imu_scale)[:, None, :, :]
+    return inputs
 
 
 def _band_energies(power: np.ndarray, frequencies: np.ndarray, edges: np.ndarray) -> np.ndarray:

@@ -830,6 +830,50 @@ def test_cnn_grid_options_and_resume(quick, dataset, tmp_path, monkeypatch, caps
     assert "CNN grid mismatch" in capsys.readouterr().err
 
 
+def test_resume_checks_the_cnn_backend(tmp_path, dataset, monkeypatch, capsys):
+    script = sweep_script()
+    monkeypatch.setattr(S, "load_raw", lambda _: (dataset.raw, dataset.labels))
+    monkeypatch.setitem(S.LEARNERS, "cnn", lambda data, parameters, train, test, seed, plan: data.y[test])
+    arguments = [
+        "--models",
+        "cnn",
+        "--boards",
+        "A",
+        "--sensors",
+        "microphone",
+        "--seeds",
+        "1",
+        "--units-per-worker",
+        "0",
+        "--output",
+        str(tmp_path),
+    ]
+    assert script.main(arguments) == 0
+    paths = list(tmp_path.glob("*/*.json"))
+    assert paths and all(S.read_result(path)["cnn_backend"] == "torch" for path in paths)
+    for mode in ([], ["--list"]):
+        assert script.main([*arguments, "--cnn-backend", "keras", *mode]) == 2
+        assert "CNN backend mismatch" in capsys.readouterr().err
+    for path in paths:
+        result = S.read_result(path)
+        del result["cnn_backend"]
+        S.write_result(path, result)
+    assert script.main([*arguments, "--cnn-backend", "keras"]) == 0
+    assert script.main([*arguments, "--list"]) == 2
+    assert "Recorded keras, requested torch" in capsys.readouterr().err
+
+
+def test_the_command_line_requires_torch_only_to_run_torch_cnn_units(tmp_path, dataset, monkeypatch, capsys):
+    script = sweep_script()
+    monkeypatch.setattr(S, "load_raw", lambda _: (dataset.raw, dataset.labels))
+    monkeypatch.setattr(S, "find_spec", lambda _: None)
+    arguments = ["--boards", "A", "--sensors", "microphone", "--seeds", "1", "--output", str(tmp_path)]
+    assert script.main([*arguments, "--models", "cnn", "--list"]) == 0
+    assert script.main([*arguments, "--models", "knn"]) == 0
+    assert script.main([*arguments, "--models", "cnn"]) == 2
+    assert "uv sync --extra cpu" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("zones", [(4, 2), (16, 8)])
 def test_extra_conditions_keep_each_primary_fold_and_join_only_at_training_points(zones, monkeypatch):
     raw_dataset = make_dataset(boards=("A",), conditions=("handle", "finger"))
@@ -1109,6 +1153,31 @@ def test_a_worker_does_not_import_tensorflow():
     code = "import sys, touchwood.sweep; print(sorted(m for m in ('tensorflow', 'keras') if m in sys.modules))"
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert done.stdout.strip() == "[]"
+
+
+@pytest.mark.parametrize("model", ["knn", "cnn_hybrid_aug"])
+def test_a_worker_loads_only_the_backend_it_needs(tmp_path, model):
+    code = """
+import sys
+from pathlib import Path
+from touchwood import sweep as S
+
+dataset = S.Dataset(*S.load_raw("synthetic"))
+model = sys.argv[2]
+configuration = S.Configuration(("A",), "microphone", False, (4, 2), model)
+S._initialise_worker(dataset, S.Plan(inner_folds=0, cnn_epochs=1), Path(sys.argv[1]))
+_, _, error = S._work(S.Unit(configuration, 0, 0))
+assert error is None, error
+assert ("torch" in sys.modules) == (model in S.CNN_MODELS)
+assert "tensorflow" not in sys.modules and "keras" not in sys.modules
+if model in S.CNN_MODELS:
+    torch = sys.modules["torch"]
+    assert torch.get_num_threads() == torch.get_num_interop_threads() == 1
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path), model], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr
 
 
 def test_the_stop_timer_counts_from_the_start_of_the_job(dataset, tmp_path):

@@ -192,7 +192,7 @@ def main() -> None:
         aliases = dict(options.condition_alias)
         if len(aliases) != len(options.condition_alias):
             raise ValueError("use one alias per recorded condition")
-        plan = sweep.Plan(outer_folds=options.outer_folds, seeds=options.seeds)
+        plan = sweep.Plan(outer_folds=options.outer_folds, seeds=options.seeds, cnn_backend="keras")
         dataset = sweep.Dataset(
             *sweep.load_raw(options.data),
             source=options.data,

@@ -1,8 +1,9 @@
 #!/bin/bash
 # Nested cross-validation sweep on the CRIANN cluster: one job, one `sweep.py` shard per node.
 #
-# Submit from the host folder of the repository:
+# Install the CPU extra before you submit the job:
 #     cd ~/touchwood/host
+#     ~/.local/bin/uv sync --extra cpu
 #     sbatch cluster/sweep.slurm --output ~/sweep/run1
 # Everything after the script name goes to `scripts/sweep.py`. Give `--output` every time.
 # Submit the same command again to continue after the time limit: finished units are skipped.
@@ -21,12 +22,10 @@
 #SBATCH --ntasks=2
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=192
-# Memory: TensorFlow keeps about 850 MB in a worker after each CNN unit, so a worker that runs many
-# CNN units fills the node (job 3416440 was stopped by the out-of-memory killer). sweep.py replaces
-# each worker process after one unit (--units-per-worker 1), so a worker holds at most one CNN unit:
-# about 1.8 GB on the first session. With 192 workers the worst case is about 350 GB. 3500 MB per
-# CPU (the default of the account) gives 672 GB per node and fits in the 740 GB of a node. Each
-# worker also holds a copy of the dataset.
+# The default PyTorch backend uses the CPU extra. The Keras backend is available with
+# --cnn-backend keras. TensorFlow retains about 850 MB per CNN unit in a Keras worker.
+# The sweep replaces each CNN worker after one unit by default. Each worker also holds
+# a copy of the dataset. At 192 workers, 3500 MB per CPU requests 672 GB per node.
 #SBATCH --mem-per-cpu=3500M
 #SBATCH --time=03:00:00
 #SBATCH --output=%x-%j.log
@@ -37,8 +36,8 @@ TOUCHWOOD_ROOT="${TOUCHWOOD_ROOT:-$HOME/touchwood}"
 # Start of the job, in seconds since the epoch. The clock of the time budget starts here, so the
 # budget includes the loading of the data and the computation of the features.
 JOB_START="$(date +%s)"
-# The job starts no new unit after this many seconds from JOB_START, so that the running units end
-# before the time limit of 10800 s. A unit takes about 10 minutes at most.
+# The deadline stops new submissions after 9900 s by default. This leaves 900 s for
+# running units before the job time limit.
 STOP_AFTER_SECONDS="${STOP_AFTER_SECONDS:-9900}"
 
 cd "$TOUCHWOOD_ROOT/host"

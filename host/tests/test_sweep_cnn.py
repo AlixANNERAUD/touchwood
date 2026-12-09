@@ -1,4 +1,6 @@
-"""The CNN learner of the sweep (loads TensorFlow, so it has its own file)."""
+"""Exercise the sweep CNNs with both training backends."""
+
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -9,6 +11,7 @@ from touchwood import sweep as S
 from touchwood.features import audio_features, imu_features
 
 PLAN = S.Plan(outer_folds=3, inner_folds=2, seeds=(0,), cnn_epochs=2, quick=True)
+KERAS_PLAN = replace(PLAN, cnn_backend="keras")
 
 
 @pytest.mark.parametrize(
@@ -47,7 +50,7 @@ def test_the_hybrid_cnn_trains_and_predicts_with_the_handcrafted_features_in_its
     fit = keras.Model.fit
     monkeypatch.setattr(S, "build_cnn", build)
     monkeypatch.setattr(keras.Model, "fit", lambda self, x, *a, **k: fitted.append(x) or fit(self, x, *a, **k))
-    prediction = S.cnn_fit_predict(data, {"width": 0.5, "learning_rate": 0.003}, train, test, 0, PLAN)
+    prediction = S.cnn_fit_predict(data, {"width": 0.5, "learning_rate": 0.003}, train, test, 0, KERAS_PLAN)
     assert prediction.shape == (len(test),) and prediction.min() >= 0 and prediction.max() < 8
     (model,) = built
     width = data.handcrafted.shape[1]
@@ -59,13 +62,26 @@ def test_the_hybrid_cnn_trains_and_predicts_with_the_handcrafted_features_in_its
     assert np.array_equal(inputs["handcrafted"], S.scaled_handcrafted(data, train)[fit_rows])  # no augmentation
 
 
+@pytest.mark.parametrize("model", S.CNN_MODELS)
+def test_torch_cnn_unit_scores_single_and_double_taps(model):
+    dataset = margined(make_dataset(boards=("A", "B"), conditions=("knuckle",)))
+    configuration = S.Configuration(("A", "B"), "both", True, (4, 2), model)
+    plan = replace(PLAN, inner_folds=0, cnn_widths=(1.5,), cnn_learning_rates=(0.003,))
+    result = S.evaluate_unit(dataset, S.Unit(configuration, 0, 0), plan)
+    assert result["cnn_backend"] == "torch"
+    assert result["chosen_parameters"] == {"width": 1.5, "learning_rate": 0.003}
+    assert np.asarray(result["confusion_matrix"]).sum() == result["n_test"]
+    assert result["n_double_tap_pairs"] > 0
+    assert 0 <= result["double_tap_accuracy"] <= 1
+
+
 def test_a_cnn_unit_writes_a_result(tmp_path):
     dataset = make_dataset(boards=("A", "B"))
     configuration = S.Configuration(("A", "B"), "both", True, (4, 2), "cnn")
     report = S.run(dataset, [S.Unit(configuration, 0, 0)], PLAN, tmp_path, log=lambda _: None)
     assert report.done == 1 and not report.failed
-    result = next(tmp_path.glob("*/*.json")).read_text()
-    assert np.array(__import__("json").loads(result)["confusion_matrix"]).sum() > 0
+    result = S.read_result(next(tmp_path.glob("*/*.json")))
+    assert result["cnn_backend"] == "torch"
 
 
 def test_the_cnn_refuses_a_zone_grid_with_one_tap_per_zone():
@@ -87,8 +103,9 @@ def test_a_cnn_unit_on_the_grid_8x4_runs_through_the_inner_loop(tmp_path):
     assert result["inner_folds"] == PLAN.inner_folds and result["n_zones"] == 32
 
 
+@pytest.mark.parametrize("plan", [PLAN, KERAS_PLAN], ids=["torch", "keras"])
 @pytest.mark.parametrize("model", ["cnn_aug", "cnn_hybrid_aug"])
-def test_validation_and_test_taps_are_not_augmented(model, monkeypatch):
+def test_validation_and_test_taps_are_not_augmented(model, plan, monkeypatch):
     augmented_hybrid = model == "cnn_hybrid_aug"
     dataset = margined(make_dataset(boards=("A",), conditions=("extra", "knuckle")))
     dataset = S.Dataset(
@@ -109,7 +126,7 @@ def test_validation_and_test_taps_are_not_augmented(model, monkeypatch):
         extra = np.flatnonzero(~dataset.primary & np.isin(dataset.point, dataset.point[train]))
         train = np.r_[train, extra]
         fit_rows = np.r_[fit_rows, extra[np.isin(dataset.point[extra], dataset.point[fit_rows])]]
-    S.cnn_fit_predict(data, {"width": 0.5, "learning_rate": 0.003}, train, test, 0, PLAN)
+    S.cnn_fit_predict(data, {"width": 0.5, "learning_rate": 0.003}, train, test, 0, plan)
     augmented = np.concatenate(seen)
     assert set(augmented) == set(fit_rows)
     assert not set(augmented) & (set(validation_rows) | set(test))
@@ -210,7 +227,9 @@ def test_point_models_train_on_fit_points_and_monitor_and_return_zone_scores(mod
 
     monkeypatch.setattr(keras.Model, "fit", check_targets)
     monkeypatch.setattr(S, "point_to_zone_scores", check_point_zones)
-    scored = S.cnn_fit_predict(data, {"width": width, "learning_rate": 0.003}, train, test, 0, PLAN, return_scores=True)
+    scored = S.cnn_fit_predict(
+        data, {"width": width, "learning_rate": 0.003}, train, test, 0, KERAS_PLAN, return_scores=True
+    )
     assert len(history[0]["val_zone_accuracy"]) == PLAN.cnn_epochs
     assert len(mappings) == PLAN.cnn_epochs + 1
     assert scored.scores.shape == (len(test), data.n_zones)

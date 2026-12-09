@@ -1,10 +1,10 @@
 """Compare tap-localisation models with nested cross-validation.
 
-    uv run python scripts/sweep.py --data synthetic --quick --workers 8 --output ~/sweep-quick
-    uv run python scripts/sweep.py --list --data data/raw
-    uv run python scripts/sweep.py --data data/raw --output results/sweep --workers 20
-    uv run python scripts/sweep.py --data data/raw --output results/sweep --shard 0 --shards 2
-    uv run python scripts/sweep.py --data data/raw --output results/sweep --test-session 20261208_table1_s2
+    uv run --extra cpu python scripts/sweep.py --data synthetic --quick --workers 8 --output ~/sweep-quick
+    uv run --extra cpu python scripts/sweep.py --list --data data/raw
+    uv run --extra cpu python scripts/sweep.py --data data/raw --output results/sweep --workers 20
+    uv run --extra cpu python scripts/sweep.py --data data/raw --output results/sweep --shard 0 --shards 2
+    uv run --extra cpu python scripts/sweep.py --data data/raw --output results/sweep --test-session 20261208_table1_s2
 
 A configuration is a board subset, a sensor choice (microphone, IMU, both), the use of time
 differences between the boards, a zone grid, a model and a training fraction. A unit of work is a configuration, a
@@ -12,7 +12,7 @@ seed and an outer fold, held-out session or held-out condition. Each unit writes
 Run the same command again to continue after a stop. A unit with a valid result file is skipped.
 
 Every process of one sweep must use the same options (data, zones, models, sensors, time
-differences, skip-missing, seeds, folds, test session, training fractions, epochs, quick). Only `--shard`,
+differences, skip-missing, seeds, folds, test session, training fractions, CNN backend, epochs, quick). Only `--shard`,
 `--workers`, `--units-per-worker`, `--output`, `--stop-after` and `--started-at` may differ.
 
 A requested configuration that the data cannot support (for example the IMU configurations when
@@ -134,6 +134,9 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--cnn-epochs", type=int, default=S.CNN_EPOCHS, help=f"maximum epochs of the CNN (default {S.CNN_EPOCHS})"
     )
+    parser.add_argument(
+        "--cnn-backend", choices=S.CNN_BACKENDS, default=S.DEFAULT_CNN_BACKEND, help="CNN backend (default torch)"
+    )
     parser.add_argument("--cnn-widths", type=positive_floats, help="CNN widths, comma-separated (default 0.5,1.0)")
     parser.add_argument(
         "--cnn-learning-rates", type=positive_floats, help="CNN learning rates, comma-separated (default 0.001,0.003)"
@@ -207,6 +210,7 @@ def plan_from(arguments: argparse.Namespace) -> S.Plan:
         test_condition=arguments.test_condition,
         cnn_widths=arguments.cnn_widths,
         cnn_learning_rates=arguments.cnn_learning_rates,
+        cnn_backend=arguments.cnn_backend,
     )
 
 
@@ -341,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
             started_at=started_at,
             units_per_worker=arguments.units_per_worker or None,
         )
-    except (S.TapSelectionMismatch, S.CNNGridMismatch) as error:
+    except (S.TapSelectionMismatch, S.CNNGridMismatch, S.CNNBackendMismatch, S.CNNBackendUnavailable) as error:
         print(error, file=sys.stderr)
         return 2
     print(

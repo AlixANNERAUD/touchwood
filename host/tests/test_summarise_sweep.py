@@ -116,6 +116,22 @@ def test_summary_checks_the_grid_of_cnn_results_before_deduplication(summarise, 
         summarise.read_units([first, second])
 
 
+def test_summary_checks_the_backend_of_cnn_results_before_deduplication(summarise, tmp_path):
+    legacy = fake_result(model="cnn")
+    first, second = tmp_path / "first", tmp_path / "second"
+    write_fake(first, legacy)
+    write_fake(first, dict(fake_result(model="knn"), cnn_backend="torch"))
+    write_fake(second, dict(legacy, cnn_backend="keras"))
+    units = summarise.read_units([first, second])
+    assert units.loc[units["model"] == "cnn", "cnn_backend"].tolist() == ["keras"]
+    write_fake(second, dict(legacy, cnn_backend="torch"))
+    with pytest.raises(SystemExit, match="CNN backend mismatch"):
+        summarise.read_units([first, second])
+    write_fake(first, dict(fake_result(model="cnn", fold=1), cnn_backend="torch"))
+    with pytest.raises(SystemExit, match="CNN backend mismatch"):
+        summarise.read_units([first])
+
+
 def test_the_learning_curve_uses_distinct_colours_for_more_than_ten_models():
     path = SCRIPT.with_name("plot_learning_curve.py")
     specification = importlib.util.spec_from_file_location("plot_learning_curve", path)

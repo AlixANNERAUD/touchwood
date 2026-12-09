@@ -280,14 +280,16 @@ def test_validation_loss_gives_a_finite_value_to_a_zone_without_fit_class():
     torch.testing.assert_close(loss, expected)
 
 
-def test_plateau_halves_learning_rate_after_seven_bad_epochs():
+@pytest.mark.parametrize("mode, improved", [("min", 0.5), ("max", 1.5)])
+def test_plateau_halves_learning_rate_after_seven_bad_epochs(mode, improved):
     optimizer = torch.optim.Adam([torch.nn.Parameter(torch.zeros(1))], lr=0.003)
-    scheduler = _validation_scheduler(optimizer, 15)
+    scheduler = _validation_scheduler(optimizer, 15, mode)
     scheduler.step(1.0)
+    scheduler.step(improved)
     for _ in range(6):
-        scheduler.step(1.0)
+        scheduler.step(improved)
         assert optimizer.param_groups[0]["lr"] == 0.003
-    scheduler.step(1.0)
+    scheduler.step(improved)
     assert optimizer.param_groups[0]["lr"] == 0.0015
 
 

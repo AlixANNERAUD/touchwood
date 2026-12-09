@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from touchwood.sweep import recorded_cnn_grid, tap_selection_options
+from touchwood.sweep import recorded_cnn_backend, recorded_cnn_grid, tap_selection_options
 
 METRICS = ("accuracy", "balanced_accuracy")
 KEYS = ["zones", "model", "boards", "sensors", "time_differences", "train_fraction"]
@@ -57,6 +57,7 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
     expected_selection = None
     first_path = None
     expected_cnn_grid = None
+    expected_cnn_backend = None
     first_cnn_path = None
     for folder in folders:
         for path in sorted(Path(folder).glob("*/*.json")):
@@ -67,6 +68,7 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
                     "unit": result["unit"],
                     "zones": configuration["zones"],
                     "model": configuration["model"],
+                    "cnn_backend": recorded_cnn_backend(result),
                     "boards": "".join(configuration["boards"]),
                     "n_boards": len(configuration["boards"]),
                     "sensors": configuration["sensors"],
@@ -113,11 +115,18 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
             if cnn_grid is not None:
                 if expected_cnn_grid is None:
                     first_cnn_path, expected_cnn_grid = path, cnn_grid
+                    expected_cnn_backend = row["cnn_backend"]
                 elif cnn_grid != expected_cnn_grid:
                     raise SystemExit(
                         f"CNN grid mismatch between {first_cnn_path} and {path}. "
                         f"Found {expected_cnn_grid} and {cnn_grid}. "
                         "Merge only CNN results with the same grid."
+                    )
+                if row["cnn_backend"] != expected_cnn_backend:
+                    raise SystemExit(
+                        f"CNN backend mismatch between {first_cnn_path} and {path}. "
+                        f"Found {expected_cnn_backend} and {row['cnn_backend']}. "
+                        "Merge only CNN results with the same backend."
                     )
             rows[result["unit"]] = row
     if not rows:
