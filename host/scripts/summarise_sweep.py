@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from touchwood.sweep import tap_selection_options
+from touchwood.sweep import recorded_cnn_grid, tap_selection_options
 
 METRICS = ("accuracy", "balanced_accuracy")
 KEYS = ["zones", "model", "boards", "sensors", "time_differences", "train_fraction"]
@@ -56,6 +56,8 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
     ignored = 0
     expected_selection = None
     first_path = None
+    expected_cnn_grid = None
+    first_cnn_path = None
     for folder in folders:
         for path in sorted(Path(folder).glob("*/*.json")):
             try:
@@ -96,6 +98,7 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
                     "quick": result.get("quick", False),
                 }
                 selection = tap_selection_options(result.get("dataset", {}))
+                cnn_grid = recorded_cnn_grid(result)
             except (OSError, ValueError, KeyError, TypeError):
                 ignored += 1
                 continue
@@ -107,6 +110,15 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
                     f"Found {expected_selection} and {selection}. "
                     "Merge only results with the same condition and confidence options."
                 )
+            if cnn_grid is not None:
+                if expected_cnn_grid is None:
+                    first_cnn_path, expected_cnn_grid = path, cnn_grid
+                elif cnn_grid != expected_cnn_grid:
+                    raise SystemExit(
+                        f"CNN grid mismatch between {first_cnn_path} and {path}. "
+                        f"Found {expected_cnn_grid} and {cnn_grid}. "
+                        "Merge only CNN results with the same grid."
+                    )
             rows[result["unit"]] = row
     if not rows:
         raise SystemExit(f"no valid result file found ({ignored} ignored)")
@@ -402,7 +414,7 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
         columns += ["balanced_accuracy_mean"]
         lines += table_block(group.head(TOP)[columns].round(3))
     comparisons = [
-        ("Number of boards (1, 2 or 3)", "n_boards"),
+        ("Number of boards", "n_boards"),
         ("Sensors (microphone, IMU or both)", "sensors"),
         ("Time differences between the boards (two boards or more)", "time_differences"),
     ]

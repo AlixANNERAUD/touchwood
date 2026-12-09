@@ -1278,9 +1278,9 @@ def augment_cnn_inputs(
     if hybrid:
         # Both inputs must come from the same raw windows after gain and noise.
         batch = {
-            key: value.astype(np.float32)[:, None, :, None]
+            key: value.astype(np.float64)[:, None, :, None]
             if key.startswith("audio_")
-            else value.astype(np.float32)[:, None]
+            else value.astype(np.float64)[:, None]
             for key, value in windows.items()
         }
     else:
@@ -1291,12 +1291,14 @@ def augment_cnn_inputs(
         gain = (10.0 ** (gain_db / 20.0))[:, None, None, None]
         if f"audio_{b}" in batch:
             audio = batch[f"audio_{b}"]
-            if hybrid:
-                audio = (audio - audio.mean(axis=2, keepdims=True)) * gain
-            rms = np.sqrt(np.mean(audio**2, axis=(1, 2, 3), keepdims=True)) + 1e-6
+            signal = (audio - audio.mean(axis=2, keepdims=True)) * gain if hybrid else audio
+            rms = np.sqrt(np.mean(signal**2, axis=(1, 2, 3), keepdims=True)) + 1e-6
             snr = 10.0 ** (rng.uniform(*AUGMENT_NOISE_SNR_DB, len(rows)) / 20.0)[:, None, None, None]
-            batch[f"audio_{b}"] = (audio + rng.normal(0.0, 1.0, audio.shape) * rms / snr).astype(np.float32)
-            if not hybrid:
+            noise = rng.normal(0.0, 1.0, audio.shape) * rms / snr
+            if hybrid:
+                batch[f"audio_{b}"] = audio * gain + noise
+            else:
+                batch[f"audio_{b}"] = (audio + noise).astype(np.float32)
                 batch[f"loge_{b}"] = (
                     batch[f"loge_{b}"] + (gain_db / 20.0 / dataset_module.LOGE_SCALE)[:, None]
                 ).astype(np.float32)
@@ -1307,7 +1309,10 @@ def augment_cnn_inputs(
             rms = np.sqrt(np.mean(residual**2, axis=2, keepdims=True)) + 1e-6
             snr = 10.0 ** (rng.uniform(*AUGMENT_NOISE_SNR_DB, len(rows)) / 20.0)[:, None, None, None]
             noise = rng.normal(0.0, 1.0, imu.shape) * rms / snr
-            batch[f"imu_{b}"] = (mean + residual + noise).astype(np.float32)
+            if hybrid:
+                batch[f"imu_{b}"] = imu + (imu - mean) * (gain - 1.0) + noise
+            else:
+                batch[f"imu_{b}"] = (mean + residual + noise).astype(np.float32)
     if hybrid:
         windows = {key: value[:, 0].reshape(windows[key].shape) for key, value in batch.items()}
         audio = {
@@ -1678,10 +1683,21 @@ def check_result_tap_selection(path: Path, result: dict, expected: dict) -> None
         )
 
 
+def recorded_cnn_grid(result: dict) -> dict | None:
+    """Read the grid for a CNN result. Use the default grid for an older file."""
+    configuration = result.get("configuration")
+    if not isinstance(configuration, dict) or configuration.get("model") not in CNN_MODELS:
+        return None
+    if "cnn_grid" in result:
+        return result["cnn_grid"]
+    return Plan(quick=result.get("quick", False)).cnn_grid
+
+
 def check_result_cnn_grid(path: Path, result: dict, plan: Plan | None) -> None:
-    default = Plan(quick=result.get("quick", False)).cnn_grid
-    recorded = result.get("cnn_grid", default)
-    expected = default if plan is None else plan.cnn_grid
+    recorded = recorded_cnn_grid(result)
+    if recorded is None:
+        return
+    expected = (plan if plan is not None else Plan(quick=result.get("quick", False))).cnn_grid
     if recorded != expected:
         raise CNNGridMismatch(
             f"CNN grid mismatch in {path}. Recorded {recorded}, requested {expected}. "
@@ -1737,7 +1753,8 @@ def pending_units(
     """The units without a valid result file, and the number of units with one.
 
     A file that is partial or corrupt does not count: its unit runs again.
-    Every readable result in the output folder must use the requested tap selection and CNN grid.
+    Every readable result in the output folder must use the requested tap selection.
+    CNN results must also use the requested grid.
     """
     selection = tap_selection_options(tap_selection or {})
     completed = set()

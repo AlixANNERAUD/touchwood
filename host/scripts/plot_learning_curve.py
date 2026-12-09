@@ -59,8 +59,12 @@ def plot(curve: pd.DataFrame, statistic: str, title: str | None):
     grids = sorted(curve["zones"].unique(), key=zone_count)
     models = [m for m in MODEL_ORDER if m in set(curve["model"])]
     models += sorted(set(curve["model"]) - set(models))
-    palette = [f"C{index}" for index in range(10)] + ["black"]
-    colours = dict(zip(models, palette, strict=False))
+    if len(models) <= 10:
+        palette = [f"C{index}" for index in range(len(models))]
+    else:
+        colour_map = plt.get_cmap("tab20" if len(models) <= 20 else "hsv", len(models))
+        palette = [colour_map(index) for index in range(len(models))]
+    colours = dict(zip(models, palette))
     figure, axes = plt.subplots(1, len(grids), figsize=(5.5 * len(grids), 4.2), sharey=True, squeeze=False)
     for axis, zones in zip(axes[0], grids):
         grid = curve[curve["zones"] == zones]
@@ -73,7 +77,7 @@ def plot(curve: pd.DataFrame, statistic: str, title: str | None):
                 100 * rows[statistic],
                 marker="o",
                 linestyle="--" if model in DASHED else "-",
-                color=colours.get(model),
+                color=colours[model],
                 label=MODEL_NAMES.get(model, model),
             )
         axis.axhline(100 / zone_count(zones), color="grey", linestyle=":", linewidth=1, label="Chance level")

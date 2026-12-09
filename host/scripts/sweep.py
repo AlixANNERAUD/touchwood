@@ -233,6 +233,7 @@ def print_listing(grid, units, plan, output, workers, shard, shards, skip_missin
     measured = S.measured_unit_seconds(output)
     print(f"units in the sweep: {len(units)}")
     print(f"units in shard {shard} of {shards}: {len(mine)} ({done} done, {len(todo)} to run)")
+    model_width = max(map(len, S.MODELS))
     for model in S.MODELS:
         of_model = [u for u in todo if u.configuration.model == model]
         if not any(u.configuration.model == model for u in mine):
@@ -240,7 +241,9 @@ def print_listing(grid, units, plan, output, workers, shard, shards, skip_missin
         estimate = sum(S.estimate_seconds(u, plan) for u in of_model)
         each = f", {estimate / len(of_model):.1f} s each" if of_model else ""
         seen = f", measured mean {measured[model]:.1f} s each" if model in measured else ""
-        print(f"  {model:10s} {len(of_model):6d} to run, estimate {hours(estimate)} on one thread{each}{seen}")
+        print(
+            f"  {model:{model_width}s} {len(of_model):6d} to run, estimate {hours(estimate)} on one thread{each}{seen}"
+        )
     total = sum(S.estimate_seconds(u, plan) for u in todo)
     print(f"estimated work to run: {hours(total)} on one thread, {hours(total / workers)} with {workers} worker(s)")
     print("the estimate uses constants measured on a laptop: see host/cluster/README.md")
@@ -286,6 +289,19 @@ def main(argv: list[str] | None = None) -> int:
         print(error, file=sys.stderr)
         return 2
     print(f"{dataset.taps} taps, boards {dataset.boards}", flush=True)
+    if arguments.train_extra_conditions:
+        tap_grouped = {zone_grid for zone_grid in zones if dataset.points_per_zone(zone_grid) <= 1}
+        for configuration in grid.configurations:
+            rows = dataset.rows_for(configuration.boards, configuration.uses_imu)
+            if dataset.points_per_zone(configuration.zones, dataset.subset_points(rows)) <= 1:
+                tap_grouped.add(configuration.zones)
+        if tap_grouped:
+            names = ", ".join(f"{columns}x{row_count}" for columns, row_count in sorted(tap_grouped))
+            print(
+                f"Warning: grids {names} group by tap. --train-extra-conditions has no effect in a fold "
+                "when every training point also has a held-out tap.",
+                file=sys.stderr,
+            )
     if not arguments.list and not arguments.skip_missing:
         try:
             grid.check_complete()

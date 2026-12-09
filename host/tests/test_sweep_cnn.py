@@ -155,6 +155,27 @@ def test_point_scores_sum_into_zones_in_zone_order():
     np.testing.assert_array_equal(zone_scores.argmax(axis=1), [3, 1])
 
 
+@pytest.mark.parametrize("sensors", S.SENSORS)
+def test_hybrid_augmentation_preserves_features_without_perturbations(sensors):
+    class AlmostNoNoise:
+        def integers(self, low, high, size):
+            return np.zeros(size, dtype=int)
+
+        def uniform(self, low, high, size):
+            return np.full(size, 400.0) if low > 0 else np.zeros(size)
+
+        def normal(self, mean, standard_deviation, size):
+            return np.random.default_rng(42).standard_normal(size)
+
+    dataset = margined(make_dataset(boards=("A", "B")))
+    configuration = S.Configuration(("A", "B"), sensors, False, (4, 2), "cnn_hybrid_aug")
+    data = dataset.for_configuration(configuration)
+    train = np.arange(60)
+    rows = train[:8]
+    augmented = S.augment_cnn_inputs(data, train, rows, AlmostNoNoise())
+    np.testing.assert_allclose(augmented["handcrafted"], S.scaled_handcrafted(data, train)[rows], atol=1e-5)
+
+
 @pytest.mark.parametrize("model,width", [("cnn_points", 2.0), ("cnn_hybrid_points", 1.5)])
 def test_point_models_train_on_fit_points_and_monitor_and_return_zone_scores(model, width, monkeypatch):
     import keras
@@ -167,6 +188,14 @@ def test_point_models_train_on_fit_points_and_monitor_and_return_zone_scores(mod
     assert not np.isin(dataset.point[np.r_[validation_rows, test]], points).any()
     fit = keras.Model.fit
     history = []
+    aggregate = S.point_to_zone_scores
+    expected_zones = dataset.zone_of_point((4, 2))[points]
+    mappings = []
+
+    def check_point_zones(scores, point_zones, n_zones):
+        np.testing.assert_array_equal(point_zones, expected_zones)
+        mappings.append(point_zones)
+        return aggregate(scores, point_zones, n_zones)
 
     def check_targets(network, inputs, targets, **options):
         assert network.get_layer("head").output_shape[-1] == len(points)
@@ -180,8 +209,10 @@ def test_point_models_train_on_fit_points_and_monitor_and_return_zone_scores(mod
         return fitted
 
     monkeypatch.setattr(keras.Model, "fit", check_targets)
+    monkeypatch.setattr(S, "point_to_zone_scores", check_point_zones)
     scored = S.cnn_fit_predict(data, {"width": width, "learning_rate": 0.003}, train, test, 0, PLAN, return_scores=True)
     assert len(history[0]["val_zone_accuracy"]) == PLAN.cnn_epochs
+    assert len(mappings) == PLAN.cnn_epochs + 1
     assert scored.scores.shape == (len(test), data.n_zones)
     np.testing.assert_array_equal(scored.classes, np.arange(data.n_zones))
     np.testing.assert_array_equal(scored.labels, scored.scores.argmax(axis=1))

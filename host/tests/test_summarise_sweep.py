@@ -101,6 +101,36 @@ def test_summary_accepts_legacy_and_explicit_default_selection(summarise, tmp_pa
     assert len(summarise.read_units([tmp_path])) == 2
 
 
+@pytest.mark.parametrize("quick", [False, True])
+def test_summary_checks_the_grid_of_cnn_results_before_deduplication(summarise, tmp_path, quick):
+    legacy = dict(fake_result(model="cnn"), quick=quick)
+    default_grid = S.Plan(quick=quick).cnn_grid
+    custom_grid = {"width": [1.5, 2.0], "learning_rate": [0.003]}
+    first, second = tmp_path / "first", tmp_path / "second"
+    write_fake(first, legacy)
+    write_fake(second, dict(fake_result(model="knn"), cnn_grid=custom_grid))
+    write_fake(second, dict(legacy, cnn_grid=default_grid))
+    assert len(summarise.read_units([first, second])) == 2
+    write_fake(second, dict(legacy, cnn_grid=custom_grid))
+    with pytest.raises(SystemExit, match="CNN grid mismatch"):
+        summarise.read_units([first, second])
+
+
+def test_the_learning_curve_uses_distinct_colours_for_more_than_ten_models():
+    path = SCRIPT.with_name("plot_learning_curve.py")
+    specification = importlib.util.spec_from_file_location("plot_learning_curve", path)
+    module = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(module)
+    models = [*S.MODELS, "another_model"]
+    curve = pd.DataFrame({"model": models, "zones": "4x2", "n_train_mean": 50, "best": 0.6})
+    figure = module.plot(curve, "best", None)
+    try:
+        lines = figure.axes[0].lines[: len(models)]
+        assert len({line.get_color() for line in lines}) == len(models)
+    finally:
+        module.plt.close(figure)
+
+
 def test_summary_pairs_hybrid_augmentation_with_the_hybrid_baseline(summarise, tmp_path):
     for model, accuracy in (("cnn_hybrid", 0.6), ("cnn_hybrid_aug", 0.8), ("cnn_hybrid_points", 0.9)):
         write_fake(tmp_path, fake_result(model=model, folds=1, accuracy=accuracy))
@@ -110,6 +140,14 @@ def test_summary_pairs_hybrid_augmentation_with_the_hybrid_baseline(summarise, t
     assert paired.at["4x2", "pairs"] == 1
     assert paired.at["4x2", "mean_difference"] == 0.2
     assert "## Hybrid CNN augmentation, paired" in summarise.render(units, configurations)
+
+
+def test_board_count_comparison_includes_four_boards(summarise, tmp_path):
+    write_fake(tmp_path, fake_result(boards=tuple("ABCD"), folds=1))
+    units = summarise.read_units([tmp_path])
+    summary = summarise.render(units, summarise.per_configuration(units))
+    comparison = summary.split("## Number of boards\n", 1)[1].split("\n## ", 1)[0]
+    assert "| best 4 | mean 4 |" in comparison
 
 
 def test_only_complete_configurations_are_ranked_and_a_single_unit_has_no_spread(summarise, tmp_path):

@@ -784,6 +784,7 @@ def test_resume_treats_missing_tap_selection_as_default(dataset, tmp_path):
 def test_cnn_grid_options_and_resume(quick, dataset, tmp_path, monkeypatch, capsys):
     script = sweep_script()
     monkeypatch.setattr(S, "load_raw", lambda _: (dataset.raw, dataset.labels))
+    monkeypatch.setitem(S.LEARNERS, "cnn", lambda data, parameters, train, test, seed, plan: data.y[test])
     options = ["--cnn-widths", "1.5,2", "--cnn-learning-rates", "0.003,0.01"]
     plan = script.plan_from(script.parse_arguments([*quick, *options]))
     expected = {"width": [1.5, 2.0], "learning_rate": [0.003, 0.01]}
@@ -797,8 +798,8 @@ def test_cnn_grid_options_and_resume(quick, dataset, tmp_path, monkeypatch, caps
 
     arguments = [
         *quick,
-        "--models",
-        "knn",
+        "--units-per-worker",
+        "0",
         "--boards",
         "A",
         "--seeds",
@@ -808,8 +809,11 @@ def test_cnn_grid_options_and_resume(quick, dataset, tmp_path, monkeypatch, caps
         "--output",
         str(tmp_path),
     ]
+    assert script.main([*arguments, "--models", "knn", *options]) == 0
+    assert script.main([*arguments, "--models", "knn", "--list"]) == 0
+    arguments += ["--models", "cnn"]
     assert script.main([*arguments, *options]) == 0
-    results = list(tmp_path.glob("*/*.json"))
+    results = list(tmp_path.glob("*-cnn/*.json"))
     assert results and all(path.parent.name.startswith("A-") for path in results)
     for path in results:
         assert S.read_result(path)["cnn_grid"] == expected
@@ -892,6 +896,53 @@ def test_extra_conditions_are_exclusive_and_checked_on_resume(tmp_path, monkeypa
     assert script.main([*arguments, *extra]) == 0
     assert script.main([*arguments, "--list"]) == 2
     assert "tap selection mismatch" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", ["session", "condition"])
+def test_library_rejects_training_extra_conditions_with_a_holdout(kind):
+    complete = make_dataset(boards=("A",), conditions=("knuckle", "handle"))
+    dataset = S.Dataset(complete.raw, complete.labels, conditions=("knuckle",), train_extra_conditions=("handle",))
+    holdout = {f"test_{kind}": "synthetic" if kind == "session" else "knuckle"}
+    configuration = S.Configuration(("A",), "microphone", False, (4, 2), "knn")
+    plan = S.Plan(**holdout)
+    message = rf"--train-extra-conditions and --test-{kind} cannot be used together"
+    with pytest.raises(ValueError, match=message):
+        S.build_grid(dataset, [(4, 2)], ["knn"], **holdout)
+    with pytest.raises(ValueError, match=message):
+        S.build_units([configuration], plan, dataset)
+    with pytest.raises(ValueError, match=message):
+        S.evaluate_unit(dataset, S.Unit(configuration, 0, None, **holdout), plan)
+
+
+@pytest.mark.parametrize("mode", [["--list"], ["--stop-after", "0"]])
+def test_one_warning_for_tap_grouped_grids_with_training_extras(mode, tmp_path, monkeypatch, capsys):
+    script = sweep_script()
+    dataset = make_dataset(boards=("A", "B"), conditions=("knuckle", "handle"))
+    monkeypatch.setattr(S, "load_raw", lambda _: (dataset.raw, dataset.labels))
+    arguments = [
+        *mode,
+        "--zones",
+        "4x2,16x8",
+        "--models",
+        "knn",
+        "--conditions",
+        "knuckle",
+        "--sensors",
+        "microphone",
+        "--output",
+        str(tmp_path),
+    ]
+    assert script.main(arguments) == 0
+    assert capsys.readouterr().err == ""
+    assert script.main([*arguments, "--train-extra-conditions", "handle"]) == 0
+    (warning,) = capsys.readouterr().err.splitlines()
+    assert "16x8" in warning and "4x2" not in warning and "--train-extra-conditions" in warning
+
+
+def test_the_command_line_rejects_an_unknown_board_subset(dataset, monkeypatch, capsys):
+    monkeypatch.setattr(S, "load_raw", lambda _: (dataset.raw, dataset.labels))
+    assert sweep_script().main(["--boards", "AB,ACD", "--list"]) == 2
+    assert "unknown board subsets: ACD" in capsys.readouterr().err
 
 
 def test_a_stopped_run_continues_where_it_stopped(dataset, tmp_path):
