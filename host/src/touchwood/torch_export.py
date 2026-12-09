@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from .export import TFLiteModel, ops
+from .export import TFLiteModel, check_nanoglia, ops
 from .torch_cnn import Inputs, TouchwoodCNN, TrainingResult, tensor_inputs
 
 
@@ -60,16 +60,29 @@ def _fused_inputs(model: TouchwoodCNN, inputs: Inputs, encoders: dict[str, TFLit
     return np.concatenate(parts, axis=1)
 
 
-def export_int8(model: TouchwoodCNN, calibration: Inputs) -> dict[str, bytes]:
+def _calibration_subset(calibration: Inputs, calibration_taps: int) -> Inputs:
+    if calibration_taps < 1:
+        raise ValueError("the calibration tap limit must be positive")
+    if not calibration:
+        raise ValueError("the export requires representative taps")
+    count = len(next(iter(calibration.values())))
+    if not count or any(len(values) != count for values in calibration.values()):
+        raise ValueError("calibration inputs must contain the same nonzero number of taps")
+    if count <= calibration_taps:
+        return calibration
+    rows = np.sort(np.random.default_rng(0).choice(count, size=calibration_taps, replace=False))
+    return {name: values[rows] for name, values in calibration.items()}
+
+
+def export_int8(model: TouchwoodCNN, calibration: Inputs, *, calibration_taps: int = 500) -> dict[str, bytes]:
     """Quantise a static batch of one with the firmware input order.
 
-    Calibration uses prepared fit taps. The head sees the quantised encoder outputs, as it
-    does in the firmware.
+    Calibration selects up to `calibration_taps` prepared fit taps with a fixed seed.
+    The head sees the quantised encoder outputs, as it does in the firmware.
     """
     from ai_edge_litert.interpreter import Interpreter
 
-    if not calibration or not len(next(iter(calibration.values()))):
-        raise ValueError("the export requires representative taps")
+    calibration = _calibration_subset(calibration, calibration_taps)
     model.eval()
     encoded = {
         f"{sensor}_encoder": _export_part(part, _encoder_samples(model, calibration, sensor))
@@ -137,8 +150,11 @@ def save_export_inputs(
     (directory / "keras-operators.json").write_text(json.dumps(reference_operators, indent=2) + "\n")
 
 
-def export_saved_fit(directory: Path, output: Path) -> dict:
-    """Write the three parts and compare zone predictions on the saved test taps."""
+def export_saved_fit(directory: Path, output: Path, *, calibration_taps: int = 500) -> dict:
+    """Write the split models and compare zone predictions on the saved test taps.
+
+    Calling `torch.set_num_threads` changes the thread count for the whole process.
+    """
     from ai_edge_litert.interpreter import Interpreter
 
     torch.set_num_threads(1)
@@ -146,7 +162,10 @@ def export_saved_fit(directory: Path, output: Path) -> dict:
     model = TouchwoodCNN(**fit["construction"]).eval()
     model.load_state_dict(fit["weights"])
     with np.load(directory / "calibration.npz") as calibration:
-        parts = export_int8(model, dict(calibration))
+        parts = export_int8(model, dict(calibration), calibration_taps=calibration_taps)
+    operators = {
+        name: sorted(check_nanoglia(content, interpreter_factory=Interpreter)) for name, content in parts.items()
+    }
     with np.load(directory / "test.npz") as test:
         inputs = dict(test)
     class_to_zone = fit["class_to_zone"]
@@ -161,8 +180,7 @@ def export_saved_fit(directory: Path, output: Path) -> dict:
         "agreeing_taps": agreements,
         "test_taps": len(int8_scores),
         "int8_agreement": agreements / len(int8_scores),
-        "torch_operators": {
-            name: sorted(ops(content, interpreter_factory=Interpreter)) for name, content in parts.items()
-        },
+        "torch_operators": operators,
+        "unsupported": [],
         "keras_operators": json.loads((directory / "keras-operators.json").read_text()),
     }

@@ -58,10 +58,22 @@ contains the shared encoder for each selected sensor and the head. All parts use
 one and int8 inputs and outputs. The head expects the features in board order. For each
 board, append the microphone embedding and its log-energy, then the IMU embedding if
 selected. Append the time differences and handcrafted features when the fit uses them.
+Mean fit time excludes the first fit in each worker. Mean accuracy includes every fit.
+Use `--width` and `--learning-rate` to change the parameters of both fits.
 
 The export project has its own environment because the converter and notebook
 dependencies require different versions of the same packages. The export command reports
 the operators and the agreement with the float predictions on the saved test taps.
+It selects up to 500 calibration taps with a fixed seed. Use `--calibration-taps` to
+change the limit.
+
+With the default dependencies, `uv run pytest` skips the tests that require PyTorch.
+Run the trainer and export tests from `host/`.
+
+```sh
+uv run --extra cpu pytest tests/test_torch_cnn.py
+PYTHONPATH=src uv run --project firmware-export --group test pytest tests/test_torch_export.py
+```
 
 ## TensorFlow notes
 

@@ -104,9 +104,9 @@ def ops(tflite: bytes, *, interpreter_factory=None) -> set[str]:
         return {o["op_name"] for o in interpreter_factory(model_content=tflite)._get_ops_details()}
 
 
-def check_nanoglia(tflite: bytes) -> set[str]:
+def check_nanoglia(tflite: bytes, *, interpreter_factory=None) -> set[str]:
     """Raise if the model uses an operator nanoglia does not implement."""
-    used = ops(tflite)
+    used = ops(tflite, interpreter_factory=interpreter_factory)
     if used - NANOGLIA_OPS:
         raise ValueError(f"operators not supported by nanoglia: {sorted(used - NANOGLIA_OPS)}")
     return used

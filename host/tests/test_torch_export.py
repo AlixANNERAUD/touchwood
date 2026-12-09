@@ -9,23 +9,31 @@ pytest.importorskip("litert_torch")
 from ai_edge_litert.interpreter import Interpreter
 from test_torch_cnn import window_inputs
 
-from touchwood.export import ops
+from touchwood import export, torch_export
 from touchwood.torch_cnn import TouchwoodCNN, tensor_inputs
-from touchwood.torch_export import export_int8, predict_int8
 
 
-def test_split_int8_round_trip():
+@pytest.mark.parametrize(
+    ("boards", "sensors", "head_width"),
+    [(("A", "B"), "both", 106), (("A",), "microphone", 33), (("A",), "imu", 16)],
+)
+def test_split_int8_round_trip(boards, sensors, head_width):
     torch.set_num_threads(1)
     torch.manual_seed(46)
-    model = TouchwoodCNN(("A", "B"), "both", 3, width=0.25, n_time=1, n_handcrafted=7).eval()
-    inputs = window_inputs(model.boards, "both", taps=12, time=True, handcrafted=True)
+    with_extras = len(boards) > 1
+    model = TouchwoodCNN(boards, sensors, 3, width=0.25, n_time=int(with_extras), n_handcrafted=7 * with_extras).eval()
+    inputs = window_inputs(boards, sensors, taps=12, time=with_extras, handcrafted=with_extras)
     with torch.inference_mode():
         tensors = tensor_inputs(inputs)
         float_scores = model(tensors)["zone"].softmax(dim=1).numpy()
 
-    parts = export_int8(model, inputs)
-    assert set(parts) == {"audio_encoder", "imu_encoder", "head"}
-    expected_shapes = {"audio_encoder": (1, 1, 800, 1), "imu_encoder": (1, 1, 100, 6), "head": (1, 106)}
+    parts = torch_export.export_int8(model, inputs)
+    expected_shapes = {"head": (1, head_width)}
+    if sensors != "imu":
+        expected_shapes["audio_encoder"] = (1, 1, 800, 1)
+    if sensors != "microphone":
+        expected_shapes["imu_encoder"] = (1, 1, 100, 6)
+    assert set(parts) == set(expected_shapes)
     for name, content in parts.items():
         converted = Interpreter(model_content=content)
         (input_detail,) = converted.get_input_details()
@@ -33,7 +41,35 @@ def test_split_int8_round_trip():
         assert input_detail["dtype"] == output_detail["dtype"] == np.int8
         assert tuple(input_detail["shape"]) == expected_shapes[name]
         assert output_detail["shape"][0] == 1
-        assert "TRANSPOSE" not in ops(content, interpreter_factory=Interpreter)
-    scores = predict_int8(model, parts, inputs)
+        assert "TRANSPOSE" not in export.check_nanoglia(content, interpreter_factory=Interpreter)
+    scores = torch_export.predict_int8(model, parts, inputs)
     np.testing.assert_allclose(scores, float_scores, atol=0.025)
-    np.testing.assert_array_equal(scores.argmax(axis=1), float_scores.argmax(axis=1))
+    # Quantisation can change the order of nearly tied scores.
+    ordered = np.sort(float_scores, axis=1)
+    decisive = ordered[:, -1] - ordered[:, -2] > 0.02
+    assert decisive.any()
+    np.testing.assert_array_equal(scores[decisive].argmax(axis=1), float_scores[decisive].argmax(axis=1))
+
+
+def test_calibration_subset_is_deterministic_and_keeps_inputs_aligned():
+    calibration = {"one": np.arange(600), "two": np.arange(600) + 10}
+    subset = torch_export._calibration_subset(calibration, 500)
+    repeated = torch_export._calibration_subset(calibration, 500)
+    assert len(np.unique(subset["one"])) == 500
+    np.testing.assert_array_equal(subset["one"], repeated["one"])
+    np.testing.assert_array_equal(subset["two"], subset["one"] + 10)
+    with pytest.raises(ValueError, match="must be positive"):
+        torch_export._calibration_subset(calibration, 0)
+
+
+def test_saved_export_rejects_unsupported_operators_before_writing(tmp_path, monkeypatch):
+    construction = {"boards": ("A",), "sensors": "imu", "n_classes": 3}
+    model = TouchwoodCNN(**construction)
+    torch.save({"construction": construction, "weights": model.state_dict()}, tmp_path / "fit.pt")
+    np.savez(tmp_path / "calibration.npz", imu_A=np.zeros((1, 1, 100, 6), dtype=np.float32))
+    monkeypatch.setattr(torch_export, "export_int8", lambda *args, **kwargs: {"imu_encoder": b"model"})
+    monkeypatch.setattr(export, "ops", lambda *args, **kwargs: {"CUSTOM"})
+    output = tmp_path / "export"
+    with pytest.raises(ValueError, match="operators not supported by nanoglia.*CUSTOM"):
+        torch_export.export_saved_fit(tmp_path, output)
+    assert not output.exists()

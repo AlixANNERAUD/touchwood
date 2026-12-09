@@ -7,7 +7,6 @@ dependencies = []
 [dependency-groups]
 export = [
     "litert-torch==0.10.*",
-    "scikit-learn>=1.9.1",
     "torch>=2.4,<2.15",
 ]
 test = [{ include-group = "export" }, "pytest>=8.3"]

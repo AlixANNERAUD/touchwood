@@ -6,17 +6,19 @@ import argparse
 import multiprocessing
 import os
 import time
+from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from importlib import import_module
 from itertools import product
+from math import isfinite
 from pathlib import Path
+from statistics import mean
 
 from sweep import condition_alias, condition_names
 
 from touchwood import sweep
 
 HOST = Path(__file__).resolve().parents[1]
-PARAMETERS = {"width": 1.0, "learning_rate": 0.003}
 BASELINE_MODELS = ("cnn", "cnn_aug", "cnn_hybrid")
 
 
@@ -49,15 +51,20 @@ def indices(text: str) -> tuple[int, ...]:
         raise argparse.ArgumentTypeError("use comma-separated nonnegative integers") from error
 
 
-def initialise_worker(dataset: sweep.Dataset, plan: sweep.Plan, export_directory: Path | None) -> None:
-    global _dataset, _plan, _export_directory
+def initialise_worker(
+    dataset: sweep.Dataset, plan: sweep.Plan, export_directory: Path | None, parameters: dict
+) -> None:
+    global _dataset, _plan, _export_directory, _parameters, _first_fit
     _dataset, _plan, _export_directory = dataset, plan, export_directory
+    _parameters, _first_fit = parameters, True
     import_module("keras")
     import_module("touchwood.torch_cnn")
     sweep.limit_tensorflow_threads()
 
 
 def compare(unit: sweep.Unit) -> dict:
+    global _first_fit
+
     import numpy as np
 
     from touchwood.torch_cnn import fit_cnn
@@ -69,7 +76,7 @@ def compare(unit: sweep.Unit) -> dict:
     train, test = sweep.make_folds(data.y[rows], data.groups[rows], fold_count, seed)[unit.fold]
     train, test = rows[train], rows[test]
     started = time.perf_counter()
-    keras_predictions = sweep.cnn_fit_predict(data, PARAMETERS, train, test, seed, _plan)
+    keras_predictions = sweep.cnn_fit_predict(data, _parameters, train, test, seed, _plan)
     keras_seconds = time.perf_counter() - started
 
     started = time.perf_counter()
@@ -93,25 +100,69 @@ def compare(unit: sweep.Unit) -> dict:
         seed=seed,
         augment=augment,
         epochs=_plan.cnn_epochs,
-        **PARAMETERS,
+        **_parameters,
     )
     scores = result.predict(inputs, test)
     torch_seconds = time.perf_counter() - started
 
     metrics = {
         "key": unit.key,
+        "configuration": configuration.key,
         "taps": len(test),
         "keras_accuracy": (keras_predictions == data.y[test]).mean(),
         "keras_seconds": keras_seconds,
         "torch_accuracy": (scores.argmax(axis=1) == data.y[test]).mean(),
         "torch_seconds": torch_seconds,
         "torch_epochs": result.epochs,
+        "timed": not _first_fit,
     }
+    _first_fit = False
     if _export_directory is not None:
         from touchwood.torch_export import save_export_inputs
 
         save_export_inputs(result, inputs, fit_rows, test, _export_directory)
     return metrics
+
+
+def show(results) -> None:
+    by_configuration = defaultdict(list)
+    for result in results:
+        by_configuration[result["configuration"]].append(result)
+        timing = (
+            "Keras {keras_seconds:.2f} s, PyTorch {torch_seconds:.2f} s".format(**result)
+            if result["timed"]
+            else "worker warm-up, excluded from mean time"
+        )
+        print(
+            "{key} taps={taps} Keras={keras_accuracy:.2%} PyTorch={torch_accuracy:.2%} ({torch_epochs} epochs)".format(
+                **result
+            ),
+            timing,
+            flush=True,
+        )
+
+    print()
+    print(
+        "| Configuration | Fits | Timed fits | Keras accuracy | PyTorch accuracy | Difference (pp) | "
+        "Keras s/fit | PyTorch s/fit | Difference (s) |"
+    )
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for key, fits in by_configuration.items():
+        timed = [fit for fit in fits if fit["timed"]]
+        keras_accuracy = mean(fit["keras_accuracy"] for fit in fits)
+        torch_accuracy = mean(fit["torch_accuracy"] for fit in fits)
+        accuracy_difference = mean(fit["torch_accuracy"] - fit["keras_accuracy"] for fit in fits)
+        seconds = ("n/a", "n/a", "n/a")
+        if timed:
+            keras_seconds = mean(fit["keras_seconds"] for fit in timed)
+            torch_seconds = mean(fit["torch_seconds"] for fit in timed)
+            seconds_difference = mean(fit["torch_seconds"] - fit["keras_seconds"] for fit in timed)
+            seconds = (f"{keras_seconds:.2f}", f"{torch_seconds:.2f}", f"{seconds_difference:+.2f}")
+        print(
+            f"| {key} | {len(fits)} | {len(timed)} | {keras_accuracy:.2%} | {torch_accuracy:.2%} | "
+            f"{100 * accuracy_difference:+.2f} | {' | '.join(seconds)} |"
+        )
+    print("Differences are PyTorch minus Keras. Accuracy uses all folds.")
 
 
 def main() -> None:
@@ -122,6 +173,8 @@ def main() -> None:
     parser.add_argument("--folds", type=indices, help="comma-separated zero-based folds (default all)")
     parser.add_argument("--outer-folds", type=int, default=5)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--width", type=float, default=1.0)
+    parser.add_argument("--learning-rate", type=float, default=0.003)
     parser.add_argument("--conditions", type=condition_names)
     parser.add_argument("--condition-alias", type=condition_alias, action="append", default=[])
     parser.add_argument("--min-confidence", choices=sweep.CONFIDENCE_LEVELS, default="low")
@@ -131,6 +184,8 @@ def main() -> None:
     options = parser.parse_args()
     if options.workers < 1 or options.outer_folds < 2:
         parser.error("use at least one worker and two outer folds")
+    if not all(isfinite(value) and value > 0 for value in (options.width, options.learning_rate)):
+        parser.error("width and learning rate must be finite and positive")
     os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
     try:
         configurations = [parse_configuration(key) for key in options.configurations.split(",")]
@@ -158,23 +213,16 @@ def main() -> None:
     except (ValueError, argparse.ArgumentTypeError) as error:
         parser.error(str(error))
 
-    def show(results):
-        for result in results:
-            print(
-                "{key} taps={taps} Keras={keras_accuracy:.2%} ({keras_seconds:.2f} s) "
-                "PyTorch={torch_accuracy:.2%} ({torch_seconds:.2f} s, {torch_epochs} epochs)".format(**result),
-                flush=True,
-            )
-
+    parameters = {"width": options.width, "learning_rate": options.learning_rate}
     if options.workers == 1:
-        initialise_worker(dataset, plan, options.export_directory)
+        initialise_worker(dataset, plan, options.export_directory, parameters)
         show(map(compare, units))
     else:
         with ProcessPoolExecutor(
             max_workers=min(options.workers, len(units)),
             mp_context=multiprocessing.get_context("spawn"),
             initializer=initialise_worker,
-            initargs=(dataset, plan, options.export_directory),
+            initargs=(dataset, plan, options.export_directory, parameters),
         ) as executor:
             show(executor.map(compare, units))
 
