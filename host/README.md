@@ -40,6 +40,29 @@ uv run python scripts/record.py --session 20261210_table1_s1 --operator alix \
     --ports A=/dev/serial/by-id/...,B=...,C=... --points 16x8 --taps 10 --condition finger
 ```
 
+## Compare and export the tap CNN
+
+Run these commands from `host/`. Use one configuration, seed and fold when you save a fit for export.
+
+```sh
+destination="$HOME/.cache/touchwood-scratch/parity"
+uv run --extra cpu python scripts/cnn_parity.py --data data/raw \
+    --configurations ABC-both-notime-8x4-cnn_hybrid --seeds 0 --folds 0 \
+    --condition-alias finger=knuckle --conditions knuckle --export-directory "$destination/fit"
+PYTHONPATH=src uv run --project firmware-export --group export python scripts/export_torch_cnn.py \
+    "$destination/fit" "$destination/export"
+```
+
+The comparison uses the sweep folds and reports accuracy and fit time. The export directory
+contains the shared encoder for each selected sensor and the head. All parts use batch size
+one and int8 inputs and outputs. The head expects the features in board order. For each
+board, append the microphone embedding and its log-energy, then the IMU embedding if
+selected. Append the time differences and handcrafted features when the fit uses them.
+
+The export project has its own environment because the converter and notebook
+dependencies require different versions of the same packages. The export command reports
+the operators and the agreement with the float predictions on the saved test taps.
+
 ## TensorFlow notes
 
 `tensorflow-model-optimization` (pruning / clustering, TP3) needs legacy Keras. Set this **before** importing TensorFlow:
