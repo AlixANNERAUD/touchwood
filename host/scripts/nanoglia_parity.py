@@ -14,6 +14,14 @@ test taps exactly as `touchwood.torch_export.predict_int8` does, writes the raw 
 tensors to the work directory, runs the `host/nanoglia-check` binary on them and compares the
 raw int8 outputs with LiteRT. It then compares the final zone predictions of nanoglia with
 LiteRT and with the float model. The report goes to stdout as JSON.
+
+The LiteRT reference runs the builtin kernels without the XNNPACK delegate. The builtin
+convolutions requantise with two roundings, like TensorFlow Lite Micro and like the CMSIS-NN
+kernels of the firmware. The XNNPACK delegate, which the Python interpreter applies by default,
+requantises with one rounding. Its convolution and fully connected outputs differ by one int8
+step on some values, and later layers can amplify this difference. The report gives the zone
+agreement with this default interpreter in the `*_xnnpack` keys, because
+`touchwood.torch_export.predict_int8` uses it.
 """
 
 from __future__ import annotations
@@ -72,6 +80,16 @@ class FixedEncoder:
         return self.outputs_by_input[id(x)]
 
 
+def builtin_interpreter(model_content: bytes):
+    """Return a LiteRT interpreter that runs the builtin kernels without the XNNPACK delegate."""
+    from ai_edge_litert.interpreter import Interpreter, OpResolverType
+
+    return Interpreter(
+        model_content=model_content,
+        experimental_op_resolver_type=OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES,
+    )
+
+
 def load_fit(fit_directory: Path):
     """Load the saved model and its class-to-zone matrix, as `export_saved_fit` does."""
     import torch
@@ -86,12 +104,10 @@ def load_fit(fit_directory: Path):
 
 def part_input_rows(model, inputs: dict, parts: dict) -> tuple[dict[str, np.ndarray], dict]:
     """Return the int8 input rows of each part and its LiteRT models, in the order `predict_int8` feeds it."""
-    from ai_edge_litert.interpreter import Interpreter
-
     from touchwood import torch_export
     from touchwood.export import TFLiteModel
 
-    models = {name: TFLiteModel(content, interpreter_factory=Interpreter) for name, content in parts.items()}
+    models = {name: TFLiteModel(content, interpreter_factory=builtin_interpreter) for name, content in parts.items()}
     rows = {}
     for sensor in model.encoders:
         name = f"{sensor}_encoder"
@@ -138,6 +154,7 @@ def compare(fit_directory: Path, export_directory: Path, work: Path, binary: Pat
     """Run every part with nanoglia and LiteRT and compare the outputs and the zone predictions."""
     import torch
 
+    from touchwood import torch_export
     from touchwood.torch_cnn import tensor_inputs
 
     torch.set_num_threads(1)
@@ -195,10 +212,19 @@ def compare(fit_directory: Path, export_directory: Path, work: Path, binary: Pat
     head_nanoglia = np.fromfile(head_output_file, dtype=np.int8).reshape(taps, report["parts"]["head"]["output_bytes"])
     nanoglia_scores = models["head"].dequantize(head_nanoglia) @ class_to_zone.numpy()
 
+    # The default interpreter of `predict_int8`, with the XNNPACK delegate.
+    xnnpack_scores = torch_export.predict_int8(model, parts, inputs) @ class_to_zone.numpy()
+
+    float_zones = float_scores.argmax(dim=1).numpy()
+    nanoglia_zones = nanoglia_scores.argmax(axis=1)
+    litert_zones = litert_scores.argmax(axis=1)
+    xnnpack_zones = xnnpack_scores.argmax(axis=1)
     zones = {
-        "nanoglia_vs_litert": int((nanoglia_scores.argmax(axis=1) == litert_scores.argmax(axis=1)).sum()),
-        "nanoglia_vs_float": int((nanoglia_scores.argmax(axis=1) == float_scores.argmax(dim=1).numpy()).sum()),
-        "litert_vs_float": int((litert_scores.argmax(axis=1) == float_scores.argmax(dim=1).numpy()).sum()),
+        "nanoglia_vs_litert": int((nanoglia_zones == litert_zones).sum()),
+        "nanoglia_vs_float": int((nanoglia_zones == float_zones).sum()),
+        "litert_vs_float": int((litert_zones == float_zones).sum()),
+        "nanoglia_vs_litert_xnnpack": int((nanoglia_zones == xnnpack_zones).sum()),
+        "litert_xnnpack_vs_float": int((xnnpack_zones == float_zones).sum()),
         "test_taps": taps,
     }
     report["zones"] = zones

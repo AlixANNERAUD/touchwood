@@ -101,7 +101,15 @@ taps exactly as `predict_int8` does (it reuses the `TFLiteModel` code of `src/to
 writes the input of each part to the work directory, runs the Rust binary and compares the
 raw int8 outputs with LiteRT. It reports the exact matches, the maximum difference in int8
 steps per part, and the agreement of the final zone predictions. Run it in the export
-environment. It builds the binary with cargo when the binary is missing:
+environment. It builds the binary with cargo when the binary is missing.
+
+The LiteRT reference of the script runs the builtin kernels without the XNNPACK delegate
+(`OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES`). The Python interpreter of LiteRT applies
+the XNNPACK delegate by default, and `predict_int8` uses this default. The two do not round
+the same way. The builtin convolutions requantise with two roundings, like TensorFlow Lite
+Micro and like the CMSIS-NN kernels of the firmware. XNNPACK requantises with one rounding.
+The report gives the zone agreement with the default interpreter in the keys
+`nanoglia_vs_litert_xnnpack` and `litert_xnnpack_vs_float`.
 
 ```sh
 PYTHONPATH=src uv run --project firmware-export --group export python scripts/nanoglia_parity.py \
@@ -131,28 +139,38 @@ encoders run once per board, so 337 test taps give 1348 encoder runs and 337 hea
 
 | Part | Exact int8 values | Max difference | Tensor arena | Graph block | Total arena |
 |---|---:|---:|---:|---:|---:|
-| `audio_encoder` | 42008 / 43136 | 1 step | 25856 B | 4720 B | 30591 B |
-| `imu_encoder` | 21233 / 21568 | 1 step | 4448 B | 1216 B | 5679 B |
-| `head` | 2696 / 2696 | 0 | 240 B | 1040 B | 1295 B |
+| `audio_encoder` | 43136 / 43136 | 0 | 25856 B | 4720 B | 30591 B |
+| `imu_encoder` | 21568 / 21568 | 0 | 4448 B | 1216 B | 5679 B |
+| `head` | 2695 / 2696 | 1 step | 240 B | 1040 B | 1295 B |
 
-Zone predictions on the 337 test taps: nanoglia agrees with LiteRT on 336 taps and with the
-float model on 325 taps. LiteRT itself agrees with the float model on 324 taps.
+Zone predictions on the 337 test taps: nanoglia agrees with LiteRT on 337 taps and with the
+float model on 325 taps. LiteRT also agrees with the float model on 325 taps.
 
-nanoglia is not bit-exact with LiteRT on the convolutions. The first `CONV_2D` /
-`DEPTHWISE_CONV_2D` already differs: on the first differing tap, 6 of the 12672 output
-values of the first depthwise convolution of the audio encoder differ by one int8 step.
-In some intermediate tensors of the audio encoder, earlier differences accumulate to 2
-steps. At the output of each encoder, the difference is at most 1 step.
-`AVERAGE_POOL_2D` adds no difference of its own (its outputs differ only where
-a pooled input already differed), `RESHAPE` only copies, and the head
-(`FULLY_CONNECTED` then `SOFTMAX`) is bit-exact. LiteRT gives the same outputs with and
-without its XNNPACK delegate here. The difference is therefore between the CMSIS-NN int8
-convolution and the TFLite reference convolution. One step comes from the requantisation
-rounding, which the two libraries do differently. To reproduce on one tap:
-`nanoglia_parity.py` writes the raw inputs to `<export>/nanoglia-work/`. Run
-`nanoglia-check export/audio_encoder.tflite` on the first 800 bytes of
-`audio_encoder.input.bin`, with an operator dump directory as fourth argument, and compare
-`op-00-*` with the first operator output of a LiteRT interpreter that uses
+nanoglia is bit-exact with the builtin kernels of LiteRT on the two encoders. In the head,
+the second `FULLY_CONNECTED` differs by one step on a few values. These values are within
+0.002 step of a rounding tie, and both runtimes are within one step of the exact rounding.
+`SOFTMAX` turns them into one output value that differs by one step. No zone changes.
+
+The default interpreter (XNNPACK) differs from nanoglia. On this fit it changes 1128 of the
+43136 output values of the audio encoder and 335 of the 21568 output values of the IMU
+encoder by one step, and the zone of 1 tap (336 of 337 agree with nanoglia, 324 agree with
+the float model). The difference starts in the first `CONV_2D` / `DEPTHWISE_CONV_2D` and
+comes from the requantisation rounding only. Later layers can amplify it. On a width-1 fit
+of the run9 sweep (`ABCD-both-time-4x2-cnn`, seed 0, fold 0), one channel of the second
+depthwise convolution has a weight of 127 and a requantisation multiplier of 0.21, so one
+step at its input gives 26 steps at its output. That fit differs by 2 steps at the output of
+the audio encoder and by up to 4 steps after the softmax, and 6 of 337 zones change between
+XNNPACK and nanoglia. Against the float model, both agree on 311 taps.
+
+To get the XNNPACK rounding in nanoglia, build `nanoglia-check` with
+`--features single-rounding` (the `single-rounding` feature of nanoglia). This build is
+bit-exact with the default interpreter on the encoders and on the head of the width-1 fit
+above and of the width-2 fit of the same sweep. The firmware does not enable this feature.
+
+To find the operator that differs, `nanoglia_parity.py` writes the raw inputs to
+`<export>/nanoglia-work/`. Run `nanoglia-check export/audio_encoder.tflite` on the first 800
+bytes of `audio_encoder.input.bin`, with an operator dump directory as fourth argument, and
+compare `op-00-*` with the first operator output of a LiteRT interpreter that uses
 `experimental_preserve_all_tensors`.
 
 The firmware reserves 8 KiB for the graph and one context (`MEMORY` in

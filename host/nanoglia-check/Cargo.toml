@@ -23,3 +23,8 @@ nanoglia = { version = "0.3", default-features = false, features = [
     "op-reshape",
     "op-softmax",
 ] }
+
+[features]
+# Requantise with one rounding (`TFLITE_SINGLE_ROUNDING`) instead of the double rounding of
+# TensorFlow Lite Micro.
+single-rounding = ["nanoglia/single-rounding"]

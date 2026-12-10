@@ -48,7 +48,14 @@ def tiny_export(tmp_path_factory):
         (export_directory / f"{name}.tflite").write_bytes(content)
     fit_directory = directory / "fit"
     fit_directory.mkdir()
-    construction = {"boards": ("A", "B"), "sensors": "both", "n_classes": 3, "width": 0.25, "n_time": 1, "n_handcrafted": 7}
+    construction = {
+        "boards": ("A", "B"),
+        "sensors": "both",
+        "n_classes": 3,
+        "width": 0.25,
+        "n_time": 1,
+        "n_handcrafted": 7,
+    }
     torch.save(
         {"construction": construction, "weights": model.state_dict(), "class_to_zone": torch.eye(3)},
         fit_directory / "fit.pt",
@@ -77,15 +84,32 @@ def test_nanoglia_matches_litert_on_a_tiny_export(parity, tiny_export, tmp_path)
         assert part["runs"] == expected_runs[name]
         assert 0 <= part["exact"] <= part["total"]
         assert 0 <= part["differing_rows"] <= part["runs"]
-        assert 0 <= part["max_abs_diff"] <= 127
+        # The reference is LiteRT without the XNNPACK delegate. The convolutions are then bit-exact.
+        # The second fully connected layer of the head can differ by one step before the softmax.
+        assert part["max_abs_diff"] <= (1 if name == "head" else 0)
         # The arena holds the graph block and one execution context.
         assert part["arena_bytes"] >= part["graph_bytes"] + part["context_bytes"] - 16
         assert part["context_bytes"] > 0
         assert (tmp_path / "work" / f"{name}.input.bin").stat().st_size == part["runs"] * part["input_bytes"]
     zones = report["zones"]
     assert zones["test_taps"] == 12
-    for key in ("nanoglia_vs_litert", "nanoglia_vs_float", "litert_vs_float"):
+    keys = (
+        "nanoglia_vs_litert",
+        "nanoglia_vs_float",
+        "litert_vs_float",
+        "nanoglia_vs_litert_xnnpack",
+        "litert_xnnpack_vs_float",
+    )
+    for key in keys:
         assert 0 <= zones[key] <= 12
+
+
+def test_the_litert_reference_runs_without_the_xnnpack_delegate(parity, tiny_export):
+    _, export_directory = tiny_export
+    interpreter = parity.builtin_interpreter((export_directory / "audio_encoder.tflite").read_bytes())
+    interpreter.allocate_tensors()
+    names = [operator["op_name"] for operator in interpreter._get_ops_details()]
+    assert names and "DELEGATE" not in names
 
 
 def test_compare_arrays_counts_exact_matches(parity):
