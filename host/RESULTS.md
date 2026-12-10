@@ -120,7 +120,7 @@ Smaller widths with the dead band (sweeps `run8-width-0.5`, `run8-width-1` and `
 | 1 | -0.6 +/- 0.7 (3 of 6) | -0.3 +/- 0.8 (3 of 6) | -0.4 +/- 0.5 (2 of 6) | -0.2 +/- 0.3 (2 of 6) | -0.1 +/- 0.2 (2 of 6) |
 | 0.5 | -2.4 +/- 0.8 (0 of 6) | -1.6 +/- 0.9 (1 of 6) | -2.6 +/- 0.7 (0 of 6) | -1.4 +/- 0.6 (0 of 6) | -0.8 +/- 0.6 (1 of 6) |
 
-Width 1 gives 98.3 % with the band and double taps (width 2: 98.6 %), and 99.5 % with 5 % rejected (width 2: 99.6 %). The differences are in the noise. The audio encoder at width 1 needs about a quarter of the operations of width 2: 0.75 million against 2.7 million multiply-accumulate operations for each board and tap (calculated from the layer sizes, with a window of 800 samples). Width 1 is therefore the better choice for the board. Width 1.5 is lower than width 1 in this run, so the differences between widths 1 and 2 are mostly noise. Width 0.5 loses 1.4 points with the band.
+Width 1 gives 98.3 % with the band and double taps (width 2: 98.6 %), and 99.5 % with 5 % rejected (width 2: 99.6 %). The differences are in the noise. The audio encoder at width 1 needs about 28 % of the operations of width 2: 0.75 million against 2.7 million multiply-accumulate operations for each board and tap (calculated from the layer sizes, with a window of 800 samples). The accuracy difference is in the noise, so the operation count decides: width 1 is the better choice for the board. Width 1.5 is lower than width 1 in this run, so the differences between widths 1 and 2 are mostly noise. Width 0.5 loses 1.4 points with the band.
 
 ### Size on the board
 
@@ -229,19 +229,19 @@ On the 8 x 4 grid, 124 of the 128 test points are 5 cm from an internal border (
 
 The values above assume that no tap falls in the band. Here a pair is the two taps of one double tap, on the 4 x 2 grid. A band pair is a pair on a test point 10 cm or less from an internal border. The test points in the band are 5 cm from a border. A band pair is not an error when it sends the key of its true zone. It is an error when it sends the key of another zone.
 
-Rejection keeps the pairs whose highest mean class probability is at or above a threshold. The threshold is set to reject a target share of the pairs outside the band. All scores are out-of-fold test scores: no model scores a tap that it trained on. The takes are split in two halves with a hash of the take name. The threshold comes from the pairs outside the band of one half and is applied to the pairs of the other half. Then the two halves swap. No pair is judged with a threshold that saw a pair of its own take. On a new installation, the threshold comes from other data, so the rates can be different. Mean of the 6 configurations of the double-tap run (`run5-double-tap`):
+Rejection keeps the pairs whose highest mean class probability is at or above a threshold. The threshold is set to reject a target share of the pairs outside the band. All scores are out-of-fold test scores: no model scores a tap that it trained on. The takes are split in two halves with a hash of the take name. The threshold comes from the pairs outside the band of one half and is applied to the pairs of the other half. Then the two halves swap. No pair is judged with a threshold that saw a pair of its own take. On a new installation, the threshold comes from other data, so the rates may differ. Mean of the 6 configurations of the double-tap run (`run5-double-tap`):
 
 | Target share of pairs outside the band rejected | `rf`: pairs outside the band rejected / band pairs rejected / band pairs with a wrong key | `cnn`: the same | Accuracy of the kept pairs outside the band, `rf` / `cnn` |
 |---|---|---|---|
-| 0 % | 0 / 0 / 25.6 | 0 / 0 / 28.3 | 98.7 / 98.6 |
+| None (no rejection) | 0 / 0 / 25.6 | 0 / 0 / 28.3 | 98.7 / 98.6 |
 | 5 % | 6.1 / 41.5 / 10.1 | 5.1 / 36.5 / 12.2 | 99.6 / 99.5 |
 | 10 % | 10.7 / 55.9 / 6.2 | 10.2 / 53.3 / 6.9 | 99.8 / 99.8 |
 | 20 % | 20.8 / 71.8 / 2.7 | 20.4 / 71.0 / 3.1 | 99.9 / 99.9 |
 | 30 % | 31.0 / 80.8 / 1.4 | 30.1 / 81.4 / 1.5 | 100.0 / 100.0 |
 
-The accuracy in the 0 % row is the band double accuracy of the table above.
+The row without rejection does not come from the rejection script. Its wrong-key value is 100 minus the double-tap accuracy of the band pairs (`rf` 74.4 %, `cnn` 71.7 %). Its last column is the double-tap accuracy outside the band in the 10 cm row of the table above.
 
-The highest mean class probability separates the band pairs from the pairs outside the band with an area under the receiver operating characteristic (ROC) curve of 83 % for `rf` and `cnn`, and 80 to 81 % for `logreg`, `linsvm` and `riemann` (`riemann` from the sweep `run7-riemann`). With a target of 10 %, 6 to 7 % of the band pairs send a wrong key. Example for `rf`, if 10 % of the pairs fall in the band: the band pairs give 0.1 x 6.2 % = 0.62 % of all pairs with a wrong key. The pairs outside the band give 0.9 x 0.893 (kept) x 0.2 % = 0.16 %. The total is about 0.8 % of all pairs. For `cnn`, the same calculation gives about 0.9 %. A rejected pair is not counted as an error: the user taps again. Taps closer than 5 cm to a border were not measured.
+The highest mean class probability separates the band pairs from the pairs outside the band with an area under the receiver operating characteristic (ROC) curve of 83 % for `rf` and `cnn`, and 80 to 81 % for `logreg`, `linsvm` and `riemann` (`riemann` from the sweep `run7-riemann`). With a target of 10 %, 6 to 7 % of the band pairs send a wrong key. Example for `rf`, if 10 % of the pairs fall in the band: the band pairs give 0.1 x 6.2 % = 0.62 % of all pairs with a wrong key. The pairs outside the band give 0.9 x 0.893 (kept) x 0.2 % = 0.16 %. The total is about 0.8 % of all pairs. For `cnn`, the same calculation gives about 0.85 %. A rejected pair is not counted as an error: the user taps again. Taps closer than 5 cm to a border were not measured.
 
 ### Board count with the dead band
 
