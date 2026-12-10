@@ -27,9 +27,11 @@ uv run pytest -q            # tests on simulated boards (no hardware)
 | `scripts/nanoglia_parity.py`, `nanoglia-check/` | Check that the nanoglia runtime matches LiteRT on an exported fit, part by part (see below) |
 | `scripts/tp5_gesture.py` | TP 5 (practical work session 5 of the course): retrains the TP 2 gesture model from `data/tp2/` (or takes the TP 2 files) + test windows for `firmware/gesture`, with the reference probabilities |
 | `scripts/summarise_sweep.py` | Merges the result files of the model sweep (`scripts/sweep.py`, see `cluster/README.md`) into tables |
+| `scripts/rejection_transfer.py` | Applies a confidence rejection threshold from one session to another session (see `RESULTS.md`) |
+| `scripts/standardised_scores.py` | Result files with test scores for `rf` and `logreg` on features standardised per session |
 | `scripts/plot_learning_curve.py` | Draws the learning curve of a sweep from `learning_curve.csv` |
 | `results/` | Model sweep results of each recording session, with the figures |
-| `RESULTS.md` | Measured results of all experiments on sessions 1 and 2: models, CNN, double tap, position of the errors, dead band, session transfer |
+| `RESULTS.md` | Measured results of all experiments on sessions 1 and 2: models, CNN, double tap, position of the errors, dead band, rejection and transfer on another session |
 | `scripts/tflite_ops.py` | List the operators and shapes of `.tflite` files |
 | `tests/` | `pytest` tests of the decoder and of the synchronisation, on simulated boards |
 | `notebooks/01_feasibility.ipynb` | Week-1 go / no-go: tap segmentation, plots, k-nearest neighbours (k-NN) / random forest per zone |

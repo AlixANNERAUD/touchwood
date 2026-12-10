@@ -413,6 +413,52 @@ A device cannot use the taps of the future. The causal standardisation uses the 
 - In random order, 8 taps bring the CNN to 3 to 4 points of the transductive result. rf needs about 64 taps for the same difference.
 - Thus a calibration that asks for a few taps spread over all the zones gives the statistics. The running statistics can then continue to update.
 
+## Rejection on another session
+
+Does confidence rejection work when the model runs on another recording session? Experiment: boards ABC, both sensors, with time differences, 4 x 2, knuckle taps, 3 seeds, `cnn` with width 1 and learning rate 0.01 (sweeps `run13-test-s1`, `run13-test-s2`, `run13-within-s1` and `run13-within-s2`). The threshold on the pair confidence comes from the out-of-fold scores of the cross-validation of the training session alone. It rejects a target share of the pairs there. The same threshold then applies to the held-out session. Analysis: `scripts/rejection_transfer.py`, with all numbers and the figure in `results/rejection-transfer`.
+
+Test session 1 means a model trained on session 2 (1665 taps). Test session 2 means a model trained on session 1 (256 taps). "Standardised" is standardisation per domain (see "Session transfer"), for the held-out session and for the cross-validation (`scripts/standardised_scores.py`, rf and logreg only). Each cell of a threshold column is the real share of rejected pairs and the accuracy of the kept pairs. "Expected" is the accuracy of the kept pairs in the training session at the 5 % threshold. "Own 5 %" is the accuracy when the threshold rejects 5 % of the held-out confidences instead. The expected calibration error (ECE) is given for the cross-validation of the held-out session alone and for the held-out transfer.
+
+All pairs:
+
+| Test session | Model | Features | No rejection | Target 5 % | Target 10 % | Target 20 % | Expected | Own 5 % | ECE in session / held-out |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | cnn | plain | 59.1 | 10.4 / 60.5 | 15.9 / 61.3 | 26.6 / 64.9 | 85.5 | 60.4 | 3.2 / 22.0 |
+| 1 | logreg | plain | 35.2 | 10.2 / 37.7 | 15.6 / 37.3 | 28.4 / 37.5 | 84.2 | 35.9 | 6.2 / 44.8 |
+| 1 | rf | plain | 67.7 | 48.2 / 78.4 | 63.8 / 86.3 | 78.9 / 85.2 | 89.9 | 69.0 | 27.3 / 23.6 |
+| 2 | cnn | plain | 50.3 | 0.2 / 50.4 | 0.4 / 50.5 | 1.9 / 50.8 | 56.9 | 51.5 | 3.0 / 24.5 |
+| 2 | logreg | plain | 26.5 | 13.7 / 27.9 | 21.7 / 28.5 | 36.1 / 30.4 | 86.8 | 27.2 | 3.8 / 44.7 |
+| 2 | rf | plain | 51.0 | 26.6 / 59.3 | 42.8 / 65.4 | 62.1 / 75.3 | 91.2 | 52.9 | 17.1 / 7.1 |
+| 1 | logreg | standardised | 59.1 | 10.7 / 60.3 | 14.1 / 60.0 | 33.9 / 65.4 | 84.2 | 59.5 | 6.2 / 20.1 |
+| 1 | rf | standardised | 81.0 | 24.0 / 87.7 | 35.4 / 87.1 | 48.2 / 88.9 | 90.0 | 82.4 | 27.3 / 25.7 |
+| 2 | logreg | standardised | 50.2 | 37.6 / 58.8 | 47.6 / 61.1 | 64.2 / 65.0 | 86.8 | 51.5 | 3.8 / 5.7 |
+| 2 | rf | standardised | 71.0 | 28.2 / 79.0 | 46.6 / 81.3 | 67.8 / 85.4 | 91.2 | 72.7 | 17.6 / 28.6 |
+
+Pairs outside the dead band of 10 cm (threshold and target share also from these pairs). The selection of these pairs uses their true tap point, which a device does not know. Thus the "Own 5 %" column of this table is not free of labels:
+
+| Test session | Model | Features | No rejection | Target 5 % | Target 10 % | Target 20 % | Expected | Own 5 % | ECE in session / held-out |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | cnn | plain | 70.6 | 21.1 / 76.8 | 36.1 / 82.6 | 52.8 / 85.9 | 99.3 | 71.3 | 6.1 / 14.5 |
+| 1 | logreg | plain | 46.7 | 37.2 / 53.1 | 51.7 / 55.2 | 63.9 / 58.5 | 99.2 | 46.8 | 7.7 / 33.1 |
+| 1 | rf | plain | 85.0 | 85.6 / 100.0 | 94.4 / 100.0 | 95.0 / 100.0 | 99.4 | 86.5 | 27.1 / 37.5 |
+| 2 | cnn | plain | 58.8 | 0.2 / 59.0 | 0.5 / 59.1 | 1.9 / 59.5 | 64.3 | 60.4 | 3.8 / 17.3 |
+| 2 | logreg | plain | 27.0 | 22.1 / 29.9 | 32.0 / 31.4 | 49.1 / 36.4 | 99.4 | 27.5 | 3.0 / 49.4 |
+| 2 | rf | plain | 61.4 | 57.4 / 89.7 | 66.4 / 94.7 | 78.0 / 97.0 | 99.4 | 62.6 | 17.2 / 14.4 |
+| 1 | logreg | standardised | 75.0 | 41.1 / 77.4 | 53.3 / 79.8 | 65.6 / 77.4 | 99.2 | 75.4 | 7.7 / 13.9 |
+| 1 | rf | standardised | 96.7 | 48.3 / 100.0 | 63.3 / 100.0 | 77.2 / 100.0 | 99.4 | 96.5 | 27.1 / 36.5 |
+| 2 | logreg | standardised | 58.7 | 46.3 / 70.9 | 61.7 / 75.7 | 81.8 / 83.7 | 99.4 | 59.6 | 3.0 / 4.1 |
+| 2 | rf | standardised | 86.0 | 57.6 / 95.6 | 66.8 / 96.9 | 84.3 / 99.4 | 99.4 | 87.5 | 17.5 / 39.5 |
+
+- A threshold from one session cannot be trusted on another session. For a target of 5 %, the real share of rejected pairs is 0.2 to 48 % with plain features and 11 to 38 % with standardised features over all pairs. Over the pairs outside the band, it is 0.2 to 86 % and 41 to 58 %.
+- `cnn` and `logreg` become overconfident. Their ECE goes from 3 to 8 % in session to 14 to 49 % on the held-out session (plain features). The CNN trained on session 1 rejects almost nothing.
+- `rf` is underconfident also in one session, so its ECE does not show the problem. Its confidence falls on a new session, and a fixed threshold rejects too much. The kept pairs are then accurate, but a threshold for 5 % rejects 24 to 48 % of all pairs and 48 to 86 % of the pairs outside the band.
+- The confidence also ranks the errors worse. The area under the receiver operating characteristic curve for correct against wrong pairs is 70 to 98 % in session and 55 to 85 % on the held-out session (`calibration.csv`).
+- A threshold set as a quantile of the confidences of all the new pairs needs no labels, and it rejects the target share. It gives little accuracy: at 5 %, 0.4 to 1.9 points more than no rejection over all pairs.
+- Standardisation per domain raises the accuracy and, for `logreg` tested on session 2, repairs the calibration. It does not make the threshold transferable.
+- A new installation needs a threshold from its own taps. This experiment does not test a threshold from calibration taps.
+
+Limits: there are only two sessions, and session 1 is small. The tables pool the 3 seeds, so each pair counts 3 times. Session 1 has 128 distinct pairs, 60 of them outside the band. Session 2 has 747, 358 of them outside the band. For example, the 100.0 % of rf tested on session 1 outside the band rests on about 9 kept pairs. The cluster job is 3465634. The held-out session has the same tap points as the training session, but the cross-validation tests on points that the model did not see. The two models are also not the same: the cross-validation models train on four fifths of the training session.
+
 ## Tap detection
 
 Experiment `scripts/gate_analysis.py`: the energy detector of the recordings (`detect_onsets`, 15 dB, refractory period 0.25 s) on the labelled continuous takes, with detections matched one to one to the labelled taps within 30 ms. An event is the detections of boards A, B and C within 30 ms. Board D is not used, because session 1 has no board D. The microphone level is the 300 Hz high-pass level in dB above the median of the take. Each gate is chosen on one session and tested on the other.
@@ -435,6 +481,7 @@ Limits: the labeller accepts a tap only at microphone levels of at least 25 to 4
 - Draw 8 targets with a band of 20 cm between neighbour zones. In one session, this gives about 98.6 % with double taps, and 99.6 % when the least confident pairs ask for a new tap.
 - rf and the PyTorch CNN (width 2) have almost the same accuracy. The CNN is better away from the borders.
 - A new installation needs feature standardisation on its own taps and a short calibration. With the CNN, the statistics of 8 taps in random order give a result 3 to 4 points below that of the statistics of all the taps.
+- A rejection threshold from another session does not transfer (see "Rejection on another session").
 
 ## Open work
 

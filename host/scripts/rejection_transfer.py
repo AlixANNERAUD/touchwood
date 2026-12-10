@@ -221,7 +221,8 @@ def tables(directions: list[Direction]) -> tuple[pd.DataFrame, pd.DataFrame]:
                     threshold = threshold_for(train.confidence, target)
                     source_rejection, source_accuracy = kept_accuracy(train, threshold)
                     rejection, accuracy = kept_accuracy(test, threshold)
-                    # The quantile of the held-out confidences uses no label: a device can compute it.
+                    # The quantile of the held-out confidences uses no label for all pairs: a device can compute it.
+                    # The pairs outside the band are selected by their true point, so this case uses labels.
                     own_rejection, own_accuracy = kept_accuracy(test, threshold_for(test.confidence, target))
                     row = {
                         **key,
