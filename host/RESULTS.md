@@ -346,7 +346,7 @@ The logreg values with calibration are single-tap values.
 
 ### CNN
 
-The same experiment with the PyTorch CNN: width 1, learning rate 0.01, at most 100 epochs, 10 draws, boards ABC. The standardisation of the CNN uses the same statistics per domain: for each board and axis of the IMU windows, the mean and the RMS of the centred samples; for the energy and the time differences, the mean and the standard deviation. The microphone windows are already divided by their own peak. `head` calibration trains only the head of the source CNN on the calibration taps.
+The same experiment with the PyTorch CNN: width 1, learning rate 0.01, at most 100 epochs, 10 draws, boards ABC. The standardisation of the CNN uses the same statistics per domain: for each board and axis of the IMU windows, the mean and the root mean square of the centred samples; for the energy and the time differences, the mean and the standard deviation. The microphone windows are already divided by their own peak. `head` calibration trains only the head of the source CNN on the calibration taps.
 
 | Direction | Method | cnn single / double | rf single / double |
 |---|---|---|---|
@@ -362,13 +362,13 @@ The same experiment with the PyTorch CNN: width 1, learning rate 0.01, at most 1
 | Late to early passes | none | 89.1 / 90.6 | 88.6 / 90.5 |
 
 - Without adaptation, the CNN changes much between the draws: the standard deviation is 10 to 14 points. Standardisation decreases it to about 5 points.
-- From session 2 to session 1, the CNN with calibration is better than rf by 3 to 4 points. The head calibration trains a small part of the model, so it is a candidate for calibration on the device.
-- From session 1 to session 2, the CNN is worse than rf. Session 1 has only 256 taps, and the CNN trained and tested on session 1 alone gets only 54.6 %. Thus this direction shows the effect of the small training set more than the effect of the transfer.
-- Between the early and the late passes, with three or four boards, the CNN without adaptation is as good as the CNN trained on the target passes alone. To mount board B again does not decrease the accuracy of the CNN either.
+- From session 2 to session 1, the CNN with calibration is better than rf by about 3 to 4 points. The head calibration trains a small part of the model, so it is a candidate for calibration on the device.
+- From session 1 to session 2, the CNN is worse than rf. Session 1 has only 256 taps, and the CNN trained and tested on session 1 alone gets only 54.6 % single tap. Thus this direction probably shows the effect of the small training set more than the effect of the transfer. The experiment does not separate the two effects.
+- Between the early and the late passes, with three or four boards, the CNN without adaptation is at least as good as the CNN trained on the target passes alone. Board B was mounted again between these passes, so to mount a board again does not decrease the accuracy of the CNN either.
 
 #### Statistics from the first taps
 
-A device cannot use the taps of the future. The causal standardisation uses the statistics of the first N taps of the target domain only and tests on the later taps. Each value is the double-tap accuracy on these later taps, boards ABC, all taps. The value in parentheses uses the statistics of all the taps of the domain, also the test taps (transductive), on the same test taps.
+A device cannot use the taps of the future. The causal standardisation uses the statistics of the first N taps of the target domain only and tests on the later taps. Each value is the double-tap accuracy on these later taps, boards ABC, in and outside the band. The value in parentheses uses the statistics of all the taps of the domain, also the test taps (transductive), on the same test taps.
 
 | Direction | Model | Order | N = 8 | N = 16 | N = 64 |
 |---|---|---|---|---|---|
@@ -388,7 +388,7 @@ A device cannot use the taps of the future. The causal standardisation uses the 
 - Use the 4 x 2 grid with double taps, three boards and time differences. Two boards (for example AB) are possible, with about 2 points less.
 - Draw 8 targets with a band of 20 cm between neighbour zones. In one session, this gives about 98.6 % with double taps, and 99.6 % when the least confident pairs ask for a new tap.
 - rf and the PyTorch CNN (width 2) have almost the same accuracy. The CNN is better away from the borders.
-- A new installation needs feature standardisation on its own taps and a short calibration. With the CNN, 8 taps spread over the zones are sufficient for the statistics.
+- A new installation needs feature standardisation on its own taps and a short calibration. With the CNN, the statistics of 8 taps in random order give a result 3 to 4 points below that of the statistics of all the taps.
 
 ## Open work
 
