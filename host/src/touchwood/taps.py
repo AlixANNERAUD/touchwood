@@ -25,11 +25,15 @@ def confidence_mask(confidence: np.ndarray, minimum: str) -> np.ndarray:
     return np.isin(confidence, (*CONFIDENCE_LEVELS[CONFIDENCE_LEVELS.index(minimum) :], "ungraded"))
 
 
-def frame_energy(x: np.ndarray, hop: int = 32) -> np.ndarray:
-    """Short-time energy per hop (DC removed)."""
-    x = x.astype(np.float32) - np.mean(x)
+def frame_power(x: np.ndarray, hop: int = 32) -> np.ndarray:
+    """Mean square of each frame of `hop` samples."""
     n = len(x) // hop
     return (x[: n * hop].reshape(n, hop) ** 2).mean(axis=1)
+
+
+def frame_energy(x: np.ndarray, hop: int = 32) -> np.ndarray:
+    """Short-time energy per hop (DC removed)."""
+    return frame_power(x.astype(np.float32) - np.mean(x), hop)
 
 
 def detect_onsets(

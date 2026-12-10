@@ -152,12 +152,8 @@ from scipy.ndimage import minimum_filter1d
 from scipy.optimize import least_squares
 from scipy.signal import butter, find_peaks, sosfilt, sosfiltfilt
 
-from touchwood.sync import BoardClock, fit_take, lower_envelope_fit, usable
-from touchwood.sync import align as align_clocks
-
-FS = 16_000
-BLOCK = 256
-HOP = 32  # samples per energy frame (2 ms)
+from touchwood.board import HIGH_PASS_HZ, HOP, BoardTake, use_shared_clock
+from touchwood.sync import FS
 
 CANDIDATE_ABOVE_FLOOR_DB = 10.0
 CANDIDATE_RISE_DB = 8.0
@@ -206,66 +202,13 @@ MIN_PROPAGATION_SPEED_M_S = 350.0  # Conservative check for this table, given th
 ONSET_ALLOWANCE_MS = 0.35  # Allow for variation in onset picking and the propagation direction.
 
 
-def energy_db(x: np.ndarray, hop: int = HOP) -> np.ndarray:
-    n = len(x) // hop
-    return 10 * np.log10((x[: n * hop].reshape(n, hop) ** 2).mean(axis=1) + 1e-9)
-
-
-class Board:
-    """Audio, accelerometer and clock fits of one board."""
+class Board(BoardTake):
+    """Take of one board, with the position of the board and the onset detection of the labeller."""
 
     def __init__(self, name: str, path: Path, position: tuple[float, float]):
-        z = np.load(path)
-        self.name = name
+        super().__init__(name, path)
         self.position = np.asarray(position, float)
-        self.audio = z["audio"].astype(np.float64)
-        self.audio -= np.median(self.audio)
-        sequence = z["seq"].astype(np.int64)
-        if np.any(np.diff(sequence) != 1):
-            raise ValueError(f"board {name}: sequence gaps are not supported by label_sequence.py")
-        block_end = (sequence - int(sequence[0]) + 1) * BLOCK
-        host_slope, host_intercept, residual = lower_envelope_fit(block_end.astype(float), z["audio_host_time"])
-        self.host_fit = np.array([host_slope, host_intercept])
-        self.host_floor_ms = float(np.percentile(residual, 50) * 1e3)
-        self.clock = fit_take(z)
-        self.shared_block_time: np.ndarray | None = None
-        # Board clock for the IMU: audio and IMU frames carry the board time in microseconds.
-        audio_us = np.unwrap(z["audio_timestamp"].astype(np.float64), period=2.0**32)
-        self.board_fit = np.polyfit(block_end.astype(float), audio_us, 1)
-        frame_us = np.unwrap(z["imu_frame_timestamp"].astype(np.float64), period=2.0**32)
-        frame_sequence = z["imu_frame_seq"].astype(np.int64)
-        if np.any(np.diff(frame_sequence) != z["imu_frame_len"][:-1]):
-            raise ValueError(f"board {name}: IMU frame gaps are not supported by label_sequence.py")
-        frame_end = frame_sequence - int(frame_sequence[0]) + z["imu_frame_len"] - 1
-        self.imu_fit = np.polyfit(frame_end.astype(float), frame_us, 1)  # IMU sample index -> board us
-        accel = z["imu"][:, :3].astype(np.float64)
-        self.accel = accel - np.median(accel, axis=0)
-        high_pass_filter = butter(4, 300, "hp", fs=FS, output="sos")
-        self.high = sosfiltfilt(high_pass_filter, self.audio)  # zero phase: detection and levels
-        self.causal = sosfilt(butter(2, 300, "hp", fs=FS, output="sos"), self.audio)  # onsets
-        self.low = sosfiltfilt(butter(4, [20, 200], "bp", fs=FS, output="sos"), self.audio)
-        self.high_db = energy_db(self.high)
-        self.low_db = energy_db(self.low)
-        self.high_floor = float(np.median(self.high_db))
-        self.low_floor = float(np.median(self.low_db))
-
-    def host_time(self, n):
-        return np.polyval(self.host_fit, n)
-
-    def time(self, n):
-        if self.shared_block_time is not None:
-            return self.clock.frames(n) / 1000
-        return self.host_time(n)
-
-    def sample(self, t):
-        if self.shared_block_time is not None:
-            block = np.clip(
-                np.searchsorted(self.shared_block_time, t, side="right") - 1, 0, len(self.shared_block_time) - 1
-            )
-            return BLOCK * block + (t - self.shared_block_time[block]) * (
-                1000 * self.clock.ticks_per_frame / self.clock.ticks_per_sample
-            )
-        return (t - self.host_fit[1]) / self.host_fit[0]
+        self.causal = sosfilt(butter(2, HIGH_PASS_HZ, "hp", fs=FS, output="sos"), self.audio)  # onsets
 
     def candidates(self) -> tuple[np.ndarray, np.ndarray]:
         """Coarse onsets (sample of the first frame) and peak levels (dB above floor)."""
@@ -290,28 +233,6 @@ class Board:
         e = self.high_db[i : i + 15]
         return int((i + np.flatnonzero(e >= e.max() - 10.0)[0]) * HOP)
 
-    def levels(self, n: int) -> tuple[float, float]:
-        """High-pass level in the first 20 ms and low band level in the first 60 ms after sample n."""
-        i = max(0, n // HOP)
-        high = self.high_db[max(0, i - 3) : i + 10].max() - self.high_floor
-        low = self.low_db[max(0, i - 3) : i + 30].max() - self.low_floor
-        return float(high), float(low)
-
-    def imu_level(self, n: float) -> float:
-        """Peak accelerometer deviation in [-5, +40] ms around audio sample n, dB above the noise before."""
-        us = np.polyval(self.board_fit, n)
-        j = round((us - self.imu_fit[1]) / self.imu_fit[0])
-        rate = 1e6 / self.imu_fit[0]
-        a, b = j - int(0.005 * rate), j + int(0.040 * rate)
-        na, nb = j - int(0.300 * rate), j - int(0.050 * rate)
-        if na < 0 or b > len(self.accel):
-            return float("nan")
-        pre = self.accel[na:nb]
-        base = np.median(pre, axis=0)
-        noise = np.sqrt(np.mean((pre - base) ** 2)) + 1e-9
-        peak = np.abs(self.accel[a:b] - base).max()
-        return float(20 * np.log10(peak / noise))
-
     def pick_onset(
         self, center: float, half_window: int = PICK_HALF_WINDOW, noise_factor: float = PICK_NOISE_FACTOR
     ) -> float:
@@ -332,22 +253,6 @@ class Board:
                 a0, a1 = w[i - 1], w[i]
                 return float(lo + i - 1 + (threshold - a0) / (a1 - a0))
         return float("nan")
-
-
-def use_shared_clock(boards: dict[str, Board]) -> bool:
-    """Use one time base for the entire take."""
-    clocks: dict[str, BoardClock] = {name: b.clock for name, b in boards.items() if b.clock is not None}
-    if len(clocks) != len(boards):
-        print("time base: host arrival times (missing usable sync frames)")
-        return False
-    reasons = usable(clocks, align_clocks(clocks))
-    if reasons:
-        print("time base: host arrival times (" + ", ".join(reasons) + ")")
-        return False
-    for name, clock in clocks.items():
-        boards[name].shared_block_time = clock.frames(np.arange(len(clock.audio_block)) * BLOCK) / 1000
-    print("time base: shared USB frame clock")
-    return True
 
 
 @dataclass
