@@ -298,51 +298,79 @@ The sweep runs units without CNNs first and reuses their workers. It then starts
 
 ## Session-transfer experiment
 
-`scripts/session_transfer.py` is an experiment, not a part of the sweep. It trains `rf` and `logreg` on one domain and tests them on another domain, with methods that try to reduce the domain shift. A domain is a recording session, or a group of passes of session 2. The configuration is fixed: boards A, B and C, both sensors, handcrafted features and time differences, 4 x 2 zones, knuckle taps (`finger=knuckle` for session 1). The script uses the pipelines, the hyperparameter grids, the inner folds and the outer folds of `src/touchwood/sweep.py`.
+`scripts/session_transfer.py` is an experiment, not a part of the sweep. It trains `rf`, `logreg` and the PyTorch `cnn` on one domain and tests them on another domain, with methods that try to reduce the domain shift. A domain is a recording session, or a group of passes of session 2. The configuration is: microphone and IMU, time differences, 4 x 2 zones, knuckle taps (`finger=knuckle` for session 1). `--boards` selects one or more board sets (default `ABC`). `rf` and `logreg` use the handcrafted features. `cnn` uses the inputs of the sweep: the waveform windows and the microphone log-energy of each board, and the time differences. The script uses the pipelines, the CNN trainer, the hyperparameter grids of `rf` and `logreg`, the inner folds and the outer folds of the sweep. `cnn` needs the PyTorch extra. It has one width and one learning rate (`--cnn-width`, default 1, and `--cnn-learning-rate`, default 0.01).
 
 Directions:
 
 - `session2_to_session1` and `session1_to_session2`;
 - `early_to_late` and `late_to_early`, inside session 2: passes 1-3 against passes 4-7. Board B was pressed again between pass 3 and pass 4. Pass 2 used a screwdriver handle, so the knuckle filter removes it. The guided takes (`p*`) start after pass 3, so they join passes 4-7. The time of the new press of board B is not recorded, so the guided takes can be on either side of it. `--exclude-guided` leaves them out.
 
+A direction needs taps in both domains. Session 1 has no board D, so a board set with D has only the directions inside session 2.
+
 Methods (`--transforms`), each with and without few-shot calibration:
 
-| Method | Change to the feature matrix |
-|---|---|
-| `none` | no change |
-| `without_time` | no time differences |
-| `time_offset` | each time difference minus its median in its domain: removes a constant clock offset for each board |
-| `standardise` | each feature standardised with the mean and standard deviation of its domain |
-| `level` | each level feature minus its median in its domain. The level features are the log10 peak and log10 RMS of the microphone and of the 3 accelerometer axes of each board. This removes a coupling gain for each board and sensor |
-| `time_offset_level` | `time_offset`, then `level` |
+| Method | Change to the model inputs | Models |
+|---|---|---|
+| `none` | no change. `cnn` takes the scales of the source domain, as in the sweep | all |
+| `without_time` | no time differences | `rf`, `logreg` |
+| `time_offset` | each time difference minus its median in its domain: removes a constant clock offset for each board | `rf`, `logreg` |
+| `standardise` | each feature or scalar input standardised with the mean and standard deviation of its domain. For `cnn`, see below | all |
+| `level` | each level feature minus its median in its domain. The level features are the log10 peak and log10 RMS of the microphone and of the 3 accelerometer axes of each board. This removes a coupling gain for each board and sensor | `rf`, `logreg` |
+| `time_offset_level` | `time_offset`, then `level` | `rf`, `logreg` |
 
-Without adaptation and with the draws 0, 1 and 2, a cross-session unit gives the same accuracy and hyperparameters as the unit of `sweep.py --test-session` for the configuration `ABC-both-time-4x2-rf` and the same seed. A laptop check with the full grids measured this on the two sessions: 66.9 % for session 2 to session 1 and 49.4 % for session 1 to session 2 (mean of the 3 seeds).
+For `cnn`, `standardise` standardises the log-energies and the time differences of each domain. It subtracts the mean of each board and IMU axis in the domain and divides by the RMS of the centred samples. It does not change the microphone windows: each window is already divided by its own peak, and the log-energy carries the level. A device can compute these statistics from a count, a sum and a sum of squares for each value.
 
-The domain statistics use all taps of the domain and no label. The test taps of the target domain contribute to its statistics, as they would in a calibration at installation time.
+The domain statistics use all taps of the domain and no label. The test taps of the target domain contribute to its statistics (transductive setting).
 
-Each unit of work is one direction, method, model and draw. The inner folds choose the hyperparameters on the source domain only, grouped by tap point. The draw sets the random forest seed and the seed of the inner folds (draws 0, 1 and 2 use the seeds 0, 1 and 2 of the sweep), and the calibration taps. A unit scores the model on the whole target domain, then adds k labelled taps per zone of the target domain (`--shots`, default 1, 2, 4 and 8) with the weight w (`--weights`, default 1 and 10) and fits again. In each zone, the calibration taps come from k different tap points. The test taps are the target taps of all other points, so no tap of a calibration point is a test tap. Each calibrated result also records the accuracy of the uncalibrated model on the same test taps. For one direction, draw and k, every method and model gets the same calibration taps.
+The causal statistics use no later tap. The units of `standardise` also score the source model with target statistics from the first N taps of an order of the target taps (`--causal-taps`, default 8, 16, 32, 64 and `all`). The accuracy uses only the later taps. With `all`, each tap uses all taps before it, and the accuracy uses the taps after the first 8. There are two orders:
+
+- `recording`: the order of the takes. A pass of the recordings visits the points in row-major order, so the first taps come from one part of the table;
+- `random`: one permutation for each direction and draw. It shows the effect of first taps that spread over the table.
+
+Every transfer unit records its own accuracy on the same later taps, so the report compares `none`, the transductive statistics and the causal statistics on equal test taps.
+
+Without adaptation and with the draws 0, 1 and 2, a cross-session unit of `rf` gives the same accuracy and hyperparameters as the unit of `sweep.py --test-session` for the configuration `ABC-both-time-4x2-rf` and the same seed. A laptop check with the full grids measured this on the two sessions: 66.9 % for session 2 to session 1 and 49.4 % for session 1 to session 2 (mean of the 3 seeds). For `cnn`, a test on synthetic data checks that the unit and the sweep give the same scores.
+
+Each unit of work is one board set, direction, method, model and draw. For `rf` and `logreg`, the inner folds choose the hyperparameters on the source domain only, grouped by tap point. For `cnn`, a part of the source domain, grouped by tap point, stops the training early. The draw sets the model seed (draws 0, 1 and 2 use the seeds 0, 1 and 2 of the sweep) and the calibration taps. A unit scores the model on the whole target domain, then calibrates it with k labelled taps per zone of the target domain (`--shots`, default 1, 2, 4 and 8):
+
+- `weight w`: the taps join the training taps with the weight w (`--weights`, default 1 and 10). `cnn` repeats each calibration tap w times, so its weights must be integers;
+- `head` (`cnn` only): the head of the source model trains on the calibration taps for 50 epochs, with a learning rate of 0.001. The encoders do not change.
+
+In each zone, the calibration taps come from k different tap points. The test taps are the target taps of all other points, so no tap of a calibration point is a test tap. Each calibrated result also records the accuracy of the uncalibrated model on the same test taps. For one direction, draw and k, every method and model gets the same calibration taps. The causal results have no calibration.
 
 The in-session reference is the cross-validation of the sweep on the target domain alone: outer folds grouped by tap point, 3 seeds (`--reference-seeds`). It tests on points that its training taps do not contain. A transfer tests on the points of the source domain, in another session or pass, so a transfer can score above the reference.
 
-The report gives single-tap and double-tap accuracy (pairs by `tap_pair`, mean of the class probabilities), as the mean and standard deviation over the draws (default 10). Files in `--output`: `report.md`, `transfer.csv`, `few_shot.csv`, `reference.csv`, `few_shot.png` (accuracy against k, at the largest weight), `setup.json` and `units/` (one JSON file per unit). Run the same command again to continue after a stop. `--report-only` writes the report again from the unit files. The script stops if `--output` holds units of a run with other options.
+The report gives single-tap and double-tap accuracy (pairs by session, take and `tap_pair`, mean of the class probabilities), as the mean and standard deviation over the draws (default 10). It gives both values for all taps and for the taps outside a dead band: the tap points more than 10 cm from each internal border of the 4 x 2 grid. Files in `--output`:
 
-Laptop check (a few minutes, not a result):
+- `report.md`;
+- `transfer.csv`, `later.csv`, `causal.csv`, `few_shot.csv` and `reference.csv`;
+- `few_shot_<boards>.png`: single-tap accuracy against k, at the largest weight;
+- `setup.json`: the options of the run;
+- `taps-<boards>.json`: the point, zone, take and band flag of each row;
+- `units/`: one JSON file per unit. Each file holds the rows and the class probabilities of each scored tap, with 4 decimals.
+
+Run the same command again to continue after a stop. `--report-only` writes the report again from the unit files. The script stops if `--output` holds units of a run with other options.
+
+Laptop check (not a result):
 
 ```sh
-uv run --extra cpu python scripts/session_transfer.py --data data/raw --quick --workers 12 \
+uv run --extra cpu python scripts/session_transfer.py --data data/raw --quick --workers 4 \
     --output ~/.cache/touchwood-scratch/session-transfer/quick
 ```
 
-`--quick` uses the quick grids of the sweep, 2 inner folds, 3 outer folds, 2 draws, k = 1 and 4, w = 10 and 1 reference seed. On a laptop with 12 workers it took 4 min 47 s, with 32 s to load the data. Its 120 units took 0.47 h on one thread.
+`--quick` uses the quick grids of the sweep, 2 inner folds, 3 outer folds, 2 draws, k = 1 and 4, w = 10, 1 reference seed and at most 30 epochs for `cnn`.
 
 Full run on the cluster, one node:
 
 ```sh
 cd ~/touchwood/host
-sbatch cluster/session_transfer.slurm --output ~/session-transfer/run1
+sbatch cluster/session_transfer.slurm --boards ABC,ABCD --models rf,cnn \
+    --output ~/session-transfer/run2
 ```
 
-The full run has 600 units: 480 transfer units (4 directions, 6 methods, 2 models, 10 draws) and 120 reference units. A full `rf` transfer unit makes 21 fits: 12 inner fits on two thirds of the source domain, 1 fit on the source domain and 8 calibrated fits. A quick `rf` unit makes 7 fits, 4 of them on half the source domain. From the laptop times of the quick units, the full run needs about 9 hours on one thread. The longest unit (`rf`, `late_to_early`, 1185 training taps) takes about 3 minutes. With 192 workers, expect about 15 minutes, plus 1 or 2 minutes to load the data. The job asks for 1 hour.
+From another clone, set its path: `sbatch --export=ALL,TOUCHWOOD_ROOT=<clone> cluster/session_transfer.slurm ...`. Without this option, the job runs the clone `~/touchwood`.
+
+The command with `--boards ABC,ABCD --models rf,cnn` makes 660 units. On 2026-12-10 (job 3464956), they took 30 hours on one thread and 23 minutes on 192 workers, with the data load and the report. The longest unit, a `cnn` unit with 9 fits, took 19 minutes. The peak resident memory of the job was 91 GiB. The output folder was 262 MiB.
 
 ## Limitations
 

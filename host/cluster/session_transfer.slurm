@@ -3,6 +3,7 @@
 #
 #     cd ~/touchwood/host
 #     sbatch cluster/session_transfer.slurm --output ~/session-transfer/run1
+# Another clone: add `--export=ALL,TOUCHWOOD_ROOT=<clone>` before the script name.
 # Everything after the script name goes to `scripts/session_transfer.py`. Give `--output` every time.
 # Submit the same command again to continue after a stop: finished tasks are skipped.
 # The account allows 1 running job: do not submit while a sweep job runs.
@@ -14,8 +15,8 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=192
-# A worker holds the feature matrix (about 3 MB) and one scikit-learn model.
-#SBATCH --mem-per-cpu=1000M
+# A worker holds the inputs of each board set and one model. A `cnn` worker also loads PyTorch.
+#SBATCH --mem-per-cpu=2000M
 #SBATCH --time=01:00:00
 #SBATCH --output=%x-%j.log
 

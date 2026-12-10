@@ -16,6 +16,7 @@ from touchwood.torch_cnn import (
     _validation_scheduler,
     _zone_matrix,
     cnn_fit_predict,
+    fine_tune_head,
     fit_cnn,
     tensor_inputs,
 )
@@ -356,3 +357,30 @@ def test_fit_rejects_validation_rows_present_in_training(training_data):
     inputs, fit, _, _, targets, options = training_data
     with pytest.raises(ValueError, match="must be disjoint"):
         fit_cnn(inputs, fit, fit[-2:], targets, np.zeros(2, dtype=int), np.arange(4), **options)
+
+
+def test_the_head_fine_tuning_changes_only_the_head():
+    inputs = window_inputs(("A",), "imu", taps=40)
+    rows, zones = np.arange(40), np.tile([0, 1], 20)
+    result = fit_cnn(
+        inputs,
+        rows[:24],
+        rows[24:32],
+        zones[:24],
+        zones[24:32],
+        np.arange(2),
+        boards=("A",),
+        sensors="imu",
+        seed=0,
+        learning_rate=0.003,
+        epochs=2,
+    )
+    before = {name: value.clone() for name, value in result.model.state_dict().items()}
+    tuned = fine_tune_head(result, inputs, rows[32:], zones[32:], seed=0, epochs=3)
+    after = tuned.model.state_dict()
+    changed = {name for name in before if not torch.equal(before[name], after[name])}
+    assert changed == {"head.1.weight", "head.1.bias", "head.3.weight", "head.3.bias"}
+    # The source fit does not change.
+    assert all(torch.equal(before[name], value) for name, value in result.model.state_dict().items())
+    with pytest.raises(ValueError, match="calibration"):
+        fine_tune_head(result, inputs, rows[:0], zones[:0], seed=0)

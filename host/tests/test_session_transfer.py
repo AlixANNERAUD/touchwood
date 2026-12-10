@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from sweep_data import make_dataset
 
 from touchwood import sweep as S
 from touchwood.features import audio_features, imu_features
@@ -201,53 +202,247 @@ def small_experiment(transfer) -> object:
         "session2_early": np.flatnonzero(session == 1)[::2],
         "session2_late": np.flatnonzero(session == 1)[1::2],
     }
-    return transfer.Experiment(matrix, y, point, pairs, domains, layout, ["a note"])
+    return transfer.Experiment(
+        matrix, y, point, pairs, domains, layout, np.arange(len(y)), np.arange(len(y)) % 4 < 2, ["a note"]
+    )
+
+
+def small_setup(**values) -> dict:
+    return {
+        "data": "small",
+        "quick": True,
+        "boards": ["ABC"],
+        "draws": 2,
+        "shots": [1, 2],
+        "weights": [1.0, 5.0],
+        "reference_seeds": 1,
+        "causal_taps": [8, "all"],
+        "cnn_width": 1.0,
+        "cnn_learning_rate": 0.01,
+        "cnn_epochs": 2,
+        "domain_taps": {"ABC": {}},
+        "notes": {"ABC": []},
+        **values,
+    }
 
 
 def test_a_small_run_writes_every_unit_and_the_report(transfer, tmp_path):
-    experiment = small_experiment(transfer)
-    plan = S.Plan.quick_plan()
+    experiments = {"ABC": small_experiment(transfer)}
+    settings = transfer.Settings(S.Plan.quick_plan(), (1, 2), (1.0, 5.0), (8, "all"))
     tasks = transfer.build_tasks(
-        experiment,
-        plan,
+        experiments,
+        settings.plan,
         directions=("session1_to_session2",),
-        transforms=("none", "level"),
+        transforms=("none", "level", "standardise"),
         models=("logreg",),
         draws=2,
         reference_seeds=1,
     )
     assert sum(t["kind"] == "reference" for t in tasks) == 3
-    failed = transfer.run_tasks(tasks, 1, (experiment, plan, (1, 2), (1.0, 5.0), tmp_path), log=lambda _: None)
+    failed = transfer.run_tasks(tasks, 1, (experiments, settings, tmp_path), log=lambda _: None)
     assert failed == []
     units = transfer.read_units(tmp_path)
     assert len(units) == len(tasks)
+    assert all("scores" not in u for u in units)
+    stored = json.loads(transfer.unit_path(tmp_path, tasks[0]).read_text())
+    assert len(stored["rows"]) == len(stored["scores"]) == 256 and len(stored["scores"][0]) == 8
     first = next(u for u in units if u["kind"] == "transfer")
-    assert [(f["shots"], f["weight"]) for f in first["few_shot"]] == [(1, 1.0), (1, 5.0), (2, 1.0), (2, 5.0)]
+    assert [(f["shots"], f["calibration"]) for f in first["few_shot"]] == [
+        (1, "weight 1"),
+        (1, "weight 5"),
+        (2, "weight 1"),
+        (2, "weight 5"),
+    ]
     assert all(f["n_calibration"] == 8 * f["shots"] for f in first["few_shot"])
     assert all(f["n_test"] == 256 - 2 * 8 * f["shots"] for f in first["few_shot"])
+    assert 0 < first["band_n_test"] < first["n_test"]
+    # Only the standardisation has causal results. Both N score the taps after the first 8 of each order.
+    keys = [("recording", "8"), ("recording", "all"), ("random", "8"), ("random", "all")]
+    for unit in (u for u in units if u["kind"] == "transfer"):
+        assert [(e["order"], e["taps"]) for e in unit["later"]] == keys
+        assert [(e["order"], e["taps"]) for e in unit["causal"]] == (keys if unit["transform"] == "standardise" else [])
+        assert all(e["n_test"] == 248 for e in [*unit["later"], *unit["causal"]])
     # The level normalisation removes the shift between the sessions.
     level = [u["single"] for u in units if u["kind"] == "transfer" and u["transform"] == "level"]
     none = [u["single"] for u in units if u["kind"] == "transfer" and u["transform"] == "none"]
     assert min(level) > max(none)
-    setup = {"data": "small", "quick": True, "draws": 2, "reference_seeds": 1, "domain_taps": {}, "notes": []}
-    (tmp_path / "setup.json").write_text(json.dumps(setup))
+    (tmp_path / "setup.json").write_text(json.dumps(small_setup()))
     report = transfer.write_report(tmp_path).read_text()
     assert "laptop check" in report and "level normalisation per board" in report
-    assert (tmp_path / "few_shot.png").exists() and (tmp_path / "few_shot.csv").exists()
+    assert "Causal standardisation" in report and "double tap outside the band" in report
+    assert (tmp_path / "few_shot_ABC.png").exists() and (tmp_path / "causal.csv").exists()
     # A second run finds every unit done.
     messages = []
-    transfer.run_tasks(tasks, 1, (experiment, plan, (1, 2), (1.0, 5.0), tmp_path), log=messages.append)
+    transfer.run_tasks(tasks, 1, (experiments, settings, tmp_path), log=messages.append)
     assert f"{len(tasks)} already done, 0 to run" in messages[0]
 
 
 def test_check_setup_stops_on_other_draws_or_seeds(transfer, tmp_path):
-    setup = {"data": "data/raw", "quick": False, "draws": 10, "shots": [1, 2], "weights": [1.0], "reference_seeds": 3}
+    setup = small_setup()
     transfer.check_setup(tmp_path, setup)
     transfer.check_setup(tmp_path, dict(setup))
-    with pytest.raises(ValueError, match="draws"):
-        transfer.check_setup(tmp_path, {**setup, "draws": 2})
-    with pytest.raises(ValueError, match="reference_seeds"):
-        transfer.check_setup(tmp_path, {**setup, "reference_seeds": 1})
+    for name, value in (("draws", 3), ("reference_seeds", 3), ("cnn_width", 2.0), ("boards", ["ABCD"])):
+        with pytest.raises(ValueError, match=name):
+            transfer.check_setup(tmp_path, {**setup, name: value})
+
+
+def test_the_band_holds_the_points_next_to_an_internal_border(transfer):
+    # Columns 3 and 4 are at 35 and 45 cm, 5 cm from the border at 40 cm. Columns 2 and 5 are 15 cm from it.
+    labels = ["p02_01", "p03_01", "p04_01", "p05_01", "p00_03", "p00_04", "p00_00", "p15_07"]
+    assert transfer.outside_band(labels).tolist() == [True, False, False, True, False, False, True, True]
+    # 10 cm columns of 16 and 8 rows: 3 border columns of 2 points and one border row of 2 points.
+    grid = transfer.outside_band([f"p{c:02d}_{r:02d}" for r in range(8) for c in range(16)])
+    assert grid.sum() == (16 - 6) * (8 - 2)
+
+
+def test_the_band_metrics_use_only_the_taps_outside_the_band(transfer):
+    y = np.array([0, 0, 1, 1])
+    pairs = np.array([[0, 1], [2, 3]])
+    scores = np.array([[0.9, 0.1], [0.8, 0.2], [0.7, 0.3], [0.9, 0.1]])
+    outside = np.array([True, True, False, False])
+    result = transfer.scores_accuracy(scores, np.array([0, 1]), np.arange(4), y, pairs, outside=outside)
+    assert (result["single"], result["double"], result["n_test"], result["n_pairs"]) == (0.5, 0.5, 4, 2)
+    assert (result["band_single"], result["band_double"]) == (1.0, 1.0)
+    assert (result["band_n_test"], result["band_n_pairs"]) == (2, 1)
+
+
+def test_the_recording_order_follows_the_take_stamp_then_the_row(transfer):
+    sessions = np.array(["s2", "s2", "s2", "s1", "s2"])
+    stamps = np.array(["180000", "170000", "180000", "190000", "170000"])
+    assert transfer.recording_ranks(sessions, stamps).tolist() == [3, 1, 4, 0, 2]
+
+
+def test_the_causal_statistics_of_all_taps_equal_the_standardisation_per_domain(transfer):
+    generator = np.random.default_rng(3)
+    matrix = generator.normal(size=(30, 4)) * [1.0, 50.0, 0.01, 0.0] + [0.0, 4000.0, -3.0, 4.1]
+    matrix[[2, 17], 0] = np.nan
+    source, target = np.arange(10), np.arange(10, 30)
+    expected = transfer.standardise_per_domain(matrix, [source, target])
+    # The fourth column is constant: both give 0.
+    np.testing.assert_allclose(transfer.causal_matrix(matrix, source, target, 1000), expected, atol=1e-8)
+
+
+@pytest.mark.parametrize("causal", [1, 8, "all"])
+def test_the_causal_statistics_use_no_later_tap(transfer, causal):
+    generator = np.random.default_rng(4)
+    matrix = generator.normal(size=(40, 3))
+    source, target = np.arange(10), generator.permutation(np.arange(10, 40))  # recording order
+    out = transfer.causal_matrix(matrix, source, target, causal)
+    first = 20 if causal == "all" else causal
+    changed = matrix.copy()
+    changed[target[first:]] = generator.normal(5.0, 3.0, size=(len(target) - first, 3))
+    after = transfer.causal_matrix(changed, source, target, causal)
+    np.testing.assert_array_equal(after[source], out[source])
+    np.testing.assert_array_equal(after[target[:first]], out[target[:first]])
+    # A later tap keeps its statistics: only its own change shows (fixed N), or none before the change (all).
+    mean, scale = transfer.history_statistics(matrix[target, None, :], transfer.history_counts(30, causal))
+    changed_mean, changed_scale = transfer.history_statistics(
+        changed[target, None, :], transfer.history_counts(30, causal)
+    )
+    stop = first + 1 if causal == "all" else len(target)
+    np.testing.assert_array_equal(changed_mean[:stop], mean[:stop])
+    np.testing.assert_array_equal(changed_scale[:stop], scale[:stop])
+
+
+def test_the_random_order_holds_the_target_taps_and_is_the_same_for_every_model(transfer):
+    experiment = small_experiment(transfer)
+    task = {"direction": "session1_to_session2", "draw": 1, "model": "rf"}
+    orders = transfer.target_orders(experiment, task)
+    target = experiment.domains["session2"]
+    np.testing.assert_array_equal(orders["recording"], target)
+    assert not np.array_equal(orders["random"], target)
+    np.testing.assert_array_equal(np.sort(orders["random"]), target)
+    other = transfer.target_orders(experiment, {**task, "model": "cnn"})
+    np.testing.assert_array_equal(other["random"], orders["random"])
+    np.testing.assert_array_equal(transfer.later_rows(orders["random"], 16), np.sort(orders["random"][16:]))
+    np.testing.assert_array_equal(transfer.later_rows(orders["random"], "all"), np.sort(orders["random"][8:]))
+
+
+def cnn_dataset(transfer):
+    """Boards A, B and C, two sessions. Session 2 has two takes: an early pass and a late pass."""
+    dataset = make_dataset(boards=("A", "B", "C"), sessions=(transfer.SESSION_ONE, transfer.SESSION_TWO))
+    per_session = dataset.taps // 2
+    early = np.arange(dataset.taps) % 4 < 2
+    session_two = np.arange(dataset.taps) >= per_session
+    dataset.raw["take_label"] = np.where(
+        session_two & ~early, "sequence_pass4_2taps_rowmajor", "sequence_pass1_2taps_rowmajor"
+    )
+    dataset.raw["take_stamp"] = np.where(session_two & ~early, "180000", "170000")
+    dataset.raw["tap_pair"] = np.arange(dataset.taps) // 2 * 2
+    dataset.pairs = dataset._find_pairs()
+    return dataset
+
+
+def test_the_cnn_inputs_and_scores_without_adaptation_are_those_of_the_sweep(transfer):
+    pytest.importorskip("torch")
+    dataset = cnn_dataset(transfer)
+    experiment = transfer.build_experiment(dataset, with_windows=True)
+    data = dataset.for_configuration(S.Configuration(("A", "B", "C"), "both", True, (4, 2), "cnn"))
+    source, target = experiment.domains["session1"], experiment.domains["session2"]
+    inputs = transfer.model_inputs(experiment, "cnn", "none", source, target)
+    expected = S.cnn_inputs(data, source)
+    assert inputs.keys() == expected.keys()
+    for name, values in expected.items():
+        np.testing.assert_array_equal(inputs[name], values)
+    plan = S.Plan(cnn_epochs=1)
+    settings = transfer.Settings(plan, (), (), (), cnn_width=1.0, cnn_learning_rate=0.01)
+    fitted = transfer.fit_cnn(experiment, settings, inputs, source, seed=1)
+    sweep = S.cnn_fit_predict(data, {"width": 1.0, "learning_rate": 0.01}, source, target, 1, plan, return_scores=True)
+    np.testing.assert_allclose(transfer.predict(fitted, inputs, target)[0], sweep.scores, atol=1e-6)
+
+
+def test_the_cnn_standardisation_uses_the_statistics_of_each_domain_and_no_later_tap(transfer):
+    dataset = cnn_dataset(transfer)
+    experiment = transfer.build_experiment(dataset, with_windows=True)
+    source, target = experiment.domains["session1"], experiment.domains["session2"]
+    inputs = transfer.model_inputs(experiment, "cnn", "standardise", source, target)
+    for rows in (source, target):
+        for board in experiment.boards:
+            np.testing.assert_allclose(inputs[f"imu_{board}"][rows].mean(axis=(0, 1, 2)), 0.0, atol=1e-5)
+            np.testing.assert_allclose(inputs[f"imu_{board}"][rows].std(axis=(0, 1, 2)), 1.0, rtol=1e-4)
+            np.testing.assert_allclose(inputs[f"loge_{board}"][rows].mean(), 0.0, atol=1e-5)
+        np.testing.assert_allclose(inputs["time"][rows].std(axis=0), 1.0, rtol=1e-4)
+    raw = transfer.model_inputs(experiment, "cnn", "none", source, target)
+    np.testing.assert_array_equal(inputs["audio_A"], raw["audio_A"])
+
+    # The taps after the first 16 of the target domain change. No other tap changes.
+    ordered = experiment.ordered(target)
+    assert ordered.tolist() != target.tolist()  # the early take comes first
+    causal = transfer.model_inputs(experiment, "cnn", "standardise", source, target, 16)
+    later = ordered[16:]
+    for board in experiment.boards:
+        experiment.windows[f"imu_{board}"][later] *= 3.0
+        experiment.windows[f"audio_{board}"][later] *= 5.0
+    experiment.time[later] += 7.0
+    changed = transfer.model_inputs(experiment, "cnn", "standardise", source, target, 16)
+    kept = np.setdiff1d(np.arange(len(experiment.y)), later)
+    for name in causal:
+        np.testing.assert_array_equal(changed[name][kept], causal[name][kept])
+    assert not np.array_equal(changed["time"][later], causal["time"][later])
+    # A later tap uses the statistics of the first 16 taps only.
+    first = experiment.time[ordered[:16]]
+    expected = (experiment.time[later[0]] - np.nanmean(first, axis=0)) / np.nanstd(first, axis=0)
+    np.testing.assert_allclose(changed["time"][later[0]], expected, rtol=1e-6)
+
+
+def test_a_small_cnn_run_calibrates_with_weights_and_the_head(transfer, tmp_path):
+    pytest.importorskip("torch")
+    experiments = {"ABC": transfer.build_experiment(cnn_dataset(transfer), with_windows=True)}
+    settings = transfer.Settings(S.Plan(cnn_epochs=2), (1,), (3.0,), (8,))
+    tasks = transfer.build_tasks(
+        experiments,
+        settings.plan,
+        directions=("session2_to_session1",),
+        transforms=transfer.TRANSFORMS,
+        models=("cnn",),
+        draws=1,
+        reference_seeds=0,
+    )
+    assert [t["transform"] for t in tasks] == ["none", "standardise"]
+    assert transfer.run_tasks(tasks, 1, (experiments, settings, tmp_path), log=lambda _: None) == []
+    units = transfer.read_units(tmp_path)
+    assert all([f["calibration"] for f in u["few_shot"]] == ["weight 3", "head"] for u in units)
+    assert [len(u["causal"]) for u in sorted(units, key=lambda u: u["transform"])] == [0, 2]
 
 
 def test_report_only_without_setup_returns_error(transfer, tmp_path, capsys):
