@@ -13,13 +13,15 @@ Run the same command again to continue after a stop. A unit with a valid result 
 
 Every process of one sweep must use the same options (data, zones, models, sensors, time
 differences, skip-missing, seeds, folds, test session, training fractions, CNN backend, epochs, quick,
-save-scores). Only `--shard`, `--workers`, `--units-per-worker`, `--output`, `--stop-after` and `--started-at` may differ.
+save-scores, save-fits, train-exclude-band). Only `--shard`, `--workers`, `--units-per-worker`, `--output`, `--stop-after` and `--started-at` may differ.
 
 A requested configuration that the data cannot support (for example the IMU configurations when
 the loader returns no IMU windows) stops the run with a message. Give `--skip-missing` to leave
 these configurations out, or request fewer sensors with `--sensors`. `--list` shows what is left out and why.
 `summarise_sweep.py` merges the result files. With `--save-scores`, each file also holds the class scores of
 every test tap, and `double_tap_analysis.py` compares ways to combine the two taps of a double tap.
+With `--save-fits`, each CNN unit also keeps its final fit, and `export_sweep_fits.py` measures its int8 export.
+With `--train-exclude-band`, the models do not train on the taps near an internal zone border.
 """
 
 import os
@@ -43,6 +45,8 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
+
+import numpy as np
 
 from touchwood import sweep as S
 
@@ -148,6 +152,20 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="store the class scores of every test tap in the result files, for scripts/double_tap_analysis.py. "
         "A result file without scores is computed again",
     )
+    parser.add_argument(
+        "--save-fits",
+        type=Path,
+        metavar="DIRECTORY",
+        help="save the final fit of each CNN unit for scripts/export_sweep_fits.py (implies --save-scores). "
+        "A CNN unit without a complete fit is computed again",
+    )
+    parser.add_argument(
+        "--train-exclude-band",
+        type=float,
+        metavar="CM",
+        help="do not train on the taps whose point is at most CM cm from an internal zone border. "
+        "The test taps do not change",
+    )
     parser.add_argument("--quick", action="store_true", help="small subset for a laptop check (not a result)")
     parser.add_argument("--workers", type=int, default=1, help="worker processes, one thread each")
     parser.add_argument(
@@ -190,6 +208,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     arguments = parser.parse_args(argv)
     if arguments.units_per_worker < 0:
         parser.error("--units-per-worker must be 0 (never replace a worker) or more")
+    band = arguments.train_exclude_band
+    if band is not None and not (math.isfinite(band) and band > 0):
+        parser.error("--train-exclude-band must be a positive, finite number of cm")
+    if arguments.save_fits is not None and arguments.cnn_backend != "torch":
+        parser.error("--save-fits requires --cnn-backend torch")
     held_out = S.holdout_for(arguments.test_session, arguments.test_condition)
     if held_out is not None and arguments.train_fractions is not None:
         parser.error(f"--test-{held_out[0]} and --train-fractions cannot be used together")
@@ -218,7 +241,9 @@ def plan_from(arguments: argparse.Namespace) -> S.Plan:
         cnn_widths=arguments.cnn_widths,
         cnn_learning_rates=arguments.cnn_learning_rates,
         cnn_backend=arguments.cnn_backend,
-        save_scores=arguments.save_scores,
+        save_scores=arguments.save_scores or arguments.save_fits is not None,
+        save_fits=None if arguments.save_fits is None else str(arguments.save_fits.expanduser().resolve()),
+        train_exclude_band=arguments.train_exclude_band,
     )
 
 
@@ -301,6 +326,18 @@ def main(argv: list[str] | None = None) -> int:
         print(error, file=sys.stderr)
         return 2
     print(f"{dataset.taps} taps, boards {dataset.boards}", flush=True)
+    if plan.train_exclude_band is not None:
+        for zone_grid in zones:
+            zone_of_point = dataset.zone_of_point(zone_grid)
+            kept = S.outside_band(dataset, np.arange(dataset.taps), zone_grid, plan.train_exclude_band)
+            lost = np.setdiff1d(zone_of_point[dataset.point], zone_of_point[dataset.point[kept]])
+            if len(lost):
+                print(
+                    f"--train-exclude-band {plan.train_exclude_band:g} removes every tap of {len(lost)} zone(s) "
+                    f"of the grid {zone_grid[0]}x{zone_grid[1]}",
+                    file=sys.stderr,
+                )
+                return 2
     if arguments.train_extra_conditions:
         tap_grouped = {zone_grid for zone_grid in zones if dataset.points_per_zone(zone_grid) <= 1}
         for configuration in grid.configurations:
@@ -353,7 +390,13 @@ def main(argv: list[str] | None = None) -> int:
             started_at=started_at,
             units_per_worker=arguments.units_per_worker or None,
         )
-    except (S.TapSelectionMismatch, S.CNNGridMismatch, S.CNNBackendMismatch, S.CNNBackendUnavailable) as error:
+    except (
+        S.TapSelectionMismatch,
+        S.CNNGridMismatch,
+        S.CNNBackendMismatch,
+        S.CNNBackendUnavailable,
+        S.TrainBandMismatch,
+    ) as error:
         print(error, file=sys.stderr)
         return 2
     print(

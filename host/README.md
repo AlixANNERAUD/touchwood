@@ -22,6 +22,7 @@ uv run pytest -q            # tests on simulated boards (no hardware)
 | `scripts/sync_check.py` | Prints the fit residuals of the synchronisation of a take and the time difference of each tap between two boards (validation procedure in the docstring) |
 | `scripts/board_layout.py` | Geometric score and search of the board positions under the table |
 | `scripts/export_tflite.py` | Keras → int8 `.tflite` checked against nanoglia's operators, written to `firmware/inference/models/` |
+| `scripts/export_sweep_fits.py` | Int8 accuracy of every CNN fit that a sweep saved (`sweep.py --save-fits`) |
 | `scripts/nanoglia_parity.py`, `nanoglia-check/` | Check that the nanoglia runtime matches LiteRT on an exported fit, part by part (see below) |
 | `scripts/tp5_gesture.py` | TP 5 (practical work session 5 of the course): retrains the TP 2 gesture model from `data/tp2/` (or takes the TP 2 files) + test windows for `firmware/gesture`, with the reference probabilities |
 | `scripts/summarise_sweep.py` | Merges the result files of the model sweep (`scripts/sweep.py`, see `cluster/README.md`) into tables |
@@ -68,6 +69,17 @@ dependencies require different versions of the same packages. The export command
 the operators and the agreement with the float predictions on the saved test taps.
 It selects up to 500 calibration taps with a fixed seed. Use `--calibration-taps` to
 change the limit.
+
+### Int8 accuracy on every fold
+
+One fit does not measure the accuracy of the int8 model. `sweep.py --save-fits DIRECTORY` keeps the final fit of each CNN unit. `scripts/export_sweep_fits.py` exports each of these fits as `export_torch_cnn.py` does, scores its test taps with LiteRT, and writes int8 result files that have the format of the sweep results:
+
+```sh
+PYTHONPATH=src uv run --project firmware-export --group export python scripts/export_sweep_fits.py \
+    "$fits" "$int8_results" --workers 8
+```
+
+Run the sweep and the export on the cluster: see "Saved fits and the int8 export" in `cluster/README.md`.
 
 ### nanoglia parity check
 

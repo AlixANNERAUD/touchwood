@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from .torch_cnn import Inputs, TrainingResult
 
 POINT_GRID = (16, 8)  # columns and rows of the tap points (host/DATASET.md)
+TABLE_CM = (160.0, 80.0)  # width (x, columns) and depth (y, rows) of the table (host/DATASET.md)
 SENSORS = ("microphone", "imu", "both")
 # The hybrid CNN models are not in the default list: with the PyTorch trainer, `cnn` is better (see RESULTS.md).
 DEFAULT_MODELS = ("knn", "rf", "logreg", "linsvm", "cnn", "cnn_aug", "riemann")
@@ -174,10 +175,16 @@ class Plan:
     cnn_backend: str = DEFAULT_CNN_BACKEND
     # Store the class scores of every test tap in the result files. This does not change the work list.
     save_scores: bool = False
+    # Do not train on the taps whose point is at most this many cm from an internal zone border.
+    train_exclude_band: float | None = None
+    # Folder that receives the final fit of each CNN unit, for export. This does not change the work list.
+    save_fits: str | None = None
 
     def __post_init__(self) -> None:
         if self.cnn_backend not in CNN_BACKENDS:
             raise ValueError(f"unknown CNN backend: {self.cnn_backend}")
+        if self.save_fits is not None and (not self.save_scores or self.cnn_backend != "torch"):
+            raise ValueError("saved fits require the test scores and the PyTorch backend")
         holdout = holdout_for(self.test_session, self.test_condition)
         if holdout is not None and self.train_fractions != (1.0,):
             raise ValueError(f"a held-out {holdout[0]} requires the full training set")
@@ -271,6 +278,10 @@ class TapSelectionMismatch(ValueError):
 
 class CNNGridMismatch(ValueError):
     """A result folder contains files written with a different CNN grid."""
+
+
+class TrainBandMismatch(ValueError):
+    """A result folder contains files written with a different training band."""
 
 
 class CNNBackendMismatch(ValueError):
@@ -701,6 +712,31 @@ def zone_of_label(label: str, points: tuple[int, int], zones: tuple[int, int]) -
         )
     column, row = (int(n) for n in label[1:].split("_"))
     return (row // (point_rows // zone_rows)) * zone_columns + column // (point_columns // zone_columns)
+
+
+def border_distance_cm(label: str, zones: tuple[int, int]) -> float:
+    """Distance in cm from a tap point to the nearest internal border of the zone grid (infinite without one).
+
+    The point `p<column>_<row>` is the centre of its square of the point grid (host/DATASET.md).
+    Each internal border crosses the whole table.
+    """
+    position = [
+        (int(index) + 0.5) * size / count for index, size, count in zip(label[1:].split("_"), TABLE_CM, POINT_GRID)
+    ]
+    return min(
+        (
+            abs(coordinate - border * size / count)
+            for coordinate, size, count in zip(position, TABLE_CM, zones)
+            for border in range(1, count)
+        ),
+        default=float("inf"),
+    )
+
+
+def outside_band(dataset: Dataset, rows: np.ndarray, zones: tuple[int, int], band: float) -> np.ndarray:
+    """The rows whose tap point is more than `band` cm from every internal zone border."""
+    distances = np.array([border_distance_cm(label, zones) for label in dataset.labels])
+    return rows[distances[dataset.point[rows]] > band]
 
 
 def fit_length(windows: np.ndarray, length: int) -> np.ndarray:
@@ -1590,11 +1626,13 @@ def select_parameters(
     *,
     folds_allowed: bool = True,
     extra: np.ndarray | None = None,
+    train_filter: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> tuple[dict, float | None, list[dict], int]:
     """Inner loop: the combination with the best mean accuracy on the inner folds.
 
     Sees `train` only. `groups` replaces the groups of the inner folds (see `selection_groups`).
     Add eligible taps from `extra` after the split of each inner fold.
+    `train_filter` removes taps from the training part of each inner fold, and not from its test part.
     On a tie, the first combination in the grid wins. If `train` is too small
     for inner folds, or `folds_allowed` is false, the first combination is taken without a score.
     Returns (parameters, inner accuracy or None, one entry per combination, number of inner folds).
@@ -1609,6 +1647,8 @@ def select_parameters(
         return parameter_combinations(data.configuration.model, plan)[0], None, [], 0
     if extra is not None and len(extra):
         folds = [(np.concatenate([fit, extra_training_rows(data, fit, test, extra)]), test) for fit, test in folds]
+    if train_filter is not None:
+        folds = [(train_filter(fit), test) for fit, test in folds]
     results = []
     for parameters in parameter_combinations(data.configuration.model, plan):
         scores = [
@@ -1621,6 +1661,8 @@ def select_parameters(
 
 
 SCORE_DECIMALS = 4
+# The result of a unit inside its saved fit. It marks a complete fit and holds the identity of each test tap.
+SAVED_RESULT = "result.json"
 
 
 def tap_scores(dataset: Dataset, data: ConfigurationData, test: np.ndarray, scored: ScoredPrediction) -> dict:
@@ -1689,9 +1731,25 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
             f"test_{kind}": name,
             "requested_seeds": len(plan.seeds),
         }
+    train_filter = None
+    if plan.train_exclude_band is not None:
+        train_filter = partial(outside_band, dataset, zones=configuration.zones, band=plan.train_exclude_band)
     parameters, inner_accuracy, inner_results, inner_count = select_parameters(
-        data, train, 1000 * unit.seed + (unit.fold or 0), plan, groups, folds_allowed=folds_allowed, extra=extra
+        data,
+        train,
+        1000 * unit.seed + (unit.fold or 0),
+        plan,
+        groups,
+        folds_allowed=folds_allowed,
+        extra=extra,
+        train_filter=train_filter,
     )
+    if train_filter is not None:
+        zones_before = np.unique(data.y[train])
+        train = train_filter(train)
+        if len(np.unique(data.y[train])) != len(zones_before):
+            raise ValueError(f"{unit.key}: the training band removes every training tap of a zone")
+        extra = None if extra is None else train_filter(extra)
     if extra is not None:
         train = np.concatenate([train, extra])
     truth = data.y[test]
@@ -1708,8 +1766,14 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         "double_tap_skip_reason": "no complete pairs in the test set",
     }
     scored = None
+    fit_directory = None
+    fit_options = {}
+    if plan.save_fits is not None and configuration.model in CNN_MODELS:
+        fit_directory = Path(plan.save_fits) / unit.key
+        (fit_directory / SAVED_RESULT).unlink(missing_ok=True)  # The fit is incomplete until the result is back.
+        fit_options["on_torch_fit"] = partial(save_fit, directory=fit_directory)
     if len(pairs) or plan.save_scores:
-        scored = learner(data, parameters, train, test, unit.seed, plan, return_scores=True)
+        scored = learner(data, parameters, train, test, unit.seed, plan, return_scores=True, **fit_options)
         prediction = scored.labels
     if len(pairs):
         if scored.scores is not None:
@@ -1729,7 +1793,8 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)  # zones absent from the test fold
         balanced = balanced_accuracy_score(truth, prediction)
-    return {
+    band_fields = {} if plan.train_exclude_band is None else {"train_exclude_band": plan.train_exclude_band}
+    result = {
         "schema": RESULT_SCHEMA,
         "unit": unit.key,
         "configuration": {
@@ -1765,10 +1830,21 @@ def evaluate_unit(dataset: Dataset, unit: Unit, plan: Plan) -> dict:
         "seconds": time.perf_counter() - started,
         "dataset": {"source": dataset.source, "taps": dataset.taps, **dataset.tap_selection},
         "host": platform.node(),
+        **band_fields,
         **holdout_fields,
         **double_tap,
         **score_fields,
     }
+    if fit_directory is not None:
+        write_result(fit_directory / SAVED_RESULT, result)
+    return result
+
+
+def save_fit(result: TrainingResult, inputs: Inputs, fit_rows: np.ndarray, test_rows: np.ndarray, directory: Path):
+    """Save the final fit of a unit for export. The export does not need the Keras operator reference."""
+    from .torch_export import save_export_inputs
+
+    save_export_inputs(result, inputs, fit_rows, test_rows, directory, reference_operators=False)
 
 
 def write_result(path: Path, result: dict) -> None:
@@ -1835,6 +1911,17 @@ def recorded_cnn_grid(result: dict) -> dict | None:
     return Plan(quick=result.get("quick", False)).cnn_grid
 
 
+def check_result_train_band(path: Path, result: dict, plan: Plan | None) -> None:
+    if plan is None:
+        return
+    recorded, expected = result.get("train_exclude_band"), plan.train_exclude_band
+    if recorded != expected:
+        raise TrainBandMismatch(
+            f"training band mismatch in {path}. Recorded {recorded}, requested {expected}. "
+            "Use the same --train-exclude-band or choose a new output folder."
+        )
+
+
 def check_result_cnn_backend(path: Path, result: dict, plan: Plan | None) -> None:
     if not is_cnn_result(result):
         return
@@ -1898,6 +1985,7 @@ def _work(unit: Unit) -> tuple[str, float, str | None]:
             check_result_tap_selection(path, result, _WORKER.dataset.tap_selection)
             check_result_cnn_grid(path, result, _WORKER.plan)
             check_result_cnn_backend(path, result, _WORKER.plan)
+            check_result_train_band(path, result, _WORKER.plan)
     except Exception as error:  # noqa: BLE001 - one failed unit must not stop the others
         return unit.key, time.perf_counter() - started, f"{type(error).__name__}: {error}"
     return unit.key, time.perf_counter() - started, None
@@ -1912,8 +2000,16 @@ class RunReport:
 
 
 def has_required_scores(result: dict, plan: Plan | None) -> bool:
-    """False if the plan asks for the test scores and the result file has none (a file from before the option)."""
-    return plan is None or not plan.save_scores or "test_scores" in result
+    """False if the plan asks for an output that the unit of this result file does not have.
+
+    These outputs are the test scores in the result file and, for a CNN unit, a complete saved fit.
+    """
+    if plan is None:
+        return True
+    fit_expected = plan.save_fits is not None and is_cnn_result(result)
+    if fit_expected and not (Path(plan.save_fits) / result["unit"] / SAVED_RESULT).is_file():
+        return False
+    return not plan.save_scores or "test_scores" in result
 
 
 def pending_units(
@@ -1934,6 +2030,7 @@ def pending_units(
             check_result_tap_selection(path, result, selection)
             check_result_cnn_grid(path, result, plan)
             check_result_cnn_backend(path, result, plan)
+            check_result_train_band(path, result, plan)
             if has_required_scores(result, plan):
                 completed.add(path)
     todo = [unit for unit in units if unit.path(output) not in completed]

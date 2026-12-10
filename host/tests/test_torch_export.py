@@ -1,5 +1,9 @@
 """Check the split integer export against float inference."""
 
+import importlib.util
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -10,7 +14,7 @@ from ai_edge_litert.interpreter import Interpreter
 from test_torch_cnn import window_inputs
 
 from touchwood import export, torch_export
-from touchwood.torch_cnn import TouchwoodCNN, tensor_inputs
+from touchwood.torch_cnn import TouchwoodCNN, TrainingResult, tensor_inputs
 
 
 @pytest.mark.parametrize(
@@ -75,3 +79,43 @@ def test_saved_export_rejects_unsupported_operators_before_writing(tmp_path, mon
     with pytest.raises(ValueError, match="operators not supported by nanoglia.*CUSTOM"):
         torch_export.export_saved_fit(tmp_path, output)
     assert not output.exists()
+
+
+def test_sweep_fits_give_int8_test_scores(tmp_path):
+    path = Path(__file__).parents[1] / "scripts" / "export_sweep_fits.py"
+    spec = importlib.util.spec_from_file_location("export_sweep_fits", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+
+    torch.set_num_threads(1)
+    torch.manual_seed(46)
+    model = TouchwoodCNN(("A",), "microphone", 3, width=0.25).eval()
+    inputs = window_inputs(("A",), "microphone", taps=12, time=False, handcrafted=False)
+    rows = np.arange(12)
+    fit = TrainingResult(model, torch.eye(3), 1, 1, 0.0)
+    directory = tmp_path / "fits" / "A-microphone-notime-4x2-cnn" / "seed0-fold0"
+    torch_export.save_export_inputs(fit, inputs, rows, rows[:4], directory, reference_operators=False)
+    scores = fit.predict(inputs, rows[:4])
+    taps = {
+        "score_kind": "probability",
+        "n_zones": 3,
+        "session": ["s"] * 4,
+        "take_label": ["p"] * 4,
+        "take_stamp": ["0"] * 4,
+        "tap": [0, 1, 2, 3],
+        "point": ["p00_00"] * 4,
+        "tap_pair": [0, 0, 1, 1],
+        "zone": [0, 0, 1, 1],
+        "scores": np.round(scores, 4).tolist(),
+    }
+    result = {"unit": "A-microphone-notime-4x2-cnn/seed0-fold0", "accuracy": 0.5, "test_scores": taps}
+    (directory / script.SAVED_RESULT).write_text(json.dumps(result))
+
+    # Run in this process: a worker process cannot import a script that is loaded from its path.
+    output = tmp_path / "int8" / "seed0-fold0.json"
+    quantised = script.export_fit(directory, output, 500)
+    assert json.loads(output.read_text()) == quantised
+    assert set(quantised["test_scores"]) == set(taps)
+    np.testing.assert_allclose(quantised["test_scores"]["scores"], scores, atol=0.03)
+    assert set(quantised["tflite_bytes"]) == {"audio_encoder", "head"}
+    assert quantised["float_accuracy"] == 0.5 and 0 <= quantised["double_tap_accuracy"] <= 1

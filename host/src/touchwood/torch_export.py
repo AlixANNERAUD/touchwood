@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -105,16 +106,11 @@ def predict_int8(model: TouchwoodCNN, parts: dict[str, bytes], inputs: Inputs) -
     return head(_fused_inputs(model, inputs, encoders))
 
 
-def save_export_inputs(
-    result: TrainingResult, inputs: Inputs, fit_rows: np.ndarray, test_rows: np.ndarray, directory: Path
-) -> None:
-    """Save a trained fit and its calibration and test taps for export in a separate environment."""
+def _keras_operators(model: TouchwoodCNN, calibration: Inputs) -> dict[str, list[str]]:
+    """The operators of the int8 conversion of the Keras CNN with the same shape. This needs TensorFlow."""
     from . import model as reference
     from .export import to_int8_tflite
 
-    model = result.model.eval()
-    calibration = {key: values[fit_rows] for key, values in inputs.items()}
-    test = {key: values[test_rows] for key, values in inputs.items()}
     with torch.inference_mode():
         head_samples, _ = model.fuse(tensor_inputs(calibration))
     reference_builders = {"audio": reference.build_audio_encoder, "imu": reference.build_imu_encoder}
@@ -131,6 +127,27 @@ def save_export_inputs(
         head, reference.build_head, in_dim=model.head[1].in_features, n_classes=model.head[-1].out_features
     )
     reference_operators["head"] = sorted(ops(to_int8_tflite(fixed, head_samples.numpy())))
+    return reference_operators
+
+
+def save_export_inputs(
+    result: TrainingResult,
+    inputs: Inputs,
+    fit_rows: np.ndarray,
+    test_rows: np.ndarray,
+    directory: Path,
+    *,
+    reference_operators: bool = True,
+) -> None:
+    """Save a trained fit and its calibration and test taps for export in a separate environment.
+
+    The test taps keep the order of `test_rows`. With `reference_operators`, also save the operators
+    of the Keras conversion, for the report of `export_saved_fit`.
+    """
+    model = result.model.eval()
+    calibration = {key: values[fit_rows] for key, values in inputs.items()}
+    test = {key: values[test_rows] for key, values in inputs.items()}
+    operators = _keras_operators(model, calibration) if reference_operators else None
 
     directory.mkdir(parents=True, exist_ok=True)
     construction = {
@@ -147,12 +164,16 @@ def save_export_inputs(
     )
     np.savez(directory / "calibration.npz", **calibration)
     np.savez(directory / "test.npz", **test)
-    (directory / "keras-operators.json").write_text(json.dumps(reference_operators, indent=2) + "\n")
+    if operators is not None:
+        (directory / "keras-operators.json").write_text(json.dumps(operators, indent=2) + "\n")
 
 
-def export_saved_fit(directory: Path, output: Path, *, calibration_taps: int = 500) -> dict:
-    """Write the split models and compare zone predictions on the saved test taps.
+def quantise_saved_fit(
+    directory: Path, *, calibration_taps: int = 500
+) -> tuple[dict[str, bytes], dict[str, list[str]], np.ndarray, np.ndarray]:
+    """Export a saved fit to int8 and score its saved test taps.
 
+    Returns the split models, their operators, and the float and int8 zone scores of the test taps.
     Calling `torch.set_num_threads` changes the thread count for the whole process.
     """
     from ai_edge_litert.interpreter import Interpreter
@@ -170,9 +191,16 @@ def export_saved_fit(directory: Path, output: Path, *, calibration_taps: int = 5
         inputs = dict(test)
     class_to_zone = fit["class_to_zone"]
     with torch.inference_mode():
-        float_scores = model(tensor_inputs(inputs))["zone"].softmax(dim=1) @ class_to_zone
+        float_scores = (model(tensor_inputs(inputs))["zone"].softmax(dim=1) @ class_to_zone).numpy()
     int8_scores = predict_int8(model, parts, inputs) @ class_to_zone.numpy()
-    agreements = int((int8_scores.argmax(axis=1) == float_scores.argmax(dim=1).numpy()).sum())
+    return parts, operators, float_scores, int8_scores
+
+
+def export_saved_fit(directory: Path, output: Path, *, calibration_taps: int = 500) -> dict:
+    """Write the split models and compare zone predictions on the saved test taps."""
+    parts, operators, float_scores, int8_scores = quantise_saved_fit(directory, calibration_taps=calibration_taps)
+    agreements = int((int8_scores.argmax(axis=1) == float_scores.argmax(axis=1)).sum())
+    keras_operators = directory / "keras-operators.json"
     output.mkdir(parents=True, exist_ok=True)
     for name, content in parts.items():
         (output / f"{name}.tflite").write_bytes(content)
@@ -181,5 +209,51 @@ def export_saved_fit(directory: Path, output: Path, *, calibration_taps: int = 5
         "test_taps": len(int8_scores),
         "int8_agreement": agreements / len(int8_scores),
         "torch_operators": operators,
-        "keras_operators": json.loads((directory / "keras-operators.json").read_text()),
+        "keras_operators": json.loads(keras_operators.read_text()) if keras_operators.exists() else None,
+    }
+
+
+# The float scores of a reloaded fit differ from the stored ones by rounding and by the PyTorch version only.
+SCORE_TOLERANCE = 2e-3
+
+
+def int8_result(result: dict, float_scores: np.ndarray, int8_scores: np.ndarray) -> dict:
+    """The sweep result of a unit with the scores of its int8 export.
+
+    `float_scores` are the scores of the reloaded fit. They must match the scores in `result`: this
+    checks that the saved test taps are in the order of the tap identities. The accuracies and the
+    confusion matrix come from the int8 scores. All other fields stay.
+    """
+    taps = result["test_scores"]
+    stored = np.asarray(taps["scores"], dtype=float)
+    if stored.shape != float_scores.shape or not np.allclose(stored, float_scores, rtol=0, atol=SCORE_TOLERANCE):
+        raise ValueError(f"{result['unit']}: the saved fit does not give the stored test scores")
+    truth = np.asarray(taps["zone"])
+    prediction = int8_scores.argmax(axis=1)
+    n_zones = taps["n_zones"]
+    confusion = np.zeros((n_zones, n_zones), dtype=int)
+    np.add.at(confusion, (truth, prediction), 1)
+    recall = np.diag(confusion)[confusion.sum(axis=1) > 0] / confusion.sum(axis=1)[confusion.sum(axis=1) > 0]
+    pairs = defaultdict(list)
+    identity = zip(taps["session"], taps["take_label"], taps["take_stamp"], taps["tap_pair"], taps["point"])
+    for row, key in enumerate(identity):
+        if key[3] >= 0:
+            pairs[key].append(row)
+    pairs = np.asarray([rows for rows in pairs.values() if len(rows) == 2], dtype=int).reshape(-1, 2)
+    double_tap = {}
+    if len(pairs):
+        combined = int8_scores[pairs].mean(axis=1).argmax(axis=1)
+        double_tap = {
+            "double_tap_accuracy": float((combined == truth[pairs[:, 0]]).mean()),
+            "single_tap_accuracy_on_pairs": float((prediction[pairs] == truth[pairs]).mean()),
+        }
+    return {
+        **result,
+        "quantisation": "int8",
+        "float_accuracy": result["accuracy"],
+        "accuracy": float((prediction == truth).mean()),
+        "balanced_accuracy": float(recall.mean()),
+        "confusion_matrix": confusion.tolist(),
+        **double_tap,
+        "test_scores": {**taps, "score_kind": "probability", "scores": np.round(int8_scores, 4).tolist()},
     }

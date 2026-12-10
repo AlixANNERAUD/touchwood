@@ -63,6 +63,17 @@ The grid 16 x 8 has no fraction below 1: each zone is one point, so no smaller t
 
 On the grid 8 x 4 with the fraction 0.5, some zones keep only one point. When such a point is in the validation fold of the CNN, its taps go back to the fit taps, so the final fit sees every zone of the training part; the early stop then uses fewer zones. When such a point is in an inner test fold, the model has never seen its zone, so the inner scores are lower than the outer scores and the choice of the hyperparameters is weaker.
 
+### Training band
+
+`--train-exclude-band CM` removes from the training data the taps whose point is `CM` cm or less from an internal zone border. The test taps do not change. The sweep computes the borders from the zone grid and the 160 x 80 cm table. The point `p<column>_<row>` is at x = 5 + 10 x column cm and y = 5 + 10 x row cm (`DATASET.md`). The table edges are not borders.
+
+- The option removes the taps from the training part of each outer fold, and from the training part of each inner fold. The CNN draws its validation set for the early stop from the remaining taps.
+- The folds are the folds of a sweep without the option. The test part of each outer fold and of each inner fold keeps all its taps, so the inner folds choose the hyperparameters on the same kind of taps as the outer folds measure.
+- `n_train` counts the remaining taps. Each result file also records `train_exclude_band`. A sweep does not resume a folder with another value.
+- The command stops if the band removes every tap of a zone.
+
+On the 4 x 2 grid, `--train-exclude-band 5` removes the points next to a border: 68 of the 128 points. A corner zone keeps 9 of its 16 points, and a middle zone keeps 6.
+
 ## Cross-validation
 
 The outer folds measure the accuracy. The inner folds choose the hyperparameters from the training part of the outer fold only. All folds are grouped by tap point: the two taps of one square never sit on both sides of a split. The folds are also stratified by zone.
@@ -129,6 +140,32 @@ The sweep computes one prediction per pair from the mean class probabilities of 
 Add `--save-scores` to the `sweep.py` command (to the `sbatch` command, which passes the options on) to store the class scores of every test tap in each result file. Give the option to every shard of the sweep. Without the option, the format of the files does not change. A result file without scores does not count as done when the option is on: its unit runs again and replaces the file. The summary reads files with and without scores.
 
 The file gets one key, `test_scores`. It holds columns of the same length, one entry per test tap: `session`, `take_label`, `take_stamp`, `tap` (the position of the tap within its take, counted from 0 over the taps that the loader returns, before the condition and confidence filters), `point` (the tap point label), `tap_pair` (the pair number within the take, or -1), `zone` (the true zone) and `scores` (one row per tap, one column per zone in zone order, rounded to 4 decimals). `score_kind` is `probability`, or `decision_function` for the linear support vector machine, which gives margins. For a zone that is absent from the training part, a probability is 0 and a margin is the row minimum minus 1. The file stores the scores of all test taps, not only the taps of a pair, because the analysis needs other taps of the same point. The identity of a tap does not change with the filters of the sweep. It can change when the loader changes (for example a new rule that drops taps), so compare files only from one version of the loader. A unit with 633 test taps and 8 zones gives a file of about 90 kB.
+
+#### Saved fits and the int8 export
+
+`--save-fits DIRECTORY` keeps the final fit of each CNN unit, the fit that gives its test scores. The option implies `--save-scores` and requires the PyTorch backend. A CNN unit without a complete saved fit does not count as done: it runs again. The other models save nothing.
+
+The fit of a unit is in `DIRECTORY/<configuration>/seed<seed>-fold<fold>/`:
+
+| File | Content |
+|---|---|
+| `fit.pt` | The weights and the shape of the model |
+| `calibration.npz` | The inputs of the fit taps, for the calibration of the quantisation |
+| `test.npz` | The inputs of the test taps, in the order of `test_scores` |
+| `result.json` | The result of the unit, with the identity and the float scores of each test tap. The sweep writes this file last: without it, the fit is not complete |
+
+A fit of four boards with both sensors takes about 33 MB.
+
+`cluster/export_sweep_fits.slurm` runs `scripts/export_sweep_fits.py`, which exports each saved fit to int8 and scores its test taps, with one process for each fit. It runs in the export environment:
+
+```sh
+cd ~/touchwood/host
+~/.local/bin/uv sync --project firmware-export --group export
+sbatch cluster/sweep.slurm --data data/raw --output ~/sweep/float --models cnn --save-fits ~/sweep/fits
+sbatch cluster/export_sweep_fits.slurm ~/sweep/fits ~/sweep/int8
+```
+
+The int8 folder has the layout of a sweep output. Each file is the result of the float unit, with these changes: `test_scores`, the accuracies and the confusion matrix come from the int8 model. The file also records `quantisation`, `float_accuracy` and `tflite_bytes` (the size of each part). The analysis tools read the folder as they read a sweep output. The script first checks that the reloaded float fit gives the stored float scores, so a misaligned fit fails. It skips the fits that have an int8 result.
 
 #### Analysis of the double tap
 
