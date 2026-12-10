@@ -135,6 +135,15 @@ Width 1 on every board subset (sweep `run10-boards-width-1`: the options of `run
 
 Over the 15 subsets, width 1 is 0.7 points lower with the band and double taps, and 0.5 points lower with 5 % rejected. Width 2 is better in 10 of the 15 subsets. The difference of a single subset goes from -3.5 (BD) to +2.7 (CD) points, so one subset alone does not show a clear difference. With four boards, the two widths are equal. With two or three boards, width 2 can be better by about 1 point. These values come from other runs and a different selection of the time option than the table of the 6 configurations above, so the four-board values are not the same.
 
+Three boards with 10 seeds (sweeps `run11-three-boards-width-1` and `run11-three-boards-width-2`: subsets ABC, ABD, ACD and BCD, both sensors, with time differences, learning rate 0.01, seeds 0 to 9, the same folds for both widths). Mean over the 4 subsets and 10 seeds:
+
+| Width | Double | Band, single | Band, double | Band, double, 5 % rejected |
+|---|---|---|---|---|
+| 1 | 82.8 | 95.1 | 97.0 | 98.4 |
+| 2 | 84.7 | 95.9 | 97.6 | 98.9 |
+
+Width 1 minus width 2, paired by subset and seed (40 pairs): -1.9 +/- 0.5 points double, -0.7 +/- 0.3 with the band and double taps, -0.6 +/- 0.3 with 5 % rejected. For each of these three values, width 1 is better in 11 to 14 of the 40 pairs. The 40 pairs are not independent: the seeds share the same taps, and the subsets share boards. The standard errors are therefore optimistic. With three boards and the band, width 2 is better by 0.8 points with single taps and 0.7 points with double taps. Most of the loss comes from ABC and ACD. With the band and double taps, ABD and BCD differ by less than 0.2 points. The choice with three boards depends on the inference time on the board: the audio encoder at width 2 needs about 3.6 times the operations of width 1, for each board and tap.
+
 ### Size on the board
 
 The int8 export of the PyTorch CNN (`scripts/export_torch_cnn.py`) uses only operators that the firmware runtime supports: `CONV_2D`, `DEPTHWISE_CONV_2D`, `AVERAGE_POOL_2D`, `RESHAPE`, `FULLY_CONNECTED` and `SOFTMAX`. The firmware must enable the features `op-depthwise-conv-2d` and `op-reshape`.
