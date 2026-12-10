@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import log
 
 import numpy as np
@@ -18,6 +18,8 @@ CNN_PATIENCE = 15
 AUDIO_EMBEDDING = 32
 IMU_EMBEDDING = 16
 AUXILIARY_LOSS_WEIGHT = 0.3
+HEAD_EPOCHS = 50
+HEAD_LEARNING_RATE = 0.001
 
 Inputs = dict[str, np.ndarray]
 Augmentation = Callable[[np.ndarray, np.random.Generator], Inputs]
@@ -335,6 +337,48 @@ def fit_cnn(
 
     model.load_state_dict(best_weights)
     return TrainingResult(model, zone_matrix, epoch, best_epoch, best_accuracy)
+
+
+def fine_tune_head(
+    result: TrainingResult,
+    inputs: Inputs,
+    rows: np.ndarray,
+    zones: np.ndarray,
+    *,
+    seed: int,
+    epochs: int = HEAD_EPOCHS,
+    learning_rate: float = HEAD_LEARNING_RATE,
+) -> TrainingResult:
+    """Return a copy of the fit with a head that trains on `rows`. The encoders do not change.
+
+    The encoders and their batch normalisation stay frozen, so each row passes through them once. This
+    is the calibration that a device can do: it stores the head inputs and updates the two layers of the
+    head. No validation set stops the training, because a calibration has few taps. The fit does not change.
+    """
+    rows, zones = np.asarray(rows), torch.as_tensor(np.asarray(zones), dtype=torch.long)
+    if not len(rows) or zones.shape != rows.shape or epochs < 1:
+        raise ValueError("supply one zone for each calibration row, and at least one row and one epoch")
+    # The class of each zone. The zone map of a fit with one class for each zone has one column per zone.
+    targets = result.class_to_zone[:, zones].argmax(dim=0)
+    if not (result.class_to_zone[targets, zones] == 1).all():
+        raise ValueError("each calibration zone needs its own fit class")
+    model = deepcopy(result.model)
+    model.eval()
+    with torch.no_grad():
+        features, _ = model.fuse({name: values[rows] for name, values in tensor_inputs(inputs).items()})
+    torch.manual_seed(seed)
+    generator = np.random.default_rng(seed)
+    optimizer = torch.optim.Adam(model.head.parameters(), lr=learning_rate, eps=1e-7)
+    model.head.train()
+    for _ in range(epochs):
+        order = generator.permutation(len(rows))
+        for start in range(0, len(order), CNN_BATCH_SIZE):
+            selected = order[start : start + CNN_BATCH_SIZE]
+            optimizer.zero_grad(set_to_none=True)
+            F.cross_entropy(model.head(features[selected]), targets[selected]).backward()
+            optimizer.step()
+    model.eval()
+    return replace(result, model=model)
 
 
 def cnn_fit_predict(
