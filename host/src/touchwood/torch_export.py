@@ -222,7 +222,9 @@ def int8_result(result: dict, float_scores: np.ndarray, int8_scores: np.ndarray)
 
     `float_scores` are the scores of the reloaded fit. They must match the scores in `result`: this
     checks that the saved test taps are in the order of the tap identities. The accuracies and the
-    confusion matrix come from the int8 scores. All other fields stay.
+    confusion matrix come from the int8 scores. All other fields stay. The function refuses a result when
+    the test taps give another number of double-tap pairs than the sweep found, because the file would
+    then contradict itself.
     """
     taps = result["test_scores"]
     stored = np.asarray(taps["scores"], dtype=float)

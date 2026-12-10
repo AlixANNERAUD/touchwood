@@ -275,7 +275,7 @@ Training without the border taps (`--train-exclude-band 5`, run9) removes from t
 | rf | 81.7 / 80.8 | 86.0 / 86.2 | 94.7 / 92.5 | 98.7 / 97.5 | 99.6 / 98.7 |
 | cnn, width 2 | 82.4 / 82.5 | 84.6 / 85.3 | 97.0 / 94.0 | 98.6 / 96.1 | 99.6 / 97.7 |
 
-The band accuracy decreases for both models in all 6 configurations. The training set keeps only 48 % of the taps, and the band columns test the same points that the training keeps. Thus the loss probably comes from the smaller training set, not from the border points. A training set of 48 % of the points chosen at random, without the band, would separate the two effects. This run did not do it. Training with all points stays the better choice.
+The band accuracy decreases for both models in all 6 configurations. The training set keeps only 48 % of the training taps (60 of the 128 points), and the band columns test the same points that the training keeps. Thus the loss probably comes from the smaller training set, not from the border points. A training set of 48 % of the points chosen at random, without the band, would separate the two effects. This run did not do it. Training with all points stays the better choice.
 
 #### Taps in the band
 
