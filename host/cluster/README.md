@@ -366,6 +366,22 @@ The causal statistics use no later tap. The units of `standardise` also score th
 
 Every transfer unit records its own accuracy on the same later taps, so the report compares `none`, the transductive statistics and the causal statistics on equal test taps.
 
+Online adaptation (`--online`) updates the target statistics from the taps that the model classifies with high confidence. The device starts from the statistics of the first N taps of an order (`--online-taps`, default 8 and 16). It classifies each later tap with the statistics of the taps that it added before. The methods differ in the later taps that they add:
+
+- `initial`: none;
+- `running`: every tap, as `all` of the causal statistics;
+- `confident`: a tap only if its highest class probability is more than a threshold (`--online-thresholds`, default 0.3, 0.5, 0.7 and 0.9, each less than 1);
+- `confident_weighted`: as `confident`, with the highest class probability as the weight of the update. It also has the threshold 0, which adds every tap with its weight. The initial taps have the weight 1, so a later tap counts less than an initial tap.
+
+The statistics are a count, a mean and a sum of squared deviations (M2) for each channel, updated with the Welford method. A device keeps these three numbers and no earlier tap. A channel is a feature of `rf` and `logreg`. For `cnn`, a channel is an IMU axis, a log-energy or a time difference. The decision uses the probabilities of one tap, also for a double tap. No label of the target domain is used.
+
+The units of `standardise` also hold these results. The report compares them with the transductive result on the same test taps, the taps after the first N. It gives the percentage of these taps that update the statistics. The file `online.csv` has one row for each unit, order, N, method and threshold. For example:
+
+```sh
+sbatch cluster/session_transfer.slurm --boards ABC,ABCD --models rf,cnn --transforms standardise --online \
+    --causal-taps 8,16 --shots 1 --weights 10 --reference-seeds 0 --output ~/session-transfer/run3
+```
+
 Without adaptation and with the draws 0, 1 and 2, a cross-session unit of `rf` gives the same accuracy and hyperparameters as the unit of `sweep.py --test-session` for the configuration `ABC-both-time-4x2-rf` and the same seed. A laptop check with the full grids measured this on the two sessions: 66.9 % for session 2 to session 1 and 49.4 % for session 1 to session 2 (mean of the 3 seeds). For `cnn`, a test on synthetic data checks that the unit and the sweep give the same scores.
 
 Each unit of work is one board set, direction, method, model and draw. For `rf` and `logreg`, the inner folds choose the hyperparameters on the source domain only, grouped by tap point. For `cnn`, a part of the source domain, grouped by tap point, stops the training early. The draw sets the model seed (draws 0, 1 and 2 use the seeds 0, 1 and 2 of the sweep) and the calibration taps. A unit scores the model on the whole target domain, then calibrates it with k labelled taps per zone of the target domain (`--shots`, default 1, 2, 4 and 8):

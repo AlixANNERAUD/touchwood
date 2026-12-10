@@ -56,6 +56,20 @@ The units of `standardise` hold the causal results, from the same fitted source 
 records its accuracy on the later taps of each order and N (`later`), so the report compares the methods on
 the same taps.
 
+Online adaptation (`--online`), for `standardise` only: the device starts from the statistics of the first N
+taps of an order and then updates running statistics with some of the later taps (`online_adaptation`). Each
+tap is classified with the statistics of the taps before it. No label of the target domain is used.
+
+- `confident`: a later tap updates the statistics only if the highest class probability of its
+  classification is more than a threshold. The initial N taps always update the statistics. With the
+  threshold 0, every tap updates them, as in `running`;
+- `confident_weighted`: the same, and the weight of the update is that probability. A tap that is not one of
+  the initial N taps then counts less than an initial tap.
+
+The report compares both with `running` (all taps before the tap, as `all` of the causal statistics),
+`initial` (only the first N taps) and the transductive result, on the taps after the first N. These taps are
+the same for every method of one order and N.
+
 Calibration: k labelled taps per zone of the target domain. `rf` and `logreg` add them to the training taps
 with the weight w. `cnn` has two forms: the taps join the training taps w times (`weight`), or the head of
 the source model trains on these taps only, with frozen encoders (`head`, `touchwood.torch_cnn.fine_tune_head`).
@@ -90,6 +104,7 @@ import re
 import sys
 import time
 import warnings
+from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -112,6 +127,15 @@ BORDERS_Y_CM = (40.0,)
 BAND_CM = 10.0
 CAUSAL_TAPS = (8, 16, 32, 64, "all")
 ORDERS = ("recording", "random")  # the order of the target taps for the causal statistics
+ONLINE_TAPS = (8, 16)  # initial taps of the online adaptation
+ONLINE_THRESHOLDS = (0.3, 0.5, 0.7, 0.9)
+ONLINE_METHODS = {
+    "transductive": "transductive",
+    "initial": "first N taps only",
+    "running": "running (all taps)",
+    "confident": "confident",
+    "confident_weighted": "confident, weighted",
+}
 RUNNING_FIRST = 8  # the running statistics are scored after this many taps
 METRICS = ("single", "double", "band_single", "band_double")
 METRIC_TITLES = {
@@ -500,6 +524,225 @@ def model_inputs(
     return transform_matrix(experiment.matrix, transform, experiment.layout, [source, target])
 
 
+# --------------------------------------------------------------------------- online adaptation
+
+
+def tap_statistics(values: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Count, mean and M2 (sum of the squared deviations from the mean) of each channel of each tap.
+
+    `values` has the shape (taps, samples, channels). NaN values do not count. Each result has the shape
+    (taps, channels). A device computes these three numbers from the windows of one tap.
+    """
+    values = np.asarray(values, dtype=float)
+    finite = np.isfinite(values)
+    filled = np.where(finite, values, 0.0)
+    count = finite.sum(axis=1, dtype=float)
+    mean = filled.sum(axis=1) / np.maximum(count, 1.0)
+    m2 = (np.where(finite, filled - mean[:, None, :], 0.0) ** 2).sum(axis=1)
+    return count, mean, m2
+
+
+@dataclass
+class RunningStatistics:
+    """Running count, mean and M2 of each channel, for several independent states (states, channels).
+
+    A device keeps these three numbers for each channel. The update is the Welford update for a group of
+    samples (Chan, Golub and LeVeque). It does not store earlier taps.
+    """
+
+    count: np.ndarray
+    mean: np.ndarray
+    m2: np.ndarray
+
+    @classmethod
+    def empty(cls, states: int, channels: int) -> "RunningStatistics":
+        return cls(*(np.zeros((states, channels)) for _ in range(3)))
+
+    def update(self, count: np.ndarray, mean: np.ndarray, m2: np.ndarray, weight: np.ndarray) -> None:
+        """Add one tap to each state with a weight (states,). The weight 0 does not change a state."""
+        added = weight[:, None] * count
+        total = self.count + added
+        share = np.divide(added, total, out=np.zeros_like(total), where=total > 0)
+        delta = mean - self.mean
+        self.m2 = self.m2 + weight[:, None] * m2 + delta**2 * self.count * share
+        self.mean = self.mean + delta * share
+        self.count = total
+
+    def mean_scale(self) -> tuple[np.ndarray, np.ndarray]:
+        """Mean and standard deviation, with the rules of `history_statistics` for empty and constant channels."""
+        variance = self.m2 / np.maximum(self.count, 1.0)
+        constant = (self.count == 0) | (variance <= 1e-12 * np.maximum(self.mean**2, 1.0))
+        return self.mean, np.where(constant, 1.0, np.sqrt(variance))
+
+
+@dataclass
+class OnlineTaps:
+    """The target taps of one model: their statistics, and the model inputs for given statistics.
+
+    `inputs(taps, mean, scale)` gives the model inputs of a batch. Row b is the tap `taps[b]`, standardised
+    with `mean[b]` and `scale[b]`. The statistics have one value for each channel.
+    """
+
+    count: np.ndarray
+    mean: np.ndarray
+    m2: np.ndarray
+    inputs: Callable
+
+
+def feature_taps(matrix: np.ndarray) -> OnlineTaps:
+    """The taps of a feature matrix: one channel for each column and one sample for each tap."""
+    matrix = np.asarray(matrix, dtype=float)
+
+    def inputs(taps, mean, scale):
+        return (matrix[taps] - mean) / scale
+
+    return OnlineTaps(*tap_statistics(matrix[:, None, :]), inputs)
+
+
+def cnn_taps(experiment: Experiment, rows: np.ndarray) -> OnlineTaps:
+    """The `cnn` inputs of the rows with the channels of `standardise`.
+
+    Channels: the IMU axes and the log-energy of each board, then the time differences. The microphone
+    windows do not change (see the module documentation).
+    """
+    configuration = S.Configuration(experiment.boards, "both", True, ZONES, "cnn")
+    raw = S.cnn_model_inputs(experiment.windows, configuration, 1.0)
+    raw = {name: values[rows] for name, values in raw.items()}
+    time = experiment.time[rows]
+    parts = []
+    for board in experiment.boards:
+        parts.append((f"imu_{board}", raw[f"imu_{board}"][:, 0]))  # (taps, samples, axes)
+        parts.append((f"loge_{board}", raw[f"loge_{board}"][:, None, :]))
+    parts.append(("time", time[:, None, :]))
+    statistics = [tap_statistics(values) for _, values in parts]
+    ends = np.cumsum([values.shape[-1] for _, values in parts])
+    columns = {name: slice(end - values.shape[-1], end) for (name, values), end in zip(parts, ends)}
+
+    def inputs(taps, mean, scale):
+        batch = {name: values[taps].copy() for name, values in raw.items()}
+        for board in experiment.boards:
+            part = columns[f"imu_{board}"]
+            batch[f"imu_{board}"][:, 0] = (raw[f"imu_{board}"][taps, 0] - mean[:, None, part]) / scale[:, None, part]
+            part = columns[f"loge_{board}"]
+            batch[f"loge_{board}"][:] = (raw[f"loge_{board}"][taps] - mean[:, part]) / scale[:, part]
+        part = columns["time"]
+        batch["time"] = np.nan_to_num((time[taps] - mean[:, part]) / scale[:, part]).astype(np.float32)
+        return batch
+
+    return OnlineTaps(*(np.concatenate(values, axis=1) for values in zip(*statistics)), inputs)
+
+
+def online_adaptation(
+    fitted,
+    taps: OnlineTaps,
+    sequences: np.ndarray,
+    initial: np.ndarray,
+    threshold: np.ndarray,
+    weighted: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Classify the taps in order, and update the statistics with the confident ones. No label is used.
+
+    The states run together. `sequences` (states, positions) gives the taps of each state in their order.
+    State s always adds its first `initial[s]` taps and does not classify them. It classifies each later
+    tap with the statistics of the taps that it added before. It then adds that tap only if the highest class
+    probability is more than `threshold[s]`, with the weight 1, or with that probability if `weighted[s]`.
+
+    Returns the class probabilities (states, positions, classes), NaN for the initial taps, the weight of
+    each update (states, positions), and the classes.
+    """
+    states, positions = sequences.shape
+    statistics = RunningStatistics.empty(states, taps.count.shape[1])
+    weights = np.ones((states, positions))
+    scores, classes = None, None
+    for position in range(positions):
+        tap = sequences[:, position]
+        active = np.flatnonzero(position >= initial)
+        if len(active):
+            mean, scale = statistics.mean_scale()
+            batch = taps.inputs(tap[active], mean[active], scale[active])
+            probabilities, classes = predict(fitted, batch, np.arange(len(active)))
+            if scores is None:
+                scores = np.full((states, positions, probabilities.shape[1]), np.nan)
+            scores[active, position] = probabilities
+            confidence = probabilities.max(axis=1)
+            weight = np.where(weighted[active], confidence, 1.0)
+            weights[active, position] = np.where(confidence > threshold[active], weight, 0.0)
+        statistics.update(taps.count[tap], taps.mean[tap], taps.m2[tap], weights[:, position])
+    return scores, weights, classes
+
+
+def online_entries(
+    experiment: Experiment,
+    task: dict,
+    settings: "Settings",
+    fitted,
+    transductive: tuple[np.ndarray, np.ndarray],
+) -> list[dict]:
+    """The results of one transfer task of `standardise` for each order, N and online method.
+
+    `transductive` holds the probabilities of all target rows and their classes.
+    """
+    source_name, target_name = DIRECTIONS[task["direction"]]
+    source, target = experiment.domains[source_name], experiment.domains[target_name]
+    model = task["model"]
+    orders = target_orders(experiment, task)
+    taps = cnn_taps(experiment, target) if model == "cnn" else feature_taps(experiment.matrix[target])
+    position = np.full(len(experiment.y), -1)
+    position[target] = np.arange(len(target))
+    states = [
+        (order, first, method, threshold)
+        for order in ORDERS
+        for first in settings.online_taps
+        if first < len(target)
+        for method, threshold in (
+            *(("confident", t) for t in settings.online_thresholds),
+            # With the threshold 0, every tap updates, with a weight equal to its confidence.
+            *(("confident_weighted", t) for t in (0.0, *settings.online_thresholds)),
+        )
+    ]
+    if not states:
+        return []
+    online_scores, weights, online_classes = online_adaptation(
+        fitted,
+        taps,
+        np.stack([position[orders[order]] for order, *_ in states]),
+        np.array([first for _, first, _, _ in states]),
+        np.array([threshold for *_, threshold in states]),
+        np.array([method == "confident_weighted" for _, _, method, _ in states]),
+    )
+
+    entries = []
+
+    def add(order, first, method, threshold, rows, scores, classes, update_fraction):
+        entry = {"order": order, "taps": str(first), "method": method, "threshold": threshold}
+        entry["update_fraction"] = update_fraction
+        entry.update(scores_accuracy(scores, classes, rows, experiment.y, experiment.pairs, outside=experiment.outside))
+        entries.append({**entry, **stored_scores(rows, scores, classes)})
+
+    for order in ORDERS:
+        for first in (n for n in settings.online_taps if n < len(target)):
+            rows = later_rows(orders[order], first)
+            all_scores, classes = transductive
+            add(order, first, "transductive", None, rows, all_scores[position[rows]], classes, None)
+            for method, causal, fraction in (("initial", first, 0.0), ("running", "all", 1.0)):
+                inputs = model_inputs(experiment, model, "standardise", source, target, causal, orders[order])
+                add(order, first, method, None, rows, *predict(fitted, inputs, rows), fraction)
+    for state, (order, first, method, threshold) in enumerate(states):
+        sequence = orders[order]
+        later = np.argsort(sequence[first:], kind="stable")  # the row order of `later_rows`
+        add(
+            order,
+            first,
+            method,
+            threshold,
+            sequence[first:][later],
+            online_scores[state, first:][later],
+            online_classes,
+            float((weights[state, first:] > 0).mean()),
+        )
+    return entries
+
+
 def draw_calibration(
     target: np.ndarray, y: np.ndarray, point: np.ndarray, shots: int, generator: np.random.Generator
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -545,6 +788,8 @@ class Settings:
     causal_taps: tuple = CAUSAL_TAPS
     cnn_width: float = 1.0
     cnn_learning_rate: float = 0.01
+    online_taps: tuple[int, ...] = ()  # empty: no online adaptation
+    online_thresholds: tuple[float, ...] = ONLINE_THRESHOLDS
 
 
 def fit_sklearn(
@@ -720,6 +965,10 @@ def transfer_task(experiment: Experiment, task: dict, settings: Settings) -> dic
                 }
             )
 
+    online = {}
+    if settings.online_taps and transform == "standardise":
+        online["online"] = online_entries(experiment, task, settings, fitted, (scores, classes))
+
     few_shot = []
     for count in settings.shots:
         calibration, test = draw_calibration(
@@ -760,6 +1009,7 @@ def transfer_task(experiment: Experiment, task: dict, settings: Settings) -> dic
         **stored_scores(target, scores, classes),
         "later": later,
         "causal": causal,
+        **online,
         "few_shot": few_shot,
     }
 
@@ -934,7 +1184,7 @@ def read_units(output: Path) -> list[dict]:
         unit = read_unit(path)
         if unit is None:
             continue
-        for entry in [unit, *unit.get("causal", []), *unit.get("few_shot", [])]:
+        for entry in [unit, *unit.get("causal", []), *unit.get("online", []), *unit.get("few_shot", [])]:
             entry.pop("rows", None)
             entry.pop("scores", None)
         units.append(unit)
@@ -1177,6 +1427,55 @@ def causal_section(transfer, later, causal, setup: dict) -> list[str]:
     return lines
 
 
+def online_table(units: list[dict]):
+    """The online results of the units as one pandas data frame."""
+    import pandas as pd
+
+    identity = ("boards", "direction", "model", "draw")
+    return pd.DataFrame([{**{k: u[k] for k in identity}, **entry} for u in units for entry in u.get("online", [])])
+
+
+def online_section(online, setup: dict) -> list[str]:
+    if online.empty:
+        return []
+    lines = [
+        "### Online adaptation",
+        "",
+        (
+            "The target statistics start from the first N taps of an order. `confident`: a later tap updates them only "
+            "if its highest class probability is more than the threshold. `weighted`: the update has the weight of "
+            "that probability. `running`: every tap updates them. `first N taps only`: no update. `Used` is the "
+            "mean percentage of the taps after the first N that update the statistics. All rows of one order and N "
+            "have the same test taps."
+        ),
+        "",
+    ]
+    for direction in [d for d in DIRECTIONS if d in set(online.direction)]:
+        rows = []
+        part = where(online, direction=direction)
+        for model in [m for m in MODELS if m in set(part.model)]:
+            for order, taps in ((order, str(taps)) for order in ORDERS for taps in setup["online_taps"]):
+                same = where(part, model=model, order=order, taps=taps)
+                for method, title in ONLINE_METHODS.items():
+                    chosen = where(same, method=method)
+                    if chosen.empty:
+                        continue
+                    thresholds = sorted(set(chosen.threshold.dropna())) or [None]
+                    for threshold in thresholds:
+                        values = chosen if threshold is None else chosen[chosen.threshold == threshold]
+                        used = values.update_fraction.dropna()
+                        rows.append(
+                            [model, order, taps, str(int(values.n_test.iloc[0])), title]
+                            + ["-" if threshold is None else f"{threshold:g}"]
+                            + ["-" if not len(used) else f"{100 * used.astype(float).mean():.0f}"]
+                            + [mean_std(values[m]) for m in METRICS]
+                        )
+        header = ["Model", "Order", "N", "Test taps", "Statistics", "Threshold", "Used"]
+        header += [METRIC_TITLES[m] for m in METRICS]
+        lines += [f"#### {direction}", "", markdown_table(header, rows), ""]
+    return lines
+
+
 def few_shot_section(boards: str, transfer, few_shot, setup: dict, figure: str) -> list[str]:
     if few_shot.empty:
         return []
@@ -1228,12 +1527,16 @@ def write_report(output: Path) -> Path:
     """Write `report.md`, the CSV tables and the figures from the unit files of `output`."""
     output = Path(output)
     setup = json.loads((output / "setup.json").read_text())
-    frames = tables(read_units(output))
+    units = read_units(output)
+    frames = tables(units)
+    online = online_table(units)
     transfer = frames[0]
     if transfer.empty:
         raise ValueError(f"no transfer result under {output / 'units'}")
     for name, frame in zip(("transfer", "later", "causal", "few_shot", "reference"), frames):
         frame.to_csv(output / f"{name}.csv", index=False)
+    if not online.empty:
+        online.to_csv(output / "online.csv", index=False)
     models = [m for m in MODELS if m in set(transfer.model)]
     lines = report_introduction(setup, models)
     for boards in [b for b in setup["boards"] if b in set(transfer.boards)]:
@@ -1250,6 +1553,7 @@ def write_report(output: Path) -> Path:
         figure = f"few_shot_{boards}.png"
         lines += transfer_section(boards, transfer, reference, setup)
         lines += causal_section(transfer, later, causal, setup)
+        lines += online_section(where(online, boards=boards), setup)
         lines += few_shot_section(boards, transfer, few_shot, setup, figure)
         if not few_shot.empty:
             plot_few_shot(few_shot, transfer, reference, boards, setup, output / figure)
@@ -1261,6 +1565,11 @@ def write_report(output: Path) -> Path:
         "- `causal.csv`: one row per board set, direction, model, draw and N;",
         "- `few_shot.csv`: one row per board set, direction, method, model, draw, k and calibration;",
         "- `reference.csv`: one row per board set, domain, model, seed and fold of the in-session reference;",
+        *(
+            ["- `online.csv`: one row per board set, direction, model, draw, order, N, method and threshold;"]
+            if not online.empty
+            else []
+        ),
         "- `units/`: one JSON file per task, with the scores of each scored tap;",
         "- `taps-<boards>.json`: the metadata of the rows of the scores;",
         "- `setup.json`: the options of the run.",
@@ -1305,6 +1614,13 @@ def board_sets(text: str) -> tuple[str, ...]:
     return values
 
 
+def thresholds(text: str) -> tuple[float, ...]:
+    values = numbers(float)(text)
+    if not all(v < 1 for v in values):
+        raise argparse.ArgumentTypeError(f"a threshold must be less than 1, not {text!r}")
+    return values
+
+
 def causal_taps(text: str) -> tuple:
     """Comma-separated positive numbers and `all`."""
     parts = [v.strip() for v in text.split(",")]
@@ -1325,6 +1641,14 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--reference-seeds", type=int, help="seeds of the in-session reference (default 3, quick 1)")
     parser.add_argument(
         "--causal-taps", type=causal_taps, default=CAUSAL_TAPS, help="taps of the causal statistics (8,16,32,64,all)"
+    )
+    parser.add_argument("--online", action="store_true", help="add the online adaptation of `standardise`")
+    parser.add_argument("--online-taps", type=numbers(int), default=ONLINE_TAPS, help="initial taps (8,16)")
+    parser.add_argument(
+        "--online-thresholds",
+        type=thresholds,
+        default=ONLINE_THRESHOLDS,
+        help="confidence thresholds (0.3,0.5,0.7,0.9)",
     )
     parser.add_argument("--models", type=names(MODELS), default=MODELS, help="comma-separated: rf, logreg, cnn")
     parser.add_argument("--cnn-width", type=float, default=1.0, help="width of the cnn (default 1)")
@@ -1365,6 +1689,8 @@ def check_setup(output: Path, setup: dict) -> None:
             "cnn_learning_rate",
             "cnn_epochs",
             "exclude_guided",
+            "online_taps",
+            "online_thresholds",
             "inner_folds",
             "outer_folds",
         )
@@ -1435,6 +1761,9 @@ def main(argv: list[str] | None = None) -> int:
         "domain_taps": {b: {name: len(rows) for name, rows in e.domains.items()} for b, e in experiments.items()},
         "notes": notes,
     }
+    if arguments.online:
+        setup["online_taps"] = list(arguments.online_taps)
+        setup["online_thresholds"] = list(arguments.online_thresholds)
     try:
         check_setup(output, setup)
     except ValueError as error:
@@ -1458,6 +1787,8 @@ def main(argv: list[str] | None = None) -> int:
         arguments.causal_taps,
         arguments.cnn_width,
         arguments.cnn_learning_rate,
+        arguments.online_taps if arguments.online else (),
+        arguments.online_thresholds,
     )
     failed = run_tasks(tasks, arguments.workers, (experiments, settings, output))
     seconds = [u["seconds"] for u in read_units(output)]

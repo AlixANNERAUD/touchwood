@@ -448,3 +448,193 @@ def test_a_small_cnn_run_calibrates_with_weights_and_the_head(transfer, tmp_path
 def test_report_only_without_setup_returns_error(transfer, tmp_path, capsys):
     assert transfer.main(["--report-only", "--output", str(tmp_path / "missing")]) == 2
     assert "cannot write the report" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- online adaptation
+
+
+def test_the_running_statistics_equal_the_history_statistics(transfer):
+    generator = np.random.default_rng(5)
+    values = generator.normal(size=(25, 7, 3)) * [1.0, 300.0, 0.0] + [0.0, 4000.0, 4.1]
+    values[3, :, 0] = np.nan
+    expected_mean, expected_scale = transfer.history_statistics(values, np.arange(25))
+    count, mean, m2 = transfer.tap_statistics(values)
+    statistics = transfer.RunningStatistics.empty(1, 3)
+    for tap in range(25):
+        running_mean, running_scale = statistics.mean_scale()
+        np.testing.assert_allclose(running_mean[0], expected_mean[tap], rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(running_scale[0], expected_scale[tap], rtol=1e-9)
+        statistics.update(count[[tap]], mean[[tap]], m2[[tap]], np.ones(1))
+    # The weight 0 does not change the state.
+    state = [part.copy() for part in (statistics.count, statistics.mean, statistics.m2)]
+    statistics.update(count[[0]] + 5.0, mean[[0]] + 100.0, m2[[0]] + 100.0, np.zeros(1))
+    for before, after in zip(state, (statistics.count, statistics.mean, statistics.m2)):
+        np.testing.assert_array_equal(after, before)
+
+
+class RecordingModel:
+    """Two classes. The confidence is 0.9 if the first input is positive, else 0.6. It records its inputs."""
+
+    classes_ = np.array([0, 1])
+
+    def __init__(self):
+        self.inputs = []
+
+    def predict_proba(self, inputs):
+        self.inputs.append(inputs.copy())
+        confidence = np.where(inputs[:, 0] > 0, 0.9, 0.6)
+        return np.column_stack([confidence, 1 - confidence])
+
+
+def run_online(transfer, matrix, threshold, initial=4, weighted=False):
+    """One state on the rows of `matrix` in order: the model inputs of the later taps, and the weights."""
+    model = RecordingModel()
+    _, weights, _ = transfer.online_adaptation(
+        model,
+        transfer.feature_taps(matrix),
+        np.arange(len(matrix))[None],
+        np.array([initial]),
+        np.array([threshold]),
+        np.array([weighted]),
+    )
+    return np.concatenate(model.inputs), weights[0]
+
+
+def test_a_rejected_tap_does_not_change_the_online_statistics(transfer):
+    matrix = np.random.default_rng(6).normal(size=(30, 2))
+    inputs, weights = run_online(transfer, matrix, 0.7)
+    rejected = np.flatnonzero(weights == 0)
+    accepted = np.flatnonzero(weights[4:] > 0) + 4
+    assert len(rejected) and len(accepted)
+    assert (weights[:4] == 1).all() and rejected.min() >= 4
+    # The second column does not change the confidence. It changes the statistics only through an accepted tap.
+    for tap, kept in ((rejected[0], True), (accepted[0], False)):
+        changed = matrix.copy()
+        changed[tap, 1] += 50.0
+        changed_inputs, changed_weights = run_online(transfer, changed, 0.7)
+        np.testing.assert_array_equal(changed_weights, weights)
+        # Inputs row i is the tap i + 4.
+        later = np.arange(tap - 3, len(inputs))
+        assert np.array_equal(changed_inputs[later], inputs[later]) == kept
+    # A weighted update counts with the confidence.
+    _, weighted = run_online(transfer, matrix, 0.7, weighted=True)
+    assert set(np.round(weighted, 3)) == {0.0, 0.9, 1.0}
+    # No confidence passes a high threshold: the statistics stay those of the initial taps.
+    inputs, weights = run_online(transfer, matrix, 0.95)
+    assert (weights[4:] == 0).all()
+    mean, scale = transfer.history_statistics(matrix[:, None, :], transfer.history_counts(len(matrix), 4))
+    np.testing.assert_allclose(inputs, ((matrix - mean) / scale)[4:])
+
+
+def fitted_logreg(transfer, experiment):
+    source = experiment.domains["session1"]
+    matrix = transfer.standardise_per_domain(experiment.matrix, [source])
+    return transfer.fit_sklearn(matrix, experiment.y, "logreg", {"C": 1.0}, source, 0)
+
+
+def test_the_online_adaptation_with_threshold_0_equals_the_running_statistics(transfer):
+    experiment = small_experiment(transfer)
+    source, target = experiment.domains["session1"], experiment.domains["session2"]
+    fitted = fitted_logreg(transfer, experiment)
+    order = np.random.default_rng(7).permutation(len(target))
+    scores, weights, _ = transfer.online_adaptation(
+        fitted,
+        transfer.feature_taps(experiment.matrix[target]),
+        order[None],
+        np.array([8]),
+        np.array([0.0]),
+        np.array([False]),
+    )
+    assert (weights == 1).all() and np.isnan(scores[0, :8]).all()
+    running = transfer.causal_matrix(experiment.matrix, source, target[order], "all")
+    np.testing.assert_allclose(scores[0, 8:], fitted.predict_proba(running[target[order[8:]]]), atol=1e-9)
+
+
+def test_no_later_tap_changes_an_online_prediction(transfer):
+    experiment = small_experiment(transfer)
+    target = experiment.domains["session2"]
+    fitted = fitted_logreg(transfer, experiment)
+    # Two states in different orders, with and without weights.
+    sequences = np.stack([np.arange(len(target)), np.arange(len(target))[::-1]])
+
+    def run(matrix):
+        return transfer.online_adaptation(
+            fitted,
+            transfer.feature_taps(matrix),
+            sequences,
+            np.array([8, 16]),
+            np.array([0.5, 0.3]),
+            np.array([False, True]),
+        )[:2]
+
+    matrix = experiment.matrix[target]
+    scores, weights = run(matrix)
+    assert 0 < (weights[0, 8:] > 0).mean() < 1
+    for state in range(2):
+        changed = matrix.copy()
+        changed[sequences[state, 100:]] += np.random.default_rng(8).normal(20.0, 5.0, size=changed[100:].shape)
+        changed_scores, changed_weights = run(changed)
+        np.testing.assert_array_equal(changed_scores[state, :100], scores[state, :100])
+        np.testing.assert_array_equal(changed_weights[state, :100], weights[state, :100])
+        assert not np.array_equal(changed_scores[state, 100:], scores[state, 100:])
+
+
+def test_the_online_results_use_no_label_of_the_target(transfer):
+    experiment = small_experiment(transfer)
+    task = {"kind": "transfer", "boards": "ABC", "direction": "session1_to_session2"}
+    task.update(transform="standardise", model="logreg", draw=0)
+    settings = transfer.Settings(S.Plan.quick_plan(), (), (), (), online_taps=(8,), online_thresholds=(0.5,))
+    entries = transfer.transfer_task(experiment, task, settings)["online"]
+    target = experiment.domains["session2"]
+    experiment.y[target] = np.random.default_rng(9).permutation(experiment.y[target])
+    other = transfer.transfer_task(experiment, task, settings)["online"]
+    keys = ("order", "taps", "method", "threshold", "update_fraction", "rows", "scores")
+    assert [{k: e[k] for k in keys} for e in other] == [{k: e[k] for k in keys} for e in entries]
+    assert [e["single"] for e in other] != [e["single"] for e in entries]
+
+
+def test_the_cnn_online_inputs_are_those_of_the_running_statistics(transfer):
+    dataset = cnn_dataset(transfer)
+    experiment = transfer.build_experiment(dataset, with_windows=True)
+    source, target = experiment.domains["session1"], experiment.domains["session2"]
+    order = np.random.default_rng(10).permutation(len(target))
+    expected = transfer.cnn_inputs(experiment, "standardise", experiment.ordered(source), target[order], "all")
+    taps = transfer.cnn_taps(experiment, target)
+    statistics = transfer.RunningStatistics.empty(1, taps.count.shape[1])
+    for position, tap in enumerate(order):
+        batch = taps.inputs(np.array([tap]), *statistics.mean_scale())
+        assert batch.keys() == expected.keys()
+        if position:
+            for name, values in expected.items():
+                np.testing.assert_allclose(batch[name][0], values[target[tap]], rtol=1e-5, atol=1e-5)
+        statistics.update(taps.count[[tap]], taps.mean[[tap]], taps.m2[[tap]], np.ones(1))
+
+
+def test_a_small_online_run_writes_the_report(transfer, tmp_path):
+    experiments = {"ABC": small_experiment(transfer)}
+    settings = transfer.Settings(S.Plan.quick_plan(), (1,), (1.0,), (8,), online_taps=(8, 16), online_thresholds=(0.5,))
+    tasks = transfer.build_tasks(
+        experiments,
+        settings.plan,
+        directions=("session1_to_session2",),
+        transforms=("standardise",),
+        models=("logreg",),
+        draws=1,
+        reference_seeds=0,
+    )
+    assert transfer.run_tasks(tasks, 1, (experiments, settings, tmp_path), log=lambda _: None) == []
+    (tmp_path / "setup.json").write_text(
+        json.dumps(small_setup(online_taps=[8, 16], online_thresholds=[0.5], draws=1, shots=[1], weights=[1.0]))
+    )
+    report = transfer.write_report(tmp_path).read_text()
+    assert "### Online adaptation" in report and "confident, weighted" in report
+    lines = (tmp_path / "online.csv").read_text().splitlines()
+    # 2 orders x 2 N x (transductive, initial, running, confident 0.5, weighted 0 and 0.5).
+    assert len(lines) == 1 + 2 * 2 * 6
+
+
+def test_the_online_options_are_off_by_default(transfer):
+    arguments = transfer.parse_arguments(["--output", "x"])
+    assert not arguments.online and arguments.online_taps == (8, 16)
+    with pytest.raises(SystemExit):
+        transfer.parse_arguments(["--output", "x", "--online", "--online-thresholds", "1.5"])
