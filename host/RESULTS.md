@@ -112,6 +112,16 @@ Speed on the cluster: the PyTorch fits are 1.1 to 1.6 times faster than the Kera
 
 Sweep `run4-torch-wider` (the same configurations, `cnn` only, widths 2, 3 and 4, learning rates 0.01 and 0.02): +0.2 +/- 0.6 points over widths 1 to 2. The inner folds chose widths 2, 3 and 4 about equally often, and the fits took 1.6 times longer. A width above 2 gives no gain.
 
+Smaller widths with the dead band (sweeps `run8-width-0.5`, `run8-width-1` and `run8-width-1.5`): one fixed width each, learning rate 0.01, the options and folds of `run5-double-tap`. Difference to width 2, mean +/- standard error over the 6 configurations, with the number of configurations where the smaller width is better:
+
+| Width | Single | Double | Band, single | Band, double | Band, double, 5 % rejected |
+|---|---|---|---|---|---|
+| 1.5 | -0.4 +/- 1.0 (3 of 6) | -0.1 +/- 1.0 (3 of 6) | -1.3 +/- 0.8 (2 of 6) | -1.0 +/- 0.5 (0 of 6) | -0.7 +/- 0.5 (1 of 6) |
+| 1 | -0.6 +/- 0.7 (3 of 6) | -0.3 +/- 0.8 (3 of 6) | -0.4 +/- 0.5 (2 of 6) | -0.2 +/- 0.3 (2 of 6) | -0.1 +/- 0.2 (2 of 6) |
+| 0.5 | -2.4 +/- 0.8 (0 of 6) | -1.6 +/- 0.9 (1 of 6) | -2.6 +/- 0.7 (0 of 6) | -1.4 +/- 0.6 (0 of 6) | -0.8 +/- 0.6 (1 of 6) |
+
+Width 1 gives 98.3 % with the band and double taps (width 2: 98.6 %), and 99.5 % with 5 % rejected (width 2: 99.6 %). The differences are in the noise. The audio encoder at width 1 needs about a quarter of the operations of width 2: 0.75 million against 2.7 million multiply-accumulate operations for each board and tap (calculated from the layer sizes, with a window of 800 samples). Width 1 is therefore the better choice for the board. Width 1.5 is lower than width 1 in this run, so the differences between widths 1 and 2 are mostly noise. Width 0.5 loses 1.4 points with the band.
+
 ### Size on the board
 
 The int8 export of the PyTorch CNN (`scripts/export_torch_cnn.py`) uses only operators that the firmware runtime supports: `CONV_2D`, `DEPTHWISE_CONV_2D`, `AVERAGE_POOL_2D`, `RESHAPE`, `FULLY_CONNECTED` and `SOFTMAX`. The firmware must enable the features `op-depthwise-conv-2d` and `op-reshape`.
@@ -138,6 +148,8 @@ Keras variants, compared with `run2` on the same folds:
 | `cnn_hybrid_aug` (data augmentation) | +0.3 +/- 0.5 | +0.9 +/- 0.6 |
 | `cnn_points` (training on the 16 x 8 points) | -13.2 | -9.2 |
 | `cnn_hybrid_points` | -13.0 | -15.0 |
+
+PyTorch `cnn_aug` (data augmentation, width 2, sweep `run8-cnn-aug`, the options and folds of `run5-double-tap`): -0.4 +/- 0.4 points double, and 0.0 +/- 0.2 with the band and double taps. Augmentation gives no gain.
 
 Screwdriver-handle taps as extra training data (`--train-extra-conditions`): no effect on rf, logreg or cnn (changes from -1.3 to +0.2 points).
 
