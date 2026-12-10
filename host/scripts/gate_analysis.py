@@ -4,7 +4,8 @@ The detector is `touchwood.taps.detect_onsets`, which `scripts/record.py` also u
 during the recording. This script runs it on each continuous take that has a labels CSV, and matches
 its detections to the labelled taps, one to one, within 30 ms.
 
-    uv run python scripts/gate_analysis.py [--data data/raw] [--output <directory>] [--include-noise]
+    uv run python scripts/gate_analysis.py --output <directory> [--data data/raw] [--include-noise]
+        [--imu-reference floor|labeller]
 
 It writes to `--output`:
 
@@ -22,7 +23,14 @@ Levels:
   `--imu-reference floor` (default): the median of the RMS values of the 100 ms segments in the 2 s
   before the event. `--imu-reference labeller`: the RMS in [-300, -50] ms, as
   `scripts/label_sequence.py` computes it. This window can contain the response to the previous tap.
-  Thus a detection shortly after a tap gets a low level. A device can compute both references.
+  Thus a detection shortly after a tap gets a low level. A device can compute both IMU references.
+  A device cannot compute the microphone reference while it records, because it is the median of the
+  whole take.
+
+Limits: the labeller accepts a tap only if its microphone level reaches 25, 35 or 40 dB, with the
+same level as this script, and, for some taps, if the IMU level reaches 12 dB. A real tap below these
+levels has no label, so it counts as a false detection, never as a missed tap. Thus the missed taps
+of a microphone gate at 25 dB or more, and of an IMU gate, are biased low.
 
 Gates (they apply to the detections of the detector, and the 0.25 s refractory period of the
 detector stays unchanged):
@@ -665,7 +673,7 @@ def missed_rows(takes: list[TakeResult]) -> list[dict]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--data", type=Path, default=Path(__file__).resolve().parents[1] / "data" / "raw")
-    parser.add_argument("--output", type=Path, default=Path.home() / ".cache/touchwood-scratch/gating")
+    parser.add_argument("--output", type=Path, required=True, help="folder of the tables and CSV files")
     parser.add_argument("--include-noise", action="store_true", help="also analyse the noise_* takes (no taps)")
     parser.add_argument(
         "--imu-reference", choices=sorted(IMU_REFERENCES), default="floor", help="noise reference of the IMU level"
