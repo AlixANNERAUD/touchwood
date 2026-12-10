@@ -147,7 +147,7 @@ Zone predictions on the 337 test taps: nanoglia agrees with LiteRT on 337 taps a
 float model on 325 taps. LiteRT also agrees with the float model on 325 taps.
 
 nanoglia is bit-exact with the builtin kernels of LiteRT on the two encoders. In the head,
-the second `FULLY_CONNECTED` differs by one step on a few values. These values are within
+the second `FULLY_CONNECTED` differs by one step on one value. These values are within
 0.002 step of a rounding tie, and both runtimes are within one step of the exact rounding.
 Thus the builtin `FULLY_CONNECTED` of LiteRT and CMSIS-NN round these near-ties differently.
 `SOFTMAX` turns them into one output value that differs by one step. No zone changes.

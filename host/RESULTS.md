@@ -150,16 +150,17 @@ The int8 export of the PyTorch CNN (`scripts/export_torch_cnn.py`) uses only ope
 
 Measured on one fit with the nanoglia parity check (`scripts/nanoglia_parity.py`, see `README.md`): `ABCD-both-time-4x2-cnn`, width 2, seed 0, fold 0. The float fit is 75.1 % correct on its 337 test taps (cluster job 3456258). The parity check compares outputs, not accuracy. The arena values come from the portable C kernels of CMSIS-NN on the PC, not from the board.
 
-| Part | `.tflite` size | Total arena (graph block and tensor arena) | Exact int8 outputs, nanoglia against LiteRT |
+| Part | `.tflite` size | Total arena (graph block and tensor arena) | Exact int8 outputs, nanoglia against the builtin kernels of LiteRT |
 |---|---|---|---|
-| `audio_encoder` | 36800 B | 30591 B | 97.4 %, maximum difference 1 step |
-| `imu_encoder` | 8568 B | 5679 B | 98.4 %, maximum difference 1 step |
-| `head` | 10048 B | 1295 B | 100 % |
+| `audio_encoder` | 36800 B | 30591 B | 100 % |
+| `imu_encoder` | 8568 B | 5679 B | 100 % |
+| `head` | 10048 B | 1295 B | 2695 of 2696, maximum difference 1 step |
 
 - The three parts together are 55416 B of flash.
 - The firmware reserves 8 KiB for the graph and one execution context. The audio encoder needs about 30 KB, so the reservation must grow before the CNN can run on the board.
-- The one-step differences come from the int8 convolutions: CMSIS-NN and the LiteRT reference round the requantisation differently. The head is bit-exact.
-- The zone prediction of nanoglia agrees with LiteRT on 336 of 337 taps. Against the float model, nanoglia agrees on 325 taps and LiteRT on 324 taps. The int8 quantisation changes the zone of 12 to 13 taps (about 4 %). The runtime difference changes 1 more tap at most. The accuracy of the int8 model on the board is not measured yet.
+- The reference is the LiteRT interpreter with its builtin kernels (`BUILTIN_WITHOUT_DEFAULT_DELEGATES`). By default, the LiteRT interpreter applies the XNNPACK delegate, which requantises with one rounding instead of two. Against XNNPACK, nanoglia differs by 1 step on 2.6 % of the audio encoder outputs and 1.6 % of the IMU encoder outputs.
+- In the head, the second `FULLY_CONNECTED` differs by 1 step on 1 of 2696 values, near a rounding tie. No zone changes.
+- The zone prediction of nanoglia agrees with the builtin kernels on 337 of 337 taps, and with XNNPACK on 336. Against the float model, nanoglia and the builtin kernels agree on 325 taps, XNNPACK on 324. The int8 quantisation changes the zone of 12 to 13 taps (about 4 %). The runtime difference changes 1 more tap at most. The accuracy of the int8 model on the board is not measured yet.
 
 #### Accuracy of the int8 model
 
@@ -170,7 +171,7 @@ Measured on one fit with the nanoglia parity check (`scripts/nanoglia_parity.py`
 | 1 | 81.8 / 81.7 | 84.3 / 84.0 | 96.6 / 96.3 | 98.3 / 98.2 | 99.5 / 99.4 |
 | 2 | 82.4 / 82.4 | 84.6 / 84.5 | 97.0 / 96.8 | 98.6 / 98.5 | 99.6 / 99.4 |
 
-The band columns use the dead band of 10 cm (see "Dead band between the zones"). The mean loss of the int8 model is 0.3 points or less. In one configuration it is 1.0 point (ABD-both, width 1, double tap: 82.7 to 81.7). The loss is computed with LiteRT on the PC, not with nanoglia on the board.
+The band columns use the dead band of 10 cm (see "Dead band between the zones"). The mean loss of the int8 model is 0.3 points or less. In one configuration it is 1.0 point (ABD-both, width 1, double tap: 82.7 to 81.7). The loss is computed with the XNNPACK delegate of LiteRT on the PC. nanoglia gives the encoder outputs of the builtin kernels and almost the same head outputs, so the loss on the board can differ by a few taps. On the width-1 fit below (one fold), nanoglia and XNNPACK give the same count of correct zones.
 
 Size of width 1, measured on `ABCD-both-time-4x2-cnn`, seed 0, fold 0:
 
@@ -180,7 +181,7 @@ Size of width 1, measured on `ABCD-both-time-4x2-cnn`, seed 0, fold 0:
 | `imu_encoder` | 6360 B | 3695 B |
 | `head` | 10048 B | 1295 B |
 
-The three parts together are 36936 B of flash. On this fit, nanoglia and LiteRT predict another zone for 6 of the 337 taps, against 1 tap at width 2. The head output differs by up to 4 steps on 4 values, and the head was bit-exact at width 2. The cause is not known yet.
+The three parts together are 36936 B of flash. On this fit, nanoglia agrees with the builtin kernels of LiteRT on 337 of 337 zones and with XNNPACK on 331. The encoders are bit-exact with the builtin kernels. At width 1, one depthwise convolution of the audio encoder amplifies a 1-step difference at its input to 26 steps, so the rounding of XNNPACK changes more zones than at width 2. The 6 taps change zone but not the accuracy: nanoglia, the builtin kernels and XNNPACK agree with the float model on 311 taps each, and give 251 correct zones (float model: 257).
 
 ### Variants
 
@@ -487,6 +488,6 @@ Limits: the labeller accepts a tap only at microphone levels of at least 25 to 4
 
 - A new session to test the design: boards mounted again, natural double taps, calibration taps at the start.
 - A model that estimates the position, to reject taps in the dead band on the device.
-- The cause of the zone differences between nanoglia and LiteRT at width 1 (6 of 337 taps on one fit).
+- int8 scores of the sweep with the builtin kernels of LiteRT, so that they match the outputs of nanoglia (exact on the encoders).
 - A tap detector that ignores the low-frequency ringing, or applies the gate before the refractory period, to recover the missed taps.
 - The CNN in the firmware: a larger arena, the operator features, the running standardisation, and the rejection of taps in the dead band or with low confidence.
