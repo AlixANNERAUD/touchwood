@@ -27,6 +27,7 @@ IMU_RATE_HZ = 952.0  # nominal sampling rate of the IMU
 IMU_BAND_EDGES_HZ = (2.0, 20.0, 50.0, 100.0, 200.0, 470.0)
 IMU_FEATURES = IMU_AXES * (2 + len(IMU_BAND_EDGES_HZ) - 1)
 EPSILON = 1e-9
+TIME_DIFFERENCE_NORMALISATIONS = ("none", "per-tap", "both")
 
 
 def prepare(raw: dict, boards: tuple[str, ...], use_imu: bool, imu_scale: float = 1.0) -> dict:
@@ -145,3 +146,33 @@ def time_differences(times: dict[str, np.ndarray], boards: tuple[str, ...]) -> n
     """
     first = np.asarray(times[boards[0]], dtype=np.float64)
     return np.column_stack([np.asarray(times[b], dtype=np.float64) - first for b in boards[1:]])
+
+
+def normalise_per_tap(differences: np.ndarray) -> np.ndarray:
+    """Arrival times of each tap, standardised across the boards of that tap.
+
+    `differences` is the result of `time_differences`. The result has one column for each board: the
+    difference of the first board is zero, and it is part of the vector. Each row then has mean 0 and
+    standard deviation 1. A common factor on the differences of a tap, for example a change of the wave
+    speed, does not change its row. The choice of the first board does not change the values either.
+    A tap with a missing time has NaN in its full row.
+
+    Without the zero of the first board, three boards would give two components, and their standardised
+    values would keep only the sign of their difference. Xiao et al. 2025 (arXiv 2501.18393) also keep
+    the zero of the reference sensor in the vector.
+    """
+    differences = np.asarray(differences, dtype=np.float64)
+    times = np.column_stack([np.zeros(len(differences)), differences])
+    centred = times - times.mean(axis=1, keepdims=True)
+    return centred / (times.std(axis=1, keepdims=True) + EPSILON)
+
+
+def time_inputs(differences: np.ndarray, normalisation: str) -> np.ndarray:
+    """The time columns of the models: the raw differences (ms), their per-tap normalisation, or both."""
+    if normalisation == "none":
+        return differences
+    if normalisation == "per-tap":
+        return normalise_per_tap(differences)
+    if normalisation == "both":
+        return np.column_stack([differences, normalise_per_tap(differences)])
+    raise ValueError(f"unknown time-difference normalisation: {normalisation}")

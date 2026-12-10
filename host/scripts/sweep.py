@@ -50,6 +50,7 @@ from pathlib import Path
 import numpy as np
 
 from touchwood import sweep as S
+from touchwood.features import TIME_DIFFERENCE_NORMALISATIONS
 
 HOST = Path(__file__).resolve().parents[1]
 
@@ -190,6 +191,13 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="request configurations with, without or both (default both) time differences",
     )
     parser.add_argument(
+        "--time-difference-normalisation",
+        choices=TIME_DIFFERENCE_NORMALISATIONS,
+        default="none",
+        help="per-tap: standardise the arrival times of each tap across its boards; both: raw and per-tap values "
+        "(default none)",
+    )
+    parser.add_argument(
         "--skip-missing",
         action="store_true",
         help="leave out the requested configurations that the data cannot support, instead of stopping",
@@ -322,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
             test_session=plan.test_session,
             test_condition=plan.test_condition,
             board_subsets=arguments.boards,
+            time_difference_normalisation=arguments.time_difference_normalisation,
         )
     except (ValueError, FileNotFoundError) as error:
         print(error, file=sys.stderr)

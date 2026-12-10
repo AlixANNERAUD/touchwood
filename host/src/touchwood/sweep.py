@@ -50,7 +50,16 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import LinearSVC
 
-from .features import AUDIO_LEN, IMU_LEN, LOGE_SCALE, audio_features, imu_features, prepare, time_differences
+from .features import (
+    AUDIO_LEN,
+    IMU_LEN,
+    LOGE_SCALE,
+    audio_features,
+    imu_features,
+    prepare,
+    time_differences,
+    time_inputs,
+)
 from .taps import CONFIDENCE_LEVELS, confidence_mask
 
 if TYPE_CHECKING:
@@ -215,10 +224,15 @@ class Configuration:
     zones: tuple[int, int]
     model: str
     train_fraction: float = 1.0
+    # One of `features.TIME_DIFFERENCE_NORMALISATIONS`. Always "none" without time differences.
+    time_difference_normalisation: str = "none"
 
     @property
     def key(self) -> str:
         time_part = "time" if self.time_differences else "notime"
+        if self.time_difference_normalisation != "none":
+            # No hyphen: a hyphen separates the parts of the key.
+            time_part += "_" + self.time_difference_normalisation.replace("-", "_")
         base = f"{''.join(self.boards)}-{self.sensors}-{time_part}-{self.zones[0]}x{self.zones[1]}-{self.model}"
         return base if self.train_fraction == 1.0 else f"{base}-fraction{self.train_fraction:g}"
 
@@ -383,6 +397,7 @@ def build_grid(
     test_session: str | None = None,
     test_condition: str | None = None,
     board_subsets: tuple[tuple[str, ...], ...] | None = None,
+    time_difference_normalisation: str = "none",
 ) -> Grid:
     """Every configuration that was requested and that the data allows, and why the others are left out.
 
@@ -460,7 +475,10 @@ def build_grid(
                 if reason:
                     grid.excluded[reason] = grid.excluded.get(reason, 0) + 1
                 else:
-                    grid.configurations.append(Configuration(subset, sensor, with_time, zone_grid, model, fraction))
+                    normalisation = time_difference_normalisation if with_time else "none"
+                    grid.configurations.append(
+                        Configuration(subset, sensor, with_time, zone_grid, model, fraction, normalisation)
+                    )
     return grid
 
 
@@ -960,9 +978,11 @@ class ConfigurationData:
         self.grouping = "tap" if points_per_zone <= 1 else "point"
         self.groups = np.arange(dataset.taps) if self.grouping == "tap" else dataset.point
         blocks = handcrafted_blocks(configuration, dataset.audio, dataset.imu)
-        self.time = None
+        self.time = None  # The time columns of the models.
+        self.differences = None  # The time differences in ms, before the per-tap normalisation.
         if configuration.time_differences:
-            self.time = time_differences(dataset.times, configuration.boards)
+            self.differences = time_differences(dataset.times, configuration.boards)
+            self.time = time_inputs(self.differences, configuration.time_difference_normalisation)
             blocks.append(self.time)
         self.matrix = np.hstack(blocks)
         # The blocks above without the time differences.
@@ -1297,14 +1317,21 @@ def cnn_model_inputs(windows: dict, configuration: Configuration, imu_scale: flo
     return {f"imu_{b}": (windows[f"imu_{b}"].astype(np.float32) / imu_scale)[:, None, :, :] for b in boards}
 
 
-def scaled_time(data: ConfigurationData, train: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
-    """Time differences standardised with the training taps, and the standard deviation of each column (ms)."""
+def scaled_time(
+    data: ConfigurationData, train: np.ndarray, columns: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Time columns standardised with the training taps, and the standard deviation of each column.
+
+    `columns` replaces the values to standardise (default `data.time`). The statistics always come from
+    `data.time`. The standard deviation of a raw time difference is in ms.
+    """
     if data.time is None:
         return None
     mean = np.nan_to_num(np.nanmean(data.time[train], axis=0))
     std = np.nan_to_num(np.nanstd(data.time[train], axis=0))
     std = np.where(std > 0, std, 1.0)
-    return np.nan_to_num((data.time - mean) / std).astype(np.float32), std
+    columns = data.time if columns is None else columns
+    return np.nan_to_num((columns - mean) / std).astype(np.float32), std
 
 
 def scaled_handcrafted(data: ConfigurationData, train: np.ndarray, features: np.ndarray | None = None) -> np.ndarray:
@@ -1342,9 +1369,10 @@ def augment_cnn_inputs(
        so the gain moves `loge_<board>`. On the IMU, the gain scales the window minus its mean
        (gravity and offsets stay as they are).
     3. Noise: white noise at a random signal-to-noise ratio (`AUGMENT_NOISE_SNR_DB`), per axis on the IMU.
-    4. Time differences: Gaussian jitter of `AUGMENT_TIME_JITTER_MS`. It is independent of the onset
-       shift by design. The shift models an error of the window position of up to 2 ms; carried into the
-       time differences (standard deviation about 1 ms on the first session), it would hide them.
+    4. Time differences: Gaussian jitter of `AUGMENT_TIME_JITTER_MS`, before the per-tap normalisation. It is
+       independent of the onset shift by design. The shift models an error of the window position of up
+       to 2 ms; carried into the time differences (standard deviation about 1 ms on the first session), it
+       would hide them.
 
     The synthetic dataset has no margin, so it gets no onset shift.
     """
@@ -1405,8 +1433,12 @@ def augment_cnn_inputs(
     time = scaled_time(data, train)
     if time is not None:
         scaled, std = time
-        jitter = rng.normal(0.0, AUGMENT_TIME_JITTER_MS, (len(rows), scaled.shape[1])) / std
-        batch["time"] = (scaled[rows] + jitter).astype(np.float32)
+        jitter = rng.normal(0.0, AUGMENT_TIME_JITTER_MS, (len(rows), data.differences.shape[1]))
+        if configuration.time_difference_normalisation == "none":
+            batch["time"] = (scaled[rows] + jitter / std).astype(np.float32)
+        else:  # The jitter is in ms, so it goes on the differences before the normalisation.
+            columns = time_inputs(data.differences[rows] + jitter, configuration.time_difference_normalisation)
+            batch["time"] = scaled_time(data, train, columns)[0]
     return batch
 
 

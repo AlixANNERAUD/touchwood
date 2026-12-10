@@ -9,6 +9,7 @@ A **configuration** is:
 - a nonempty subset of the recorded boards (15 subsets for four boards);
 - the sensors: microphone, IMU, or both;
 - the time differences between the boards: with or without (subsets of 2 boards or more only);
+- the time-difference normalisation: none (default), per tap or both (option `--time-difference-normalisation`, see "Time-difference normalisation");
 - the zone grid: 4 x 2 (default), 8 x 4 or 16 x 8 (option `--zones`);
 - the model (see "Models");
 - the training fraction: 1 (default) or less (option `--train-fractions`, see "Learning curve").
@@ -42,6 +43,29 @@ The CNN uses PyTorch by default. Use `--cnn-backend keras` for a comparison or t
 Use `--cnn-widths 1,1.5,2 --cnn-learning-rates 0.003,0.01` to replace both lists for every CNN model. You can also replace one list. The default widths are 0.5 and 1.0, or 0.5 with `--quick`. The default learning rates are 0.001 and 0.003 in both modes. Each result records the grid in `cnn_grid`. The sweep checks the grid of existing CNN results when you resume. The summary requires the same grid in all CNN results that it merges. Older files use the default grid for their mode.
 
 `riemann` uses, for each board, the covariance matrix of a time-delay embedding of the microphone window (8 lags, so 8 x 8) and the covariance matrix of the 6 axes of the IMU window (6 x 6). It removes the mean of each window first. No covariance crosses two boards or two sensors. The shrinkage is very small (1e-6), with the diagonal of the matrix as its target: the eigenvalues of the audio matrices go down to a few millionths of their mean, and a larger shrinkage would erase them. A reference matrix, the log-Euclidean mean of the training taps of each fit, maps each matrix to a vector: the upper triangle of `log(R^-1/2 C R^-1/2)` (the tangent space at `R`). The vectors and the time differences then go to logistic regression.
+
+### Time-difference normalisation
+
+`--time-difference-normalisation` changes the time columns of every model that uses time differences: the handcrafted models, `riemann` and the scalar inputs of the CNN models.
+
+| Value | Time columns for N boards |
+|---|---|
+| `none` (default) | the N - 1 differences in ms to the first board |
+| `per-tap` | N values: the arrival times of one tap, standardised across its boards |
+| `both` | the N - 1 differences, then the N per-tap values |
+
+The per-tap vector holds the zero of the first board and the N - 1 differences. The sweep subtracts the mean of this vector and divides by its standard deviation (plus 1e-9). So a common factor on all differences of a tap, for example a change of the wave speed, does not change the values. The choice of the first board does not change them either. Xiao et al. 2025 (arXiv 2501.18393) also normalise a vector with the zero of the reference sensor.
+
+Limitations:
+
+- The normalisation removes the size of the differences. `both` keeps it.
+- With 3 boards, the 3 values of a tap have 1 degree of freedom. With 4 boards, they have 2.
+- With 2 boards, the values only give the sign of the difference.
+- A tap with a missing time has no per-tap values. The models fill them like missing differences.
+
+The models still standardise each column over the training taps after this step (`rf` needs no standardisation). The augmentation adds its time jitter in ms, before the normalisation.
+
+The option is part of the unit key: `time` becomes `time_per_tap` or `time_both`. So runs with different values can use the same output folder. Configurations without time differences do not change. `summary.md` shows each normalisation on its own rows and a paired comparison with `none`. `double_tap_analysis.py` shows each configuration on its own, but its mean rows include every configuration of a model. Give it one normalisation at a time.
 
 ### Learning curve
 
@@ -216,7 +240,7 @@ sbatch cluster/sweep.slurm --data data/raw --output ~/sweep/run1
 
 The job uses 2 nodes with 192 cores each. Each node runs one shard of the work list with 192 worker processes. Each worker uses one thread. The job asks for 3500 MB per CPU, 672 GB per node (see "Memory"). Every option after the script name goes to `sweep.py`. Add `--zones 4x2,8x4,16x8` to test more zone grids.
 
-A later job on the same `--output` folder can add work: more `--seeds`, `--models`, `--zones`, `--sensors`, `--time-differences` or `--train-fractions`. These are part of the unit key. Keep `--data`, `--outer-folds`, `--inner-folds`, `--cnn-backend`, `--cnn-epochs` and `--quick` unchanged when you resume. They change the results for the same unit keys.
+A later job on the same `--output` folder can add work: more `--seeds`, `--models`, `--zones`, `--sensors`, `--time-differences`, `--time-difference-normalisation` or `--train-fractions`. These are part of the unit key. Keep `--data`, `--outer-folds`, `--inner-folds`, `--cnn-backend`, `--cnn-epochs` and `--quick` unchanged when you resume. They change the results for the same unit keys.
 
 The account allows 1 running job per user. A job array does not help. Do not submit a second job while one runs.
 

@@ -12,7 +12,8 @@ Files written to `--output` (default: the first result folder):
 - `summary.md`: the best configurations, the comparison tables and the learning curve. They use only
   the complete configurations (all outer folds and seeds done). The incomplete ones stay in
   `configurations.csv` with `complete` false. The rankings and the comparisons use the training
-  fraction 1 only. The learning curve compares the fractions. The held-out tables compare
+  fraction 1 only. The learning curve compares the fractions. If the results use a per-tap time-difference
+  normalisation, the tables keep each normalisation on its own rows and compare it with the raw differences. The held-out tables compare
   session and condition results with outer-fold results for matching configurations.
   The double-tap table compares single-tap and double-tap scores on the same taps.
 
@@ -32,7 +33,8 @@ import pandas as pd
 from touchwood.sweep import recorded_cnn_backend, recorded_cnn_grid, tap_selection_options
 
 METRICS = ("accuracy", "balanced_accuracy")
-KEYS = ["zones", "model", "boards", "sensors", "time_differences", "train_fraction"]
+NORMALISATION = "time_difference_normalisation"
+KEYS = ["zones", "model", "boards", "sensors", "time_differences", NORMALISATION, "train_fraction"]
 SESSION_KEYS = ["train_sessions", "test_session"]
 EVALUATION_KEYS = [*SESSION_KEYS, "test_condition"]
 TOP = 15
@@ -73,6 +75,7 @@ def read_units(folders: list[Path]) -> pd.DataFrame:
                     "n_boards": len(configuration["boards"]),
                     "sensors": configuration["sensors"],
                     "time_differences": bool(configuration["time_differences"]),
+                    NORMALISATION: configuration.get(NORMALISATION, "none"),
                     "seed": result["seed"],
                     "fold": result["fold"],
                     "outer_folds": result["outer_folds"],
@@ -178,6 +181,11 @@ def per_configuration(units: pd.DataFrame) -> pd.DataFrame:
     return table.sort_values(["zones", "accuracy_mean"], ascending=[True, False]).reset_index(drop=True)
 
 
+def comparison_keys(table: pd.DataFrame, *keys: str) -> list[str]:
+    """`keys`, plus the time-difference normalisation if a row uses one, so that a table does not mix them."""
+    return [*keys, NORMALISATION] if (table[NORMALISATION] != "none").any() else list(keys)
+
+
 def factor_table(configurations: pd.DataFrame, factor: str) -> pd.DataFrame:
     """For each zone grid, model and level of `factor`: the best and the mean configuration accuracy.
 
@@ -185,9 +193,10 @@ def factor_table(configurations: pd.DataFrame, factor: str) -> pd.DataFrame:
     "what can this level reach". The mean is over all configurations of that level (every
     combination of the other factors), so it answers "what does this level do on average".
     """
-    grouped = configurations.groupby(["zones", "model", factor])["accuracy_mean"]
+    keys = comparison_keys(configurations, "zones", "model")
+    grouped = configurations.groupby([*keys, factor])["accuracy_mean"]
     table = grouped.agg(best="max", mean="mean", configurations="size").reset_index()
-    wide = table.pivot(index=["zones", "model"], columns=factor, values=["best", "mean"]).round(3)
+    wide = table.pivot(index=keys, columns=factor, values=["best", "mean"]).round(3)
     if factor == "time_differences":
         wide = wide.rename(columns={False: "without", True: "with"})
     if factor == "sensors":
@@ -197,15 +206,16 @@ def factor_table(configurations: pd.DataFrame, factor: str) -> pd.DataFrame:
 
 def time_pairs(configurations: pd.DataFrame) -> pd.DataFrame:
     """Paired comparison: the same configuration with and without time differences (two boards or more)."""
-    keys = [k for k in KEYS if k != "time_differences"]
+    keys = [k for k in KEYS if k not in ("time_differences", NORMALISATION)]
     multi = configurations[configurations["n_boards"] >= 2]
-    on = multi[multi["time_differences"]].set_index(keys)["accuracy_mean"]
-    off = multi[~multi["time_differences"]].set_index(keys)["accuracy_mean"]
-    pairs = pd.concat({"with": on, "without": off}, axis=1).dropna()
+    on = multi[multi["time_differences"]][[*keys, NORMALISATION, "accuracy_mean"]]
+    off = multi[~multi["time_differences"]][[*keys, "accuracy_mean"]]
+    pairs = on.merge(off, on=keys, suffixes=("_with", "_without"))
+    pairs = pairs.rename(columns={"accuracy_mean_with": "with", "accuracy_mean_without": "without"})
     if pairs.empty:
         return pairs
     pairs["difference"] = pairs["with"] - pairs["without"]
-    grouped = pairs.groupby(["zones", "model"])["difference"]
+    grouped = pairs.groupby(comparison_keys(pairs, "zones", "model"))["difference"]
     return grouped.agg(pairs="size", mean_difference="mean", wins=lambda d: int((d > 0).sum())).round(3)
 
 
@@ -220,8 +230,23 @@ def augmentation_pairs(
     if pairs.empty:
         return pairs
     pairs["difference"] = pairs[augmented_model] - pairs[base_model]
-    grouped = pairs.groupby(["zones"])["difference"]
+    pairs = pairs.reset_index()
+    grouped = pairs.groupby(comparison_keys(pairs, "zones"))["difference"]
     return grouped.agg(pairs="size", mean_difference="mean", wins=lambda d: int((d > 0).sum())).round(3)
+
+
+def normalisation_pairs(configurations: pd.DataFrame) -> pd.DataFrame:
+    """Paired comparison of each time-difference normalisation with the raw time differences."""
+    keys = [k for k in KEYS if k != NORMALISATION]
+    timed = configurations[configurations["time_differences"]]
+    raw = timed[timed[NORMALISATION] == "none"][[*keys, "accuracy_mean"]]
+    other = timed[timed[NORMALISATION] != "none"][[*keys, NORMALISATION, "accuracy_mean"]]
+    pairs = other.merge(raw, on=keys, suffixes=("", "_none"))
+    if pairs.empty:
+        return pairs
+    pairs["difference"] = pairs["accuracy_mean"] - pairs["accuracy_mean_none"]
+    grouped = pairs.groupby(["zones", "model", NORMALISATION])["difference"]
+    return grouped.agg(pairs="size", mean_difference="mean", wins=lambda d: int((d > 0).sum())).reset_index().round(3)
 
 
 def learning_curve(units: pd.DataFrame, configurations: pd.DataFrame) -> pd.DataFrame:
@@ -242,14 +267,15 @@ def learning_curve(units: pd.DataFrame, configurations: pd.DataFrame) -> pd.Data
     )
     complete = complete.join(training, on=KEYS).join(by_tap, on=KEYS)
     configuration = ["boards", "sensors", "time_differences"]
+    groups = comparison_keys(complete, "zones", "model")
     tables = []
-    for _, group in complete.groupby(["zones", "model"]):
+    for _, group in complete.groupby(groups):
         fractions = group["train_fraction"].nunique()
         if not (group["train_fraction"] < 1.0).any():
             continue
         common = group[group.groupby(configuration)["train_fraction"].transform("nunique") == fractions]
         tables.append(
-            common.groupby(["zones", "model", "train_fraction"])
+            common.groupby([*groups, "train_fraction"])
             .agg(
                 configurations=("accuracy_mean", "size"),
                 n_train_mean=("n_train_mean", "mean"),
@@ -270,7 +296,7 @@ def held_out_table(configurations: pd.DataFrame, kind: str) -> pd.DataFrame:
     cross = complete[complete[test_field] != ""]
     baseline = complete[within_folds(complete)][KEYS + ["accuracy_mean"]]
     paired = cross.merge(baseline, on=KEYS, suffixes=("", "_within"))
-    groups = (SESSION_KEYS if kind == "session" else [test_field]) + ["zones", "model"]
+    groups = (SESSION_KEYS if kind == "session" else [test_field]) + comparison_keys(cross, "zones", "model")
     all_results = cross.groupby(groups).agg(
         configurations=("accuracy_mean", "size"),
         cross_best=("accuracy_mean", "max"),
@@ -345,13 +371,28 @@ def held_out_block(units: pd.DataFrame, configurations: pd.DataFrame, kind: str)
     return lines
 
 
+def normalisation_block(configurations: pd.DataFrame, title: str) -> list[str]:
+    """The paired comparison of the time-difference normalisations, if the results have one."""
+    table = normalisation_pairs(configurations)
+    if table.empty:
+        return []
+    lines = [
+        "",
+        f"## {title}",
+        "",
+        "Same configuration, with a per-tap normalisation and with the raw differences.",
+        "",
+    ]
+    return lines + table_block(table)
+
+
 def double_tap_block(configurations: pd.DataFrame) -> list[str]:
     """Compare single and paired scores over the same taps of each complete configuration."""
     scored = configurations[configurations["complete"] & (configurations["scored_pairs"] > 0)]
     if scored.empty:
         return []
     table = (
-        scored.groupby(["zones", "model", "train_fraction", "test_session", "test_condition"])
+        scored.groupby(comparison_keys(scored, "zones", "model") + ["train_fraction", "test_session", "test_condition"])
         .agg(
             configurations=("scored_pairs", "size"),
             scored_pairs=("scored_pairs", "sum"),
@@ -381,6 +422,10 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
         + held_out_block(units, configurations, "condition")
         + double_tap_block(configurations)
     )
+    complete_held_out = configurations[configurations["complete"] & ~within_folds(configurations)]
+    for (kind, name), group in complete_held_out.groupby(["test_session", "test_condition"]):
+        title = f"Time-difference normalisation, paired, held out {kind or name}"
+        extra_sections += normalisation_block(group, title)
     reduced = int((~(configurations["train_fraction"] == 1.0)).sum())
     incomplete = int((~configurations["complete"]).sum())
     lines = ["# Sweep summary", ""]
@@ -419,7 +464,8 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
         lines += ["", SEEN_SQUARE_CAVEAT]
     for zones, group in complete.groupby("zones", sort=False):
         lines += ["", f"## Zone grid {zones}: best {TOP} complete configurations", ""]
-        columns = ["zones", "model", "boards", "sensors", "time_differences", "units", "accuracy_mean", "accuracy_std"]
+        columns = comparison_keys(complete, "zones", "model") + ["boards", "sensors", "time_differences", "units"]
+        columns += ["accuracy_mean", "accuracy_std"]
         columns += ["balanced_accuracy_mean"]
         lines += table_block(group.head(TOP)[columns].round(3))
     comparisons = [
@@ -445,6 +491,7 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
         "",
     ]
     lines += table_block(time_pairs(complete))
+    lines += normalisation_block(complete, "Time-difference normalisation, paired")
     lines += [
         "",
         "## CNN augmentation, paired",
