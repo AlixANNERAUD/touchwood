@@ -413,6 +413,22 @@ A device cannot use the taps of the future. The causal standardisation uses the 
 - In random order, 8 taps bring the CNN to 3 to 4 points of the transductive result. rf needs about 64 taps for the same difference.
 - Thus a calibration that asks for a few taps spread over all the zones gives the statistics. The running statistics can then continue to update.
 
+## Tap detection
+
+Experiment `scripts/gate_analysis.py`: the energy detector of the recordings (`detect_onsets`, 15 dB, refractory period 0.25 s) on the labelled continuous takes, with detections matched one to one to the labelled taps within 30 ms. An event is the detections of boards A, B and C within 30 ms. Board D is not used, because session 1 has no board D. The microphone level is the 300 Hz high-pass level in dB above the median of the take. Each gate is chosen on one session and tested on the other.
+
+| False / missed events | No gate | Microphone level at least 40 dB |
+|---|---|---|
+| Session 1 (256 taps) | 104 / 79 | 4 / 79 |
+| Session 2 (1754 taps) | 265 / 148 | 33 / 151 |
+
+- With an IMU noise floor from the 2 s before the event, both sessions choose a microphone level of at least 40 dB and no IMU gate. An IMU gate gives no consistent gain over it.
+- The labeller measures the IMU noise from 300 to 50 ms before the event. This window can contain the previous tap, and then the IMU gate looks better than it is. On session 1, the gate "microphone at least 15 dB and IMU at least 15 dB on 2 boards" gives 8 false and 79 missed events with this window, and 52 false and 85 missed events with the 2 s noise floor. Without a gate: 104 and 79.
+- Most missed taps come from the refractory period. Mostly, a false detection starts it, 0.13 to 0.14 s before the tap (medians of the two sessions). On session 2, 136 of the 765 missed board taps come after a previous tap less than 0.25 s before. The false detection has its energy mainly below 300 Hz. The table ringing is a probable source, but the analysis does not prove it. The gates act after the refractory period, so no gate recovers these taps.
+- In the noise takes of session 2, the 40 dB gate keeps 0 of 70 events for speech and 15 of 78 for objects that are put down or moved.
+
+Limits: the labeller accepts a tap only at microphone levels of at least 25 to 40 dB. A weak tap, and a strong tap on the shared clock (session 2), also need an IMU level of at least 12 dB on one board. A real tap below these levels has no label, so the missed taps of these gates are biased low. The microphone reference is the median of the whole take, which a device cannot compute while it records.
+
 ## Conclusions
 
 - Use the 4 x 2 grid with double taps, three boards and time differences. Two boards (for example AB) are possible, with about 2 points less.
@@ -425,4 +441,5 @@ A device cannot use the taps of the future. The causal standardisation uses the 
 - A new session to test the design: boards mounted again, natural double taps, calibration taps at the start.
 - A model that estimates the position, to reject taps in the dead band on the device.
 - The cause of the zone differences between nanoglia and LiteRT at width 1 (6 of 337 taps on one fit).
+- A tap detector that ignores the low-frequency ringing, or applies the gate before the refractory period, to recover the missed taps.
 - The CNN in the firmware: a larger arena, the operator features, the running standardisation, and the rejection of taps in the dead band or with low confidence.
