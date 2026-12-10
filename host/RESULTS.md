@@ -120,7 +120,20 @@ Smaller widths with the dead band (sweeps `run8-width-0.5`, `run8-width-1` and `
 | 1 | -0.6 +/- 0.7 (3 of 6) | -0.3 +/- 0.8 (3 of 6) | -0.4 +/- 0.5 (2 of 6) | -0.2 +/- 0.3 (2 of 6) | -0.1 +/- 0.2 (2 of 6) |
 | 0.5 | -2.4 +/- 0.8 (0 of 6) | -1.6 +/- 0.9 (1 of 6) | -2.6 +/- 0.7 (0 of 6) | -1.4 +/- 0.6 (0 of 6) | -0.8 +/- 0.6 (1 of 6) |
 
-Width 1 gives 98.3 % with the band and double taps (width 2: 98.6 %), and 99.5 % with 5 % rejected (width 2: 99.6 %). The differences are in the noise. The audio encoder at width 1 needs about 28 % of the operations of width 2: 0.75 million against 2.7 million multiply-accumulate operations for each board and tap (calculated from the layer sizes, with a window of 800 samples). The accuracy difference is in the noise, so the operation count decides: width 1 is the better choice for the board. Width 1.5 is lower than width 1 in this run, so the differences between widths 1 and 2 are mostly noise. Width 0.5 loses 1.4 points with the band.
+Width 1 gives 98.3 % with the band and double taps (width 2: 98.6 %), and 99.5 % with 5 % rejected (width 2: 99.6 %). The differences are in the noise. The audio encoder at width 1 needs about 28 % of the operations of width 2: 0.75 million against 2.7 million multiply-accumulate operations for each board and tap (calculated from the layer sizes, with a window of 800 samples). In these 6 configurations, the accuracy difference is in the noise. With four boards, the operation count therefore decides: width 1 is the better choice. With two or three boards, the board subsets below show a loss of about 1 point for width 1. Width 1.5 is lower than width 1 in this run, so the differences between widths 1 and 2 are mostly noise. Width 0.5 loses 1.4 points with the band.
+
+The sweeps `run10-width-1-lr-0.003` and `run10-width-1-lr-0.02` test width 1 with other learning rates, with the same options and folds. Difference to width 1 with learning rate 0.01: 0.003 gives -0.5 +/- 0.6 points with the band and double taps (-0.5 +/- 0.3 with 5 % rejected), and 0.02 gives -0.8 +/- 0.7 (-0.6 +/- 0.3). The learning rate 0.01 stays the best.
+
+Width 1 on every board subset (sweep `run10-boards-width-1`: the options of `run6-boards`, 4 x 2 only, `cnn` width 1, learning rate 0.01). For each subset, the time option with the higher single-tap accuracy is kept, as in the board count section. Mean over the subsets of each size, width 1 with width 2 (`run6-boards`) in brackets:
+
+| Boards | Band, double | Band, double, 5 % rejected |
+|---|---|---|
+| 1 | 88.9 (89.5) | 91.2 (91.3) |
+| 2 | 94.6 (95.4) | 96.3 (97.1) |
+| 3 | 97.1 (98.1) | 99.0 (99.4) |
+| 4 | 99.4 (99.3) | 99.9 (99.9) |
+
+Over the 15 subsets, width 1 is 0.7 points lower with the band and double taps, and 0.5 points lower with 5 % rejected. Width 2 is better in 10 of the 15 subsets. The difference of a single subset goes from -3.5 (BD) to +2.7 (CD) points, so one subset alone does not show a clear difference. With four boards, the two widths are equal. With two or three boards, width 2 can be better by about 1 point. These values come from other runs and a different selection of the time option than the table of the 6 configurations above, so the four-board values are not the same.
 
 ### Size on the board
 
