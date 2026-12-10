@@ -161,6 +161,27 @@ Measured on one fit with the nanoglia parity check (`scripts/nanoglia_parity.py`
 - The one-step differences come from the int8 convolutions: CMSIS-NN and the LiteRT reference round the requantisation differently. The head is bit-exact.
 - The zone prediction of nanoglia agrees with LiteRT on 336 of 337 taps. Against the float model, nanoglia agrees on 325 taps and LiteRT on 324 taps. The int8 quantisation changes the zone of 12 to 13 taps (about 4 %). The runtime difference changes 1 more tap at most. The accuracy of the int8 model on the board is not measured yet.
 
+#### Accuracy of the int8 model
+
+`--save-fits` keeps each CNN fit of the sweep. `scripts/export_sweep_fits.py` exports each fit to int8 LiteRT, with the fit taps of the same fold as calibration data, and scores it on the test taps of the fold. Run5 options, 6 configurations, 3 seeds, 5 folds (run9). Mean of the 6 configurations, float / int8:
+
+| Width | Single | Double | Band single | Band double | Band double, 5 % rejected |
+|---|---|---|---|---|---|
+| 1 | 81.8 / 81.7 | 84.3 / 84.0 | 96.6 / 96.3 | 98.3 / 98.2 | 99.5 / 99.4 |
+| 2 | 82.4 / 82.4 | 84.6 / 84.5 | 97.0 / 96.8 | 98.6 / 98.5 | 99.6 / 99.4 |
+
+The band columns use the dead band of 10 cm (see "Dead band between the zones"). The mean loss of the int8 model is 0.3 points or less. In one configuration it is 1.0 point (ABD-both, width 1, double tap: 82.7 to 81.7). The loss is computed with LiteRT on the PC, not with nanoglia on the board.
+
+Size of width 1, measured on `ABCD-both-time-4x2-cnn`, seed 0, fold 0:
+
+| Part | `.tflite` size | Total arena |
+|---|---|---|
+| `audio_encoder` | 20528 B | 16511 B |
+| `imu_encoder` | 6360 B | 3695 B |
+| `head` | 10048 B | 1295 B |
+
+The three parts together are 36936 B of flash. On this fit, nanoglia and LiteRT predict another zone for 6 of the 337 taps, against 1 tap at width 2. The head output differs by up to 4 steps on 4 values, and the head was bit-exact at width 2. The cause is not known yet.
+
 ### Variants
 
 Keras variants, compared with `run2` on the same folds:
@@ -246,6 +267,15 @@ A band of 10 cm on each side of each internal border (20 cm wide) gives about 98
 The `riemann` model, with the same options and folds (sweep `run7-riemann`, mean of the same 6 configurations), gives 76.2 single and 79.7 double with no band. With the 10 cm band, it gives 93.2 single and 97.2 double, and 98.7 double with 5 % rejected. With the 10 cm band and double taps, `riemann` is 0.7 to 1.5 points below the other models on average, and below rf in each of the 6 configurations. `riemann` gives no gain here.
 
 On the 8 x 4 grid, 124 of the 128 test points are 5 cm from an internal border (the 4 corner points are 15 cm from one), so this grid cannot measure a dead band at 8 x 4.
+
+Training without the border taps (`--train-exclude-band 5`, run9) removes from the training data the 68 points that are 5 cm from an internal border. The test taps do not change. Mean of the 6 configurations, all points / without the border points:
+
+| Model | Single | Double | Band single | Band double | Band double, 5 % rejected |
+|---|---|---|---|---|---|
+| rf | 81.7 / 80.8 | 86.0 / 86.2 | 94.7 / 92.5 | 98.7 / 97.5 | 99.6 / 98.7 |
+| cnn, width 2 | 82.4 / 82.5 | 84.6 / 85.3 | 97.0 / 94.0 | 98.6 / 96.1 | 99.6 / 97.7 |
+
+The band accuracy decreases for both models in all 6 configurations. The training set keeps only 48 % of the taps, and the band columns test the same points that the training keeps. Thus the loss probably comes from the smaller training set, not from the border points. A training set of 48 % of the points chosen at random, without the band, would separate the two effects. This run did not do it. Training with all points stays the better choice.
 
 #### Taps in the band
 
@@ -394,5 +424,5 @@ A device cannot use the taps of the future. The causal standardisation uses the 
 
 - A new session to test the design: boards mounted again, natural double taps, calibration taps at the start.
 - A model that estimates the position, to reject taps in the dead band on the device.
-- Training without the points of the dead band.
+- The cause of the zone differences between nanoglia and LiteRT at width 1 (6 of 337 taps on one fit).
 - The CNN in the firmware: a larger arena, the operator features, the running standardisation, and the rejection of taps in the dead band or with low confidence.

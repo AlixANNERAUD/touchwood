@@ -13,7 +13,8 @@ Run the same command again to continue after a stop. A unit with a valid result 
 
 Every process of one sweep must use the same options (data, zones, models, sensors, time
 differences, skip-missing, seeds, folds, test session, training fractions, CNN backend, epochs, quick,
-save-scores, save-fits, train-exclude-band). Only `--shard`, `--workers`, `--units-per-worker`, `--output`, `--stop-after` and `--started-at` may differ.
+save-scores, save-fits, train-exclude-band). Only `--shard`, `--workers`, `--units-per-worker`, `--output`,
+`--stop-after` and `--started-at` may differ.
 
 A requested configuration that the data cannot support (for example the IMU configurations when
 the loader returns no IMU windows) stops the run with a message. Give `--skip-missing` to leave

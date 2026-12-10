@@ -240,6 +240,9 @@ def int8_result(result: dict, float_scores: np.ndarray, int8_scores: np.ndarray)
         if key[3] >= 0:
             pairs[key].append(row)
     pairs = np.asarray([rows for rows in pairs.values() if len(rows) == 2], dtype=int).reshape(-1, 2)
+    # The sweep finds the pairs on the whole data set. A key with more taps there can give a pair here.
+    if len(pairs) != result.get("n_double_tap_pairs", len(pairs)):
+        raise ValueError(f"{result['unit']}: the test taps give another number of double-tap pairs")
     double_tap = {}
     if len(pairs):
         combined = int8_scores[pairs].mean(axis=1).argmax(axis=1)

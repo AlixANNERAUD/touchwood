@@ -5,8 +5,8 @@
 `FITS_DIRECTORY` is the folder of `sweep.py --save-fits`. Each fit is exported to int8 as
 `export_torch_cnn.py` does it, and scored on its own test taps. The script writes one result file
 for each fit under `OUTPUT_DIRECTORY`, in the layout of the sweep output: the sweep result of the unit
-with the int8 test scores, the int8 accuracies and the size of each `.tflite` part. Run the same command again to continue after a
-stop. Run it in the firmware-export environment, one process for each fit.
+with the int8 test scores, the int8 accuracies and the size of each `.tflite` part. Run the same command
+again to continue after a stop. Run it in the firmware-export environment, one process for each fit.
 """
 
 import os

@@ -72,7 +72,7 @@ On the grid 8 x 4 with the fraction 0.5, some zones keep only one point. When su
 - `n_train` counts the remaining taps. Each result file also records `train_exclude_band`. A sweep does not resume a folder with another value.
 - The command stops if the band removes every tap of a zone.
 
-On the 4 x 2 grid, `--train-exclude-band 5` removes the points next to a border: 68 of the 128 points. A corner zone keeps 9 of its 16 points, and a middle zone keeps 6.
+On the 4 x 2 grid, `--train-exclude-band 5` removes the points next to a border: 68 of the 128 points. A corner zone keeps 9 of its 16 points, and a middle zone keeps 6. The check that stops the command covers the outer folds only. On the 4 x 2 grid with a band of 5 cm, an inner fold cannot lose a zone either.
 
 ## Cross-validation
 
