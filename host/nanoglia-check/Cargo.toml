@@ -26,5 +26,6 @@ nanoglia = { version = "0.3", default-features = false, features = [
 
 [features]
 # Requantise with one rounding (`TFLITE_SINGLE_ROUNDING`) instead of the double rounding of
-# TensorFlow Lite Micro.
+# TensorFlow Lite Micro. Diagnostic only: it gives the rounding of the XNNPACK delegate of
+# LiteRT. The firmware does not enable it.
 single-rounding = ["nanoglia/single-rounding"]

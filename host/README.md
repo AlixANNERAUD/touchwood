@@ -149,6 +149,7 @@ float model on 325 taps. LiteRT also agrees with the float model on 325 taps.
 nanoglia is bit-exact with the builtin kernels of LiteRT on the two encoders. In the head,
 the second `FULLY_CONNECTED` differs by one step on a few values. These values are within
 0.002 step of a rounding tie, and both runtimes are within one step of the exact rounding.
+Thus the builtin `FULLY_CONNECTED` of LiteRT and CMSIS-NN round these near-ties differently.
 `SOFTMAX` turns them into one output value that differs by one step. No zone changes.
 
 The default interpreter (XNNPACK) differs from nanoglia. On this fit it changes 1128 of the
@@ -171,7 +172,9 @@ To find the operator that differs, `nanoglia_parity.py` writes the raw inputs to
 `<export>/nanoglia-work/`. Run `nanoglia-check export/audio_encoder.tflite` on the first 800
 bytes of `audio_encoder.input.bin`, with an operator dump directory as fourth argument, and
 compare `op-00-*` with the first operator output of a LiteRT interpreter that uses
-`experimental_preserve_all_tensors`.
+`experimental_preserve_all_tensors` and
+`experimental_op_resolver_type=OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES`. Without
+this resolver, the interpreter applies XNNPACK and shows a one-step difference.
 
 The firmware reserves 8 KiB for the graph and one context (`MEMORY` in
 `firmware/inference/src/main.rs`). The width-2 four-board audio encoder alone needs 30591
