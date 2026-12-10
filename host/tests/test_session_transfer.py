@@ -409,7 +409,7 @@ def test_the_cnn_standardisation_uses_the_statistics_of_each_domain_and_no_later
     ordered = experiment.ordered(target)
     assert ordered.tolist() != target.tolist()  # the early take comes first
     causal = transfer.model_inputs(experiment, "cnn", "standardise", source, target, 16)
-    later = ordered[100:]
+    later = ordered[16:]
     for board in experiment.boards:
         experiment.windows[f"imu_{board}"][later] *= 3.0
         experiment.windows[f"audio_{board}"][later] *= 5.0
@@ -419,6 +419,10 @@ def test_the_cnn_standardisation_uses_the_statistics_of_each_domain_and_no_later
     for name in causal:
         np.testing.assert_array_equal(changed[name][kept], causal[name][kept])
     assert not np.array_equal(changed["time"][later], causal["time"][later])
+    # A later tap uses the statistics of the first 16 taps only.
+    first = experiment.time[ordered[:16]]
+    expected = (experiment.time[later[0]] - np.nanmean(first, axis=0)) / np.nanstd(first, axis=0)
+    np.testing.assert_allclose(changed["time"][later[0]], expected, rtol=1e-6)
 
 
 def test_a_small_cnn_run_calibrates_with_weights_and_the_head(transfer, tmp_path):
