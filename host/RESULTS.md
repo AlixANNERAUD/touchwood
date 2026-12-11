@@ -252,7 +252,7 @@ Sweep with the refined onsets (run15, run5 options), against run5. Accuracy on t
 
 The per-tap values are the arrival times of one tap on its boards, with the zero of the first board, minus their mean, divided by their standard deviation. A common factor on the time differences of a tap, for example a change of the wave speed, does not change them. `per-tap` replaces the time differences with these values. `both` keeps the time differences and adds them. `none` uses the time differences only (see [the cluster instructions](cluster/README.md), section "Time-difference normalisation", also for the limitations).
 
-Sweep `run12-normalisation`: 4 x 2, knuckle taps, sensors `both` and `microphone`, with time differences, rf, logreg and the PyTorch `cnn` with width 1 and learning rate 0.01, 3 seeds. Within session uses the boards ABCD, ABC and ABD (6 configurations for each model). The held-out session uses the boards ABC (2 configurations for each model): the model trains on one session and is tested on the other. Each value in parentheses is the difference to `none` for the same configuration: mean +/- standard error over the configurations.
+Sweep `run12-normalisation`: 4 x 2, knuckle taps, sensors `both` and `microphone`, with time differences, rf, logreg and the PyTorch `cnn` with width 1 and learning rate 0.01, 3 seeds. The within-session runs use the boards ABCD, ABC and ABD (6 configurations for each model). The held-out session uses the boards ABC (2 configurations for each model): the model trains on one session and is tested on the other. Each value in parentheses is the difference to `none` for the same configuration: mean +/- standard error over the configurations.
 
 Double tap:
 
@@ -284,8 +284,8 @@ Double tap outside a dead band of 10 cm (see "Dead band between the zones"):
 
 - Within a session, the normalisation gives no useful gain. rf with `per-tap` loses 1.5 points with double taps, in all 6 configurations. All other differences are between -0.6 and +0.9 points.
 - On a held-out session, most differences are gains of about +1 to +5 points. With double taps, they go from -1.8 (`cnn`, `both`) to +8.3 points (`logreg`, `both`). Each cell has only 2 configuration pairs, and the spread of the CNN is large. Thus these gains are not well established.
-- The held-out runs use no standardisation per domain. This standardisation alone gives +12 to +14 points (see "Session transfer"). No experiment measures whether the per-tap normalisation adds to it.
-- A variant without the reference zero, which ran on the cluster only and is not in the code, normalises the time differences alone. With three boards, its `per-tap` values keep only the sign of one difference. With double taps, rf `per-tap` then loses 7.2 points within a session and about 19 to 21 points on a held-out session. Its `both` differs from `none` by -0.5 to +0.5 points within a session and by -1.2 to +9.1 points on a held-out session.
+- The held-out runs use no standardisation per domain. This standardisation alone gives +7 to +24 points with double taps (rf, logreg and cnn, see "Session transfer"). No experiment measures whether the per-tap normalisation adds to it.
+- A variant without the reference zero, which ran on the cluster only and is not in the code, normalises the time differences alone. With three boards, its `per-tap` values keep only the sign of one difference. With double taps, rf `per-tap` then loses 7.2 points within a session and about 19 to 21 points on a held-out session. Its `both` differs from `none` by -0.3 to +0.5 points within a session and by -1.2 to +9.1 points on a held-out session.
 
 ## Double tap
 

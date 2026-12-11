@@ -54,7 +54,7 @@ Use `--cnn-widths 1,1.5,2 --cnn-learning-rates 0.003,0.01` to replace both lists
 | `per-tap` | N values: the arrival times of one tap, standardised across its boards |
 | `both` | the N - 1 differences, then the N per-tap values |
 
-The per-tap vector holds the zero of the first board and the N - 1 differences. The sweep subtracts the mean of this vector and divides by its standard deviation (plus 1e-9). So a common factor on all differences of a tap, for example a change of the wave speed, does not change the values. The choice of the first board does not change them either. Xiao et al. 2025 (arXiv 2501.18393) also normalise each vector of time differences, but with another formula: they divide it by its Euclidean norm. As they define it, the vector holds the zero of the reference sensor.
+The per-tap vector holds the zero of the first board and the N - 1 differences. The sweep subtracts the mean of this vector and divides by its standard deviation (plus 1e-9). So a common factor on all differences of a tap, for example a change of the wave speed, does not change the values. The choice of the first board does not change them either. Xiao et al. 2025 (arXiv 2501.18393) also normalise each vector of time differences, but with another formula: they divide it by its Euclidean norm. As they define it, the vector holds the zero of the anchor sensor, the sensor that the wave reaches first.
 
 Limitations:
 

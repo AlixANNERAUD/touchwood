@@ -160,7 +160,8 @@ def normalise_per_tap(differences: np.ndarray) -> np.ndarray:
     Without the zero of the first board, three boards would give two components, and their standardised
     values would keep only the sign of their difference. Xiao et al. 2025 (arXiv 2501.18393) also
     normalise each vector of time differences of arrival, but with another formula: they divide it by its
-    Euclidean norm. As they define it, the vector holds the zero of the reference sensor.
+    Euclidean norm. As they define it, the vector holds the zero of the anchor sensor, the sensor that
+    the wave reaches first.
 
     A tap with a very small spread of its differences gets values of the same size as any other tap. Its
     values then come mostly from timing noise.
