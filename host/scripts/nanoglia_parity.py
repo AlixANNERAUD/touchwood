@@ -20,8 +20,7 @@ convolutions requantise with two roundings, like TensorFlow Lite Micro and like 
 kernels of the firmware. The XNNPACK delegate, which the Python interpreter applies by default,
 requantises with one rounding. Its convolution and fully connected outputs differ by one int8
 step on some values, and later layers can amplify this difference. The report gives the zone
-agreement with this default interpreter in the `*_xnnpack` keys, because
-`touchwood.torch_export.predict_int8` uses it.
+agreement with this default interpreter in the `*_xnnpack` keys as a diagnostic.
 """
 
 from __future__ import annotations
@@ -80,16 +79,6 @@ class FixedEncoder:
         return self.outputs_by_input[id(x)]
 
 
-def builtin_interpreter(model_content: bytes):
-    """Return a LiteRT interpreter that runs the builtin kernels without the XNNPACK delegate."""
-    from ai_edge_litert.interpreter import Interpreter, OpResolverType
-
-    return Interpreter(
-        model_content=model_content,
-        experimental_op_resolver_type=OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES,
-    )
-
-
 def load_fit(fit_directory: Path):
     """Load the saved model and its class-to-zone matrix, as `export_saved_fit` does."""
     import torch
@@ -107,7 +96,10 @@ def part_input_rows(model, inputs: dict, parts: dict) -> tuple[dict[str, np.ndar
     from touchwood import torch_export
     from touchwood.export import TFLiteModel
 
-    models = {name: TFLiteModel(content, interpreter_factory=builtin_interpreter) for name, content in parts.items()}
+    models = {
+        name: TFLiteModel(content, interpreter_factory=torch_export.builtin_interpreter)
+        for name, content in parts.items()
+    }
     rows = {}
     for sensor in model.encoders:
         name = f"{sensor}_encoder"
@@ -120,6 +112,19 @@ def part_input_rows(model, inputs: dict, parts: dict) -> tuple[dict[str, np.ndar
 def litert_outputs(model_part, rows: np.ndarray) -> np.ndarray:
     """Run LiteRT on the quantised rows and return the raw output tensors."""
     return np.stack([model_part.run(row[None]) for row in rows])
+
+
+def xnnpack_predict(model, parts: dict[str, bytes], inputs: dict) -> np.ndarray:
+    """Return predictions from the default LiteRT interpreter with XNNPACK."""
+    from ai_edge_litert.interpreter import Interpreter
+
+    from touchwood import torch_export
+    from touchwood.export import TFLiteModel
+
+    models = {name: TFLiteModel(content, interpreter_factory=Interpreter) for name, content in parts.items()}
+    encoders = {name: model for name, model in models.items() if name != "head"}
+    fused = torch_export._fused_inputs(model, inputs, encoders)
+    return models["head"](fused)
 
 
 def compare_arrays(litert: np.ndarray, nanoglia: np.ndarray) -> dict:
@@ -154,7 +159,6 @@ def compare(fit_directory: Path, export_directory: Path, work: Path, binary: Pat
     """Run every part with nanoglia and LiteRT and compare the outputs and the zone predictions."""
     import torch
 
-    from touchwood import torch_export
     from touchwood.torch_cnn import tensor_inputs
 
     torch.set_num_threads(1)
@@ -212,8 +216,8 @@ def compare(fit_directory: Path, export_directory: Path, work: Path, binary: Pat
     head_nanoglia = np.fromfile(head_output_file, dtype=np.int8).reshape(taps, report["parts"]["head"]["output_bytes"])
     nanoglia_scores = models["head"].dequantize(head_nanoglia) @ class_to_zone.numpy()
 
-    # The default interpreter of `predict_int8`, with the XNNPACK delegate.
-    xnnpack_scores = torch_export.predict_int8(model, parts, inputs) @ class_to_zone.numpy()
+    # The default interpreter, with the XNNPACK delegate, is a diagnostic reference only.
+    xnnpack_scores = xnnpack_predict(model, parts, inputs) @ class_to_zone.numpy()
 
     float_zones = float_scores.argmax(dim=1).numpy()
     nanoglia_zones = nanoglia_scores.argmax(axis=1)

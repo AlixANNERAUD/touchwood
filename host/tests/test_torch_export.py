@@ -21,7 +21,7 @@ from touchwood.torch_cnn import TouchwoodCNN, TrainingResult, tensor_inputs
     ("boards", "sensors", "head_width"),
     [(("A", "B"), "both", 106), (("A",), "microphone", 33), (("A",), "imu", 16)],
 )
-def test_split_int8_round_trip(boards, sensors, head_width):
+def test_split_int8_round_trip(boards, sensors, head_width, monkeypatch):
     torch.set_num_threads(1)
     torch.manual_seed(46)
     with_extras = len(boards) > 1
@@ -46,7 +46,18 @@ def test_split_int8_round_trip(boards, sensors, head_width):
         assert tuple(input_detail["shape"]) == expected_shapes[name]
         assert output_detail["shape"][0] == 1
         assert "TRANSPOSE" not in export.check_nanoglia(content, interpreter_factory=Interpreter)
+    created = []
+    real_builtin_interpreter = torch_export.builtin_interpreter
+
+    def recording_builtin_interpreter(*, model_content):
+        interpreter = real_builtin_interpreter(model_content)
+        created.append(interpreter)
+        return interpreter
+
+    monkeypatch.setattr(torch_export, "builtin_interpreter", recording_builtin_interpreter)
     scores = torch_export.predict_int8(model, parts, inputs)
+    assert created
+    assert all(op["op_name"] != "DELEGATE" for interpreter in created for op in interpreter._get_ops_details())
     np.testing.assert_allclose(scores, float_scores, atol=0.025)
     # Quantisation can change the order of nearly tied scores.
     ordered = np.sort(float_scores, axis=1)

@@ -14,16 +14,25 @@ from .export import TFLiteModel, check_nanoglia, ops
 from .torch_cnn import Inputs, TouchwoodCNN, TrainingResult, tensor_inputs
 
 
+def builtin_interpreter(model_content: bytes):
+    """Return a LiteRT interpreter without the default delegates."""
+    from ai_edge_litert.interpreter import Interpreter, OpResolverType
+
+    return Interpreter(
+        model_content=model_content,
+        experimental_op_resolver_type=OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES,
+    )
+
+
 def _export_part(part: nn.Module, samples: np.ndarray) -> bytes:
     import litert_torch
-    from ai_edge_litert.interpreter import Interpreter
     from ai_edge_quantizer import calibrator, quantizer, recipe, recipe_manager
     from ai_edge_quantizer.utils import qsv_utils
 
     with torch.no_grad():
         sample = torch.from_numpy(samples[:1])
         float_model = litert_torch.convert(part, (sample,)).model_content()
-    ((signature, details),) = Interpreter(model_content=float_model).get_signature_list().items()
+    ((signature, details),) = builtin_interpreter(float_model).get_signature_list().items()
     (input_name,) = details["inputs"]
     converter = quantizer.Quantizer(float_model)
     quantisation = recipe.static_wi8_ai8()
@@ -38,7 +47,7 @@ def _export_part(part: nn.Module, samples: np.ndarray) -> bytes:
     if buffer is None:
         raise ValueError("the quantiser returned an empty export")
     converted = bytes(buffer)
-    interpreter = Interpreter(model_content=converted)
+    interpreter = builtin_interpreter(converted)
     for tensor in interpreter.get_input_details() + interpreter.get_output_details():
         if tensor["dtype"] != np.int8 or tensor["shape"][0] != 1:
             raise ValueError("the firmware requires static batch-one int8 inputs and outputs")
@@ -81,15 +90,13 @@ def export_int8(model: TouchwoodCNN, calibration: Inputs, *, calibration_taps: i
     Calibration selects up to `calibration_taps` prepared fit taps with a fixed seed.
     The head sees the quantised encoder outputs, as it does in the firmware.
     """
-    from ai_edge_litert.interpreter import Interpreter
-
     calibration = _calibration_subset(calibration, calibration_taps)
     model.eval()
     encoded = {
         f"{sensor}_encoder": _export_part(part, _encoder_samples(model, calibration, sensor))
         for sensor, part in model.encoders.items()
     }
-    encoders = {name: TFLiteModel(buffer, interpreter_factory=Interpreter) for name, buffer in encoded.items()}
+    encoders = {name: TFLiteModel(buffer, interpreter_factory=builtin_interpreter) for name, buffer in encoded.items()}
     head = nn.Sequential(model.head, nn.Softmax(dim=-1)).eval()
     encoded["head"] = _export_part(head, _fused_inputs(model, calibration, encoders))
     return encoded
@@ -97,12 +104,12 @@ def export_int8(model: TouchwoodCNN, calibration: Inputs, *, calibration_taps: i
 
 def predict_int8(model: TouchwoodCNN, parts: dict[str, bytes], inputs: Inputs) -> np.ndarray:
     """Return class probabilities from the split export."""
-    from ai_edge_litert.interpreter import Interpreter
-
     encoders = {
-        name: TFLiteModel(buffer, interpreter_factory=Interpreter) for name, buffer in parts.items() if name != "head"
+        name: TFLiteModel(buffer, interpreter_factory=builtin_interpreter)
+        for name, buffer in parts.items()
+        if name != "head"
     }
-    head = TFLiteModel(parts["head"], interpreter_factory=Interpreter)
+    head = TFLiteModel(parts["head"], interpreter_factory=builtin_interpreter)
     return head(_fused_inputs(model, inputs, encoders))
 
 
@@ -120,13 +127,18 @@ def _keras_operators(model: TouchwoodCNN, calibration: Inputs) -> dict[str, list
         part = builder(width=model.width)
         fixed = reference.for_export(part, builder, width=model.width)
         reference_operators[f"{sensor}_encoder"] = sorted(
-            ops(to_int8_tflite(fixed, _encoder_samples(model, calibration, sensor)))
+            ops(
+                to_int8_tflite(fixed, _encoder_samples(model, calibration, sensor)),
+                interpreter_factory=builtin_interpreter,
+            )
         )
     head = reference.build_head(model.head[1].in_features, model.head[-1].out_features)
     fixed = reference.for_export(
         head, reference.build_head, in_dim=model.head[1].in_features, n_classes=model.head[-1].out_features
     )
-    reference_operators["head"] = sorted(ops(to_int8_tflite(fixed, head_samples.numpy())))
+    reference_operators["head"] = sorted(
+        ops(to_int8_tflite(fixed, head_samples.numpy()), interpreter_factory=builtin_interpreter)
+    )
     return reference_operators
 
 
@@ -176,8 +188,6 @@ def quantise_saved_fit(
     Returns the split models, their operators, and the float and int8 zone scores of the test taps.
     Calling `torch.set_num_threads` changes the thread count for the whole process.
     """
-    from ai_edge_litert.interpreter import Interpreter
-
     torch.set_num_threads(1)
     fit = torch.load(directory / "fit.pt", weights_only=True, map_location="cpu")
     model = TouchwoodCNN(**fit["construction"]).eval()
@@ -185,7 +195,8 @@ def quantise_saved_fit(
     with np.load(directory / "calibration.npz") as calibration:
         parts = export_int8(model, dict(calibration), calibration_taps=calibration_taps)
     operators = {
-        name: sorted(check_nanoglia(content, interpreter_factory=Interpreter)) for name, content in parts.items()
+        name: sorted(check_nanoglia(content, interpreter_factory=builtin_interpreter))
+        for name, content in parts.items()
     }
     with np.load(directory / "test.npz") as test:
         inputs = dict(test)

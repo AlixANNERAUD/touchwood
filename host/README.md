@@ -104,12 +104,13 @@ steps per part, and the agreement of the final zone predictions. Run it in the e
 environment. It builds the binary with cargo when the binary is missing.
 
 The LiteRT reference of the script runs the builtin kernels without the XNNPACK delegate
-(`OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES`). The Python interpreter of LiteRT applies
-the XNNPACK delegate by default, and `predict_int8` uses this default. The two do not round
-the same way. The builtin convolutions requantise with two roundings, like TensorFlow Lite
-Micro and like the CMSIS-NN kernels of the firmware. XNNPACK requantises with one rounding.
-The report gives the zone agreement with the default interpreter in the keys
-`nanoglia_vs_litert_xnnpack` and `litert_xnnpack_vs_float`.
+(`OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES`). The export and prediction code uses
+the same resolver. The default LiteRT interpreter applies the XNNPACK delegate, and the
+parity script runs it as a diagnostic. The two interpreters do not round the same way. The
+builtin convolutions requantise with two roundings, like TensorFlow Lite Micro and like the
+CMSIS-NN kernels of the firmware. XNNPACK requantises with one rounding. The report gives
+the zone agreement with the default interpreter in the keys `nanoglia_vs_litert_xnnpack` and
+`litert_xnnpack_vs_float`.
 
 ```sh
 PYTHONPATH=src uv run --project firmware-export --group export python scripts/nanoglia_parity.py \

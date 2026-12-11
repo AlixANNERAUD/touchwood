@@ -167,6 +167,8 @@ sbatch cluster/export_sweep_fits.slurm ~/sweep/fits ~/sweep/int8
 
 The int8 folder has the layout of a sweep output. Each file is the result of the float unit, with these changes: `test_scores`, the accuracies and the confusion matrix come from the int8 model. The file also records `quantisation`, `float_accuracy` and `tflite_bytes` (the size of each part). The analysis tools read the folder as they read a sweep output. The script first checks that the reloaded float fit gives the stored float scores, so a misaligned fit fails. It skips the fits that have an int8 result.
 
+The export and prediction code uses the LiteRT builtin kernels without default delegates. This uses the same two-step requantisation as the firmware kernels. The default LiteRT interpreter enables XNNPACK and can produce different int8 values. The nanoglia parity script reports this XNNPACK result separately as a diagnostic.
+
 #### Analysis of the double tap
 
 ```sh
