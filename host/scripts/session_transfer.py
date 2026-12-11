@@ -1449,7 +1449,7 @@ def online_section(online, setup: dict) -> list[str]:
             "if its highest class probability is more than the threshold. `weighted`: the update has the weight of "
             "that probability. `running`: every tap updates them. `first N taps only`: no update. `Used` is the "
             "mean percentage of the taps after the first N that update the statistics. `Weight` is the mean weight of "
-            "these later taps (1 for `running`). A tap with a small weight changes the statistics a little. The "
+            "these later taps (1 for `running`, 0 for `first N taps only`). A tap with a small weight changes the statistics a little. The "
             "probabilities of rf and cnn have different scales, so the same threshold does not select the same "
             "taps for the two models. All rows of one order and N "
             "have the same test taps."
