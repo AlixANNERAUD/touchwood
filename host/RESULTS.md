@@ -414,6 +414,28 @@ A device cannot use the taps of the future. The causal standardisation uses the 
 - In random order, 8 taps bring the CNN to 3 to 4 points of the transductive result. rf needs about 64 taps for the same difference.
 - Thus a calibration that asks for a few taps spread over all the zones gives the statistics. The running statistics can then continue to update.
 
+#### Online update of the statistics
+
+Option `--online` of `scripts/session_transfer.py`. The statistics start from the first N taps of an order. Then each later tap is classified with the statistics of the taps before it, and after that it updates the statistics. The device keeps a count, a mean and a sum of squared deviations for each channel (Welford update). No label is used. `running`: every later tap updates the statistics. `confident t`: only a tap with a highest class probability more than t updates them. Double-tap accuracy on the taps after the first 8, boards ABC, mean of 10 draws. Results in `session-transfer/run3` of the cluster run.
+
+| Direction | Model | Order | First 8 taps only | running | confident 0.5 | confident 0.7 | Transductive |
+|---|---|---|---|---|---|---|---|
+| Session 2 to session 1 | rf | recording | 39.0 | 59.7 | 59.0 | 36.8 | 81.7 |
+| Session 2 to session 1 | rf | random | 69.9 | 80.7 | 79.8 | 73.8 | 81.8 |
+| Session 2 to session 1 | cnn | recording | 48.1 | 70.6 | 70.5 | 69.8 | 76.8 |
+| Session 2 to session 1 | cnn | random | 73.4 | 76.4 | 76.6 | 76.4 | 76.9 |
+| Session 1 to session 2 | rf | random | 58.6 | 70.3 | 60.2 | 52.0 | 70.4 |
+| Late to early passes | rf | recording | 54.7 | 78.3 | 79.7 | 64.3 | 95.8 |
+| Late to early passes | rf | random | 72.2 | 94.9 | 94.8 | 91.7 | 95.9 |
+| Late to early passes | cnn | recording | 61.4 | 94.3 | 94.3 | 94.3 | 95.3 |
+| Late to early passes | cnn | random | 92.0 | 95.1 | 95.2 | 95.2 | 95.1 |
+
+- In random order, the running statistics give almost the transductive result. For rf, the difference is at most about 1 point in the four directions, against 12 to 24 points with the first 8 taps only. For the CNN, the first 8 taps are already within about 3 points of the transductive result.
+- In recording order, rf stays 17 to 22 points below the transductive result in two of the four directions, and 2 to 7 points below in the other two. The takes visit the points row by row, so the running statistics come from a part of the table only. The rf features encode the position directly, so a position-biased mean moves the decision. The CNN loses less: 1 to 2 points within session 2, about 6 points from session 2 to session 1. This explanation agrees with the data, but no experiment tests it directly.
+- A confidence gate gives no consistent gain. For rf in recording order within session 2, the threshold 0.5 gains about 1 point. In other directions, 0.7 loses up to 26 points, and 0.5 loses 10 points from session 1 to session 2 in random order. rf is cautious: its median highest probability is about 0.6, and the few taps above a high threshold come from one or two zones. These taps move the mean toward those zones.
+- The CNN is overconfident: its median highest probability is 0.96, and its lowest is 0.33. The gate accepts almost every tap, so the threshold has almost no effect.
+- Thus the device must update the statistics with every tap, without a confidence gate. A short calibration with taps spread over the zones gives a good start.
+
 ## Rejection on another session
 
 Does confidence rejection work when the model runs on another recording session? Experiment: boards ABC, both sensors, with time differences, 4 x 2, knuckle taps, 3 seeds, `cnn` with width 1 and learning rate 0.01 (sweeps `run13-test-s1`, `run13-test-s2`, `run13-within-s1` and `run13-within-s2`). The threshold on the pair confidence comes from the out-of-fold scores of the cross-validation of the training session alone. It rejects a target share of the pairs there. The same threshold then applies to the held-out session. Analysis: `scripts/rejection_transfer.py`, with all numbers and the figure in `results/rejection-transfer`.
@@ -481,7 +503,7 @@ Limits: the labeller accepts a tap only at microphone levels of at least 25 to 4
 - Use the 4 x 2 grid with double taps, three boards and time differences. Two boards (for example AB) are possible, with about 2 points less.
 - Draw 8 targets with a band of 20 cm between neighbour zones. In one session, this gives about 98.6 % with double taps, and 99.6 % when the least confident pairs ask for a new tap.
 - rf and the PyTorch CNN (width 2) have almost the same accuracy. The CNN is better away from the borders.
-- A new installation needs feature standardisation on its own taps and a short calibration. With the CNN, the statistics of 8 taps in random order give a result 3 to 4 points below that of the statistics of all the taps.
+- A new installation needs feature standardisation on its own taps and a short calibration. With the CNN, the statistics of 8 taps in random order give a result 3 to 4 points below that of the statistics of all the taps. Then every tap updates the statistics, without a confidence gate (see "Online update of the statistics").
 - A rejection threshold from another session does not transfer (see "Rejection on another session").
 
 ## Open work
