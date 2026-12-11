@@ -106,7 +106,7 @@ def test_nanoglia_matches_litert_on_a_tiny_export(parity, tiny_export, tmp_path)
 
 def test_the_litert_reference_runs_without_the_xnnpack_delegate(parity, tiny_export):
     _, export_directory = tiny_export
-    interpreter = parity.builtin_interpreter((export_directory / "audio_encoder.tflite").read_bytes())
+    interpreter = torch_export.builtin_interpreter((export_directory / "audio_encoder.tflite").read_bytes())
     interpreter.allocate_tensors()
     names = [operator["op_name"] for operator in interpreter._get_ops_details()]
     assert names and "DELEGATE" not in names

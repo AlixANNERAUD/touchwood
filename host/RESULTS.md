@@ -171,7 +171,7 @@ Measured on one fit with the nanoglia parity check (`scripts/nanoglia_parity.py`
 | 1 | 81.8 / 81.7 | 84.3 / 84.0 | 96.6 / 96.3 | 98.3 / 98.2 | 99.5 / 99.4 |
 | 2 | 82.4 / 82.4 | 84.6 / 84.5 | 97.0 / 96.8 | 98.6 / 98.5 | 99.6 / 99.4 |
 
-The band columns use the dead band of 10 cm (see "Dead band between the zones"). The mean loss of the int8 model is 0.3 points or less. In one configuration it is 1.0 point (ABD-both, width 1, double tap: 82.7 to 81.7). The loss is computed with the XNNPACK delegate of LiteRT on the PC. nanoglia gives the encoder outputs of the builtin kernels and almost the same head outputs, so the loss on the board can differ by a few taps. On the width-1 fit below (one fold), nanoglia and XNNPACK give the same count of correct zones.
+The band columns use the dead band of 10 cm (see "Dead band between the zones"). The mean loss of the int8 model is 0.3 points or less. In one configuration it is 1.0 point (ABD-both, width 1, double tap: 82.7 to 81.7). These values come from run9, which used the XNNPACK delegate of LiteRT on the PC. The export script now uses the builtin kernels. nanoglia gives the encoder outputs of the builtin kernels and almost the same head outputs, so the loss on the board can differ by a few taps. On the width-1 fit below (one fold), nanoglia and XNNPACK give the same count of correct zones.
 
 Size of width 1, measured on `ABCD-both-time-4x2-cnn`, seed 0, fold 0:
 
@@ -517,6 +517,6 @@ Limits: the labeller accepts a tap only at microphone levels of at least 25 to 4
 
 - A new session to test the design: boards mounted again, natural double taps, calibration taps at the start.
 - A model that estimates the position, to reject taps in the dead band on the device.
-- int8 scores of the sweep with the builtin kernels of LiteRT, so that they match the outputs of nanoglia (exact on the encoders).
+- Run the int8 export of the sweep fits again with the builtin kernels of LiteRT, and update the int8 table.
 - A tap detector that ignores the low-frequency ringing, or applies the gate before the refractory period, to recover the missed taps.
 - The CNN in the firmware: a larger arena, the operator features, the running standardisation, and the rejection of taps in the dead band or with low confidence.

@@ -105,7 +105,7 @@ environment. It builds the binary with cargo when the binary is missing.
 
 The LiteRT reference of the script runs the builtin kernels without the XNNPACK delegate
 (`OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES`). The export and prediction code uses
-the same resolver. The default LiteRT interpreter applies the XNNPACK delegate, and the
+the same resolver. The calibration of the quantiser still uses XNNPACK. The default LiteRT interpreter applies the XNNPACK delegate, and the
 parity script runs it as a diagnostic. The two interpreters do not round the same way. The
 builtin convolutions requantise with two roundings, like TensorFlow Lite Micro and like the
 CMSIS-NN kernels of the firmware. XNNPACK requantises with one rounding. The report gives

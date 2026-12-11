@@ -165,9 +165,9 @@ sbatch cluster/sweep.slurm --data data/raw --output ~/sweep/float --models cnn -
 sbatch cluster/export_sweep_fits.slurm ~/sweep/fits ~/sweep/int8
 ```
 
-The int8 folder has the layout of a sweep output. Each file is the result of the float unit, with these changes: `test_scores`, the accuracies and the confusion matrix come from the int8 model. The file also records `quantisation`, `float_accuracy` and `tflite_bytes` (the size of each part). The analysis tools read the folder as they read a sweep output. The script first checks that the reloaded float fit gives the stored float scores, so a misaligned fit fails. It skips the fits that have an int8 result.
+The int8 folder has the layout of a sweep output. Each file is the result of the float unit, with these changes: `test_scores`, the accuracies and the confusion matrix come from the int8 model. The file also records `quantisation`, `float_accuracy` and `tflite_bytes` (the size of each part). The analysis tools read the folder as they read a sweep output. The script first checks that the reloaded float fit gives the stored float scores, so a misaligned fit fails. It skips the fits that have an int8 result. The result files do not record the interpreter, so use a new output folder for results from before the change to the builtin kernels.
 
-The export and prediction code uses the LiteRT builtin kernels without default delegates. This uses the same two-step requantisation as the firmware kernels. The default LiteRT interpreter enables XNNPACK and can produce different int8 values. The nanoglia parity script reports this XNNPACK result separately as a diagnostic.
+The int8 interpreters of the export and prediction code use the LiteRT builtin kernels without default delegates. The builtin kernels requantise with two roundings, like the firmware kernels. The calibration of the quantiser still uses XNNPACK. This changes some scales by about one float32 step and no zero point. The default LiteRT interpreter enables XNNPACK and can produce different int8 values. The nanoglia parity script reports this XNNPACK result separately as a diagnostic.
 
 #### Analysis of the double tap
 

@@ -56,7 +56,7 @@ def test_split_int8_round_trip(boards, sensors, head_width, monkeypatch):
 
     monkeypatch.setattr(torch_export, "builtin_interpreter", recording_builtin_interpreter)
     scores = torch_export.predict_int8(model, parts, inputs)
-    assert created
+    assert len(created) == len(parts)
     assert all(op["op_name"] != "DELEGATE" for interpreter in created for op in interpreter._get_ops_details())
     np.testing.assert_allclose(scores, float_scores, atol=0.025)
     # Quantisation can change the order of nearly tied scores.
