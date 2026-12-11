@@ -164,14 +164,14 @@ Measured on one fit with the nanoglia parity check (`scripts/nanoglia_parity.py`
 
 #### Accuracy of the int8 model
 
-`--save-fits` keeps each CNN fit of the sweep. `scripts/export_sweep_fits.py` exports each fit to int8 LiteRT, with the fit taps of the same fold as calibration data, and scores it on the test taps of the fold. Run5 options, 6 configurations, 3 seeds, 5 folds (run9). Mean of the 6 configurations, float / int8:
+`--save-fits` keeps each CNN fit of the sweep. `scripts/export_sweep_fits.py` exports each fit to int8 LiteRT, with the fit taps of the same fold as calibration data, and scores it on the test taps of the fold. Run5 options, 6 configurations, 3 seeds, 5 folds (run9). The int8 models run on the builtin kernels of LiteRT. Mean of the 6 configurations, float / int8:
 
 | Width | Single | Double | Band single | Band double | Band double, 5 % rejected |
 |---|---|---|---|---|---|
-| 1 | 81.8 / 81.7 | 84.3 / 84.0 | 96.6 / 96.3 | 98.3 / 98.2 | 99.5 / 99.4 |
-| 2 | 82.4 / 82.4 | 84.6 / 84.5 | 97.0 / 96.8 | 98.6 / 98.5 | 99.6 / 99.4 |
+| 1 | 81.8 / 81.8 | 84.3 / 84.1 | 96.6 / 96.4 | 98.3 / 98.2 | 99.5 / 99.4 |
+| 2 | 82.4 / 82.3 | 84.6 / 84.5 | 97.0 / 96.8 | 98.6 / 98.4 | 99.6 / 99.4 |
 
-The band columns use the dead band of 10 cm (see "Dead band between the zones"). The mean loss of the int8 model is 0.3 points or less. In one configuration it is 1.0 point (ABD-both, width 1, double tap: 82.7 to 81.7). These values come from run9, which used the XNNPACK delegate of LiteRT on the PC. The export script now uses the builtin kernels. nanoglia gives the encoder outputs of the builtin kernels and almost the same head outputs, so the loss on the board can differ by a few taps. On the width-1 fit below (one fold), nanoglia and XNNPACK give the same count of correct zones.
+The band columns use the dead band of 10 cm (see "Dead band between the zones"). The mean loss of the int8 model is 0.26 points or less. The largest loss of one configuration is 1.0 point (ABD-both, band single: 96.6 to 95.6 at width 1, 95.0 to 94.0 at width 2). In double tap it is 0.9 points or less. The int8 zone agrees with the float zone on 96.2 % of the test taps at width 1 and 96.8 % at width 2. The first export of run9 used the default XNNPACK delegate of LiteRT. Its mean accuracies differ from those of the builtin kernels by 0.11 points or less. nanoglia gives the encoder outputs of the builtin kernels and almost the same head outputs, so the loss on the board can differ by a few taps.
 
 Size of width 1, measured on `ABCD-both-time-4x2-cnn`, seed 0, fold 0:
 
@@ -517,6 +517,5 @@ Limits: the labeller accepts a tap only at microphone levels of at least 25 to 4
 
 - A new session to test the design: boards mounted again, natural double taps, calibration taps at the start.
 - A model that estimates the position, to reject taps in the dead band on the device.
-- Run the int8 export of the sweep fits again with the builtin kernels of LiteRT, and update the int8 table.
 - A tap detector that ignores the low-frequency ringing, or applies the gate before the refractory period, to recover the missed taps.
 - The CNN in the firmware: a larger arena, the operator features, the running standardisation, and the rejection of taps in the dead band or with low confidence.
