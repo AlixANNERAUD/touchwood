@@ -54,11 +54,12 @@ Use `--cnn-widths 1,1.5,2 --cnn-learning-rates 0.003,0.01` to replace both lists
 | `per-tap` | N values: the arrival times of one tap, standardised across its boards |
 | `both` | the N - 1 differences, then the N per-tap values |
 
-The per-tap vector holds the zero of the first board and the N - 1 differences. The sweep subtracts the mean of this vector and divides by its standard deviation (plus 1e-9). So a common factor on all differences of a tap, for example a change of the wave speed, does not change the values. The choice of the first board does not change them either. Xiao et al. 2025 (arXiv 2501.18393) also normalise a vector with the zero of the reference sensor.
+The per-tap vector holds the zero of the first board and the N - 1 differences. The sweep subtracts the mean of this vector and divides by its standard deviation (plus 1e-9). So a common factor on all differences of a tap, for example a change of the wave speed, does not change the values. The choice of the first board does not change them either. Xiao et al. 2025 (arXiv 2501.18393) also normalise each vector of time differences, but with another formula: they divide it by its Euclidean norm. As they define it, the vector holds the zero of the reference sensor.
 
 Limitations:
 
 - The normalisation removes the size of the differences. `both` keeps it.
+- A tap with a very small spread of its differences gets values of the same size as any other tap. Its values then come mostly from timing noise. The code has no floor for the spread. With the boards ABC, the median spread (standard deviation of the 3 values) is 0.54 ms, 24 of 1921 knuckle taps have less than 0.1 ms, and the minimum is 0.004 ms.
 - With 3 boards, the 3 values of a tap have 1 degree of freedom. With 4 boards, they have 2.
 - With 2 boards, the values only give the sign of the difference.
 - A tap with a missing time has no per-tap values. The models fill them like missing differences.

@@ -158,8 +158,12 @@ def normalise_per_tap(differences: np.ndarray) -> np.ndarray:
     A tap with a missing time has NaN in its full row.
 
     Without the zero of the first board, three boards would give two components, and their standardised
-    values would keep only the sign of their difference. Xiao et al. 2025 (arXiv 2501.18393) also keep
-    the zero of the reference sensor in the vector.
+    values would keep only the sign of their difference. Xiao et al. 2025 (arXiv 2501.18393) also
+    normalise each vector of time differences of arrival, but with another formula: they divide it by its
+    Euclidean norm. As they define it, the vector holds the zero of the reference sensor.
+
+    A tap with a very small spread of its differences gets values of the same size as any other tap. Its
+    values then come mostly from timing noise.
     """
     differences = np.asarray(differences, dtype=np.float64)
     times = np.column_stack([np.zeros(len(differences)), differences])

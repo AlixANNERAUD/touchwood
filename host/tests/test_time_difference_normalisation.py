@@ -66,8 +66,8 @@ def test_a_common_factor_on_the_differences_of_a_tap_changes_nothing(dataset):
     scaled = S.Dataset(raw, dataset.labels)
     reference = configuration_data(dataset, "per-tap").matrix
     assert np.allclose(configuration_data(scaled, "per-tap").matrix, reference, equal_nan=True)
-    assert not np.allclose(configuration_data(scaled, "none").matrix, configuration_data(dataset, "none").matrix,
-                           equal_nan=True)  # fmt: skip
+    raw_reference = configuration_data(dataset, "none").matrix
+    assert not np.allclose(configuration_data(scaled, "none").matrix, raw_reference, equal_nan=True)
 
 
 def test_none_gives_the_features_without_the_option_bit_for_bit(dataset):
@@ -95,6 +95,39 @@ def test_the_handcrafted_features_and_the_cnn_input_use_the_same_time_columns(da
     assert np.allclose(inputs[train][finite].mean(axis=0), 0.0, atol=0.2)
 
 
+class LastNormalDraw:
+    """A generator that keeps the state from before the last call of `normal`."""
+
+    def __init__(self, seed):
+        self.generator = np.random.default_rng(seed)
+        self.state = None
+
+    def __getattr__(self, name):
+        return getattr(self.generator, name)
+
+    def normal(self, *arguments):
+        self.state = self.generator.bit_generator.state
+        return self.generator.normal(*arguments)
+
+
+def test_the_augmentation_without_normalisation_jitters_the_scaled_differences():
+    dataset = margined(make_dataset(boards=BOARDS, missing_time=0.05))
+    data = configuration_data(dataset, "none", model="cnn_aug")
+    train = np.arange(0, dataset.taps, 2)
+    rows = train[:16]
+    rng = LastNormalDraw(0)
+    batch = S.augment_cnn_inputs(data, train, rows, rng)["time"]
+    # The expression of the sweep before the option, with the same random draw.
+    differences = time_differences(dataset.times, BOARDS)
+    mean = np.nanmean(differences[train], axis=0)
+    std = np.nanstd(differences[train], axis=0)
+    scaled = np.nan_to_num((differences - mean) / std).astype(np.float32)
+    replay = np.random.default_rng()
+    replay.bit_generator.state = rng.state
+    jitter = replay.normal(0.0, S.AUGMENT_TIME_JITTER_MS, (len(rows), scaled.shape[1])) / std
+    assert np.array_equal(batch, (scaled[rows] + jitter).astype(np.float32))
+
+
 @pytest.mark.parametrize("normalisation", ["per-tap", "both"])
 def test_the_augmentation_jitters_the_differences_before_the_normalisation(normalisation, monkeypatch):
     dataset = margined(make_dataset(boards=BOARDS))
@@ -107,6 +140,13 @@ def test_the_augmentation_jitters_the_differences_before_the_normalisation(norma
     monkeypatch.setattr(S, "AUGMENT_TIME_JITTER_MS", 0.5)
     batch = S.augment_cnn_inputs(data, train, rows, np.random.default_rng(0))["time"]
     assert batch.shape == clean.shape and not np.allclose(batch, clean)
+    # Without the column scaling, each row of the per-tap columns is still normalised. A jitter after the
+    # normalisation would break this.
+    std = S.scaled_time(data, train)[1]
+    columns = batch * std + data.time[train].mean(axis=0)
+    per_tap = columns[:, -len(BOARDS) :]
+    assert np.allclose(per_tap.mean(axis=1), 0.0, atol=1e-5)
+    assert np.allclose(per_tap.std(axis=1), 1.0, atol=1e-5)
 
 
 def test_only_the_configurations_with_time_differences_take_the_normalisation(dataset):
@@ -145,3 +185,7 @@ def test_the_summary_compares_each_normalisation_with_the_raw_differences(tmp_pa
     assert (pairs["pairs"] == 1).all()
     assert len(summarise.time_pairs(table)) == 3  # each normalisation against the run without time differences
     assert "Time-difference normalisation, paired" in (tmp_path / "summary.md").read_text()
+    factors = summarise.factor_table(table, "time_differences")
+    labels = factors.index.get_level_values("time_difference_normalisation")
+    assert sorted(labels) == ["-", "both", "none", "per-tap"]
+    assert np.isnan(factors.loc[("4x2", "knn", "-"), ("mean", "with")])  # no time differences, so no "with"

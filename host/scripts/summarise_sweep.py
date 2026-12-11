@@ -13,8 +13,8 @@ Files written to `--output` (default: the first result folder):
   the complete configurations (all outer folds and seeds done). The incomplete ones stay in
   `configurations.csv` with `complete` false. The rankings and the comparisons use the training
   fraction 1 only. The learning curve compares the fractions. If the results use a per-tap time-difference
-  normalisation, the tables keep each normalisation on its own rows and compare it with the raw differences. The held-out tables compare
-  session and condition results with outer-fold results for matching configurations.
+  normalisation, the tables keep each normalisation on its own rows and compare it with the raw differences.
+  The held-out tables compare session and condition results with outer-fold results for matching configurations.
   The double-tap table compares single-tap and double-tap scores on the same taps.
 
 A result file that is partial or corrupt is ignored and counted in the output.
@@ -194,6 +194,9 @@ def factor_table(configurations: pd.DataFrame, factor: str) -> pd.DataFrame:
     combination of the other factors), so it answers "what does this level do on average".
     """
     keys = comparison_keys(configurations, "zones", "model")
+    if NORMALISATION in keys:  # A configuration without time differences has no normalisation, not "none".
+        labels = configurations[NORMALISATION].where(configurations["time_differences"], "-")
+        configurations = configurations.assign(**{NORMALISATION: labels})
     grouped = configurations.groupby([*keys, factor])["accuracy_mean"]
     table = grouped.agg(best="max", mean="mean", configurations="size").reset_index()
     wide = table.pivot(index=keys, columns=factor, values=["best", "mean"]).round(3)
@@ -422,7 +425,9 @@ def render(units: pd.DataFrame, configurations: pd.DataFrame) -> str:
         + held_out_block(units, configurations, "condition")
         + double_tap_block(configurations)
     )
-    complete_held_out = configurations[configurations["complete"] & ~within_folds(configurations)]
+    complete_held_out = configurations[
+        configurations["complete"] & ~within_folds(configurations) & (configurations["train_fraction"] == 1.0)
+    ]
     for (kind, name), group in complete_held_out.groupby(["test_session", "test_condition"]):
         title = f"Time-difference normalisation, paired, held out {kind or name}"
         extra_sections += normalisation_block(group, title)
