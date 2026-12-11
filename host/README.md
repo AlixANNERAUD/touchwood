@@ -13,7 +13,7 @@ uv run pytest -q            # tests on simulated boards (no hardware)
 |---|---|
 | `src/touchwood/protocol.py` | Decoder for the `acquisition` firmware frames (resynchronises on garbage) |
 | `src/touchwood/sync.py` | Board time synchronisation from USB start-of-frame packets and lower-envelope host-time alignment |
-| `src/touchwood/taps.py` | Energy-based tap onset detection, windowing, and matching of the same taps seen by one to three boards |
+| `src/touchwood/taps.py` | Energy-based tap onset detection, sample-level onset picking, windowing, and matching of the same taps seen by one to three boards |
 | `src/touchwood/dataset.py` | Recordings and continuous-take labels → audio and IMU tap dataset, points → zones (`merge_points`), synthetic stand-in, and `prepare()` |
 | `scripts/label_sequence.py` | Assign labels and refined onsets to taps in a continuous take |
 | `scripts/gate_analysis.py` | Measure the false and missed taps of the energy detector and of microphone + IMU gates |

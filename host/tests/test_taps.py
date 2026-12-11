@@ -2,7 +2,33 @@
 
 import numpy as np
 
-from touchwood.taps import cut_windows, detect_guided_onsets
+from touchwood.dataset import refine_onsets
+from touchwood.taps import causal_high_pass, cut_windows, detect_guided_onsets, pick_onset
+
+
+def noise_with_attack(attack: int, length: int = 4096) -> np.ndarray:
+    audio = np.random.default_rng(42).normal(0, 10, length)
+    audio[attack : attack + 320] += 4000 * np.sin(np.arange(1, 321) * 2 * np.pi * 1400 / 16000)
+    return audio
+
+
+def test_pick_onset_finds_the_attack_from_a_coarse_centre():
+    causal = causal_high_pass(noise_with_attack(2000))
+    for center in (1900, 2000, 2100):
+        np.testing.assert_allclose(pick_onset(causal, center), 2000, atol=1)
+
+
+def test_pick_onset_returns_nan_at_an_edge_or_without_a_crossing():
+    causal = causal_high_pass(noise_with_attack(2000))
+    assert np.isnan(pick_onset(causal, 700))  # The noise window starts before the signal.
+    assert np.isnan(pick_onset(causal, len(causal) - 100))  # The search window ends after the signal.
+    assert np.isnan(pick_onset(causal, 3500))  # The window contains no attack.
+
+
+def test_refine_onsets_keeps_and_counts_the_coarse_onsets_without_a_pick():
+    onsets, missed = refine_onsets(noise_with_attack(2000), np.array([1984, 3500]))
+    np.testing.assert_allclose(onsets, [2000, 3500], atol=1)
+    assert missed == 1
 
 
 def test_guided_onset_precedes_a_second_peak_of_the_same_impact():

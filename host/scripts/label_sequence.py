@@ -150,10 +150,11 @@ from pathlib import Path
 import numpy as np
 from scipy.ndimage import minimum_filter1d
 from scipy.optimize import least_squares
-from scipy.signal import butter, find_peaks, sosfilt, sosfiltfilt
+from scipy.signal import butter, find_peaks, sosfiltfilt
 
-from touchwood.board import HIGH_PASS_HZ, HOP, BoardTake, use_shared_clock
+from touchwood.board import HOP, BoardTake, use_shared_clock
 from touchwood.sync import FS
+from touchwood.taps import PICK_HALF_WINDOW, PICK_NOISE_FACTOR, causal_high_pass, pick_onset
 
 CANDIDATE_ABOVE_FLOOR_DB = 10.0
 CANDIDATE_RISE_DB = 8.0
@@ -184,11 +185,6 @@ ROW_CONTEXT_SQUARES = (
     3  # Share three samples because both checks need repeat support; row context clamps at columns // 2.
 )
 COLUMN_SHIFT_COST_RATIO = 0.75  # Require both independent checks to improve by at least a quarter.
-PICK_NOISE_FACTOR = 8.0
-PICK_PEAK_FRACTION = 0.05
-PICK_HALF_WINDOW = 240  # samples (15 ms) on each side of the centre
-PICK_NOISE = 560  # samples (35 ms) of noise before the search window
-PICK_MAIN = 48  # samples (3 ms) after the crossing, to reach 30 % of the peak
 TAP_PERIOD_PADDING_BEFORE_S = 10.0
 TAP_PERIOD_PADDING_AFTER_S = 5.0
 REJECTION_PERIOD_PADDING_S = 1.0
@@ -208,7 +204,7 @@ class Board(BoardTake):
     def __init__(self, name: str, path: Path, position: tuple[float, float]):
         super().__init__(name, path)
         self.position = np.asarray(position, float)
-        self.causal = sosfilt(butter(2, HIGH_PASS_HZ, "hp", fs=FS, output="sos"), self.audio)  # onsets
+        self.causal = causal_high_pass(self.audio, FS)  # onsets
 
     def candidates(self) -> tuple[np.ndarray, np.ndarray]:
         """Coarse onsets (sample of the first frame) and peak levels (dB above floor)."""
@@ -237,22 +233,7 @@ class Board(BoardTake):
         self, center: float, half_window: int = PICK_HALF_WINDOW, noise_factor: float = PICK_NOISE_FACTOR
     ) -> float:
         """Refined onset (fractional sample) near sample `center`, see step 3 of the module docstring."""
-        c = round(center)
-        lo = c - half_window
-        if lo - PICK_NOISE < 0 or c + half_window + PICK_MAIN > len(self.causal):
-            return float("nan")
-        noise = self.causal[lo - PICK_NOISE : lo]
-        mu, sd = noise.mean(), noise.std() + 1e-9
-        w = np.abs(self.causal[lo : c + half_window + PICK_MAIN] - mu)
-        peak = w[: 2 * half_window].max()
-        threshold = max(noise_factor * sd, PICK_PEAK_FRACTION * peak)
-        # The first crossing followed within 3 ms by 30 % of the peak: a weak contact before
-        # the tap does not reach this level and is skipped.
-        for i in np.flatnonzero(w[: 2 * half_window] > threshold):
-            if i > 0 and w[i : i + PICK_MAIN].max() >= 0.3 * peak:
-                a0, a1 = w[i - 1], w[i]
-                return float(lo + i - 1 + (threshold - a0) / (a1 - a0))
-        return float("nan")
+        return pick_onset(self.causal, center, half_window, noise_factor)
 
 
 @dataclass

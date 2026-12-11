@@ -262,7 +262,6 @@ def test_session_two_pipeline(tmp_path, monkeypatch):
     expected_shift = FAST_CONTINUOUS_SECONDS - CONTINUOUS_SECONDS + PASS_SHIFT_SECONDS
     np.testing.assert_allclose(second_pass - first_pass, expected_shift * 1000, atol=0.075, rtol=0)
     for board in BOARDS[1:]:
-        # Guided onsets use 2 ms frames. Keep their simulated arrivals at the same phase of the frame on each board.
         expected = np.r_[
             np.full(guided_count, guided_delays[board] - guided_delays["A"]),
             np.tile(delays[board] - delays["A"], 2),

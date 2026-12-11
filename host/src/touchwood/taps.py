@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 import numpy as np
-from scipy.signal import butter, find_peaks, sosfiltfilt
+from scipy.signal import butter, find_peaks, sosfilt, sosfiltfilt
 
 GUIDED_HIGH_PASS_HZ = 300  # The table rings below 200 Hz.
 GUIDED_IMPACT_DB = 35.0  # The high-pass peak must stand above the background noise.
@@ -16,6 +16,12 @@ GUIDED_RINGING_DROP_DB = 18.0  # Reject much weaker peaks during the decay of a 
 GUIDED_BROADBAND_RISE_DB = 15.0  # Use a lower threshold for the onset after confirming a high-pass impact.
 GUIDED_IMPACT_QUIET_S = 0.02  # Brief dips in both bands can occur within one impact.
 TAP_PRE_SECONDS = 0.005  # The dataset window includes audio before the attack.
+PICK_HIGH_PASS_HZ = 300  # The table rings below 200 Hz.
+PICK_NOISE_FACTOR = 8.0
+PICK_PEAK_FRACTION = 0.05
+PICK_HALF_WINDOW = 240  # samples (15 ms) on each side of the centre
+PICK_NOISE = 560  # samples (35 ms) of noise before the search window
+PICK_MAIN = 48  # samples (3 ms) after the crossing, to reach 30 % of the peak
 GUIDED_POINT_LABEL = re.compile(r"p\d+_\d+")
 CONFIDENCE_LEVELS = ("low", "medium", "high")
 
@@ -99,6 +105,46 @@ def detect_guided_onsets(x: np.ndarray, fs: int = 16_000, hop: int = 32) -> np.n
             onsets.append(sample)
         previous = peak
     return np.asarray(onsets, dtype=int)
+
+
+def causal_high_pass(x: np.ndarray, fs: int = 16_000) -> np.ndarray:
+    """High-pass `x` with the causal filter that `pick_onset` needs.
+
+    A zero-phase filter moves part of the attack before the onset.
+    """
+    return sosfilt(butter(2, PICK_HIGH_PASS_HZ, "highpass", fs=fs, output="sos"), x)
+
+
+def pick_onset(
+    causal: np.ndarray,
+    center: float,
+    half_window: int = PICK_HALF_WINDOW,
+    noise_factor: float = PICK_NOISE_FACTOR,
+) -> float:
+    """Onset (fractional sample) within `half_window` samples of sample `center`.
+
+    `causal` is the output of `causal_high_pass`. The noise is the `PICK_NOISE` samples before the
+    search window. The threshold is the larger of `noise_factor` noise deviations and
+    `PICK_PEAK_FRACTION` of the peak. The onset is the first crossing that reaches 30 % of the peak
+    within `PICK_MAIN` samples. Linear interpolation gives the sub-sample position.
+    Returns NaN if the windows go past an edge of the signal or if there is no crossing.
+    """
+    c = round(center)
+    lo = c - half_window
+    if lo - PICK_NOISE < 0 or c + half_window + PICK_MAIN > len(causal):
+        return float("nan")
+    noise = causal[lo - PICK_NOISE : lo]
+    mu, sd = noise.mean(), noise.std() + 1e-9
+    w = np.abs(causal[lo : c + half_window + PICK_MAIN] - mu)
+    peak = w[: 2 * half_window].max()
+    threshold = max(noise_factor * sd, PICK_PEAK_FRACTION * peak)
+    # The first crossing followed within 3 ms by 30 % of the peak: a weak contact before
+    # the tap does not reach this level and is skipped.
+    for i in np.flatnonzero(w[: 2 * half_window] > threshold):
+        if i > 0 and w[i : i + PICK_MAIN].max() >= 0.3 * peak:
+            a0, a1 = w[i - 1], w[i]
+            return float(lo + i - 1 + (threshold - a0) / (a1 - a0))
+    return float("nan")
 
 
 def cut_windows(x: np.ndarray, onsets: np.ndarray, length: int = 800, pre: int = 80, margin: int = 0) -> np.ndarray:

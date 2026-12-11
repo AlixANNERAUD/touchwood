@@ -73,6 +73,20 @@ def test_guided_quality_check_and_loader_reject_table_ringing(tmp_path):
     assert len(raw["y"]) == quality["paired"]
 
 
+def test_loader_refines_guided_onsets_below_the_frame_step(tmp_path):
+    generator = np.random.default_rng(42)
+    seconds = [0.6, 1.55, 2.45, 3.4, 4.3]
+    delay_ms = 0.7  # The coarse detector has a step of 2 ms.
+    frames = {
+        board: board_arrays(generator, start_ms=start_ms, timer_ppm=0, taps=seconds, delay_ms=delay, blocks=320)
+        for board, start_ms, delay in (("A", 0, 0.0), ("B", 28, delay_ms))
+    }
+    write_take(tmp_path, "guided", "p01_02", "150001", frames)
+    raw, _ = load_recordings(tmp_path, drop_invalid_imu=False)
+    assert len(raw["y"]) == len(seconds)
+    np.testing.assert_allclose(raw["t_B"] - raw["t_A"], delay_ms, atol=0.1)
+
+
 def test_journal_replay_preserves_take_fields(tmp_path):
     samples = np.arange(256, dtype="<i2")
     raw = encode(TYPE_AUDIO, 4, struct.pack("<I", 123) + samples.tobytes())
