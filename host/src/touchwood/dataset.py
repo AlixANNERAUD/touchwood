@@ -66,17 +66,17 @@ def parse_name(path: Path) -> tuple[str, str, str]:
     return parts[0], "_".join(parts[1:-1]), parts[-1]
 
 
-def refine_onsets(audio: np.ndarray, coarse: np.ndarray) -> tuple[np.ndarray, int]:
+def refine_onsets(audio: np.ndarray, coarse: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Refine each coarse onset with the sample-level picker.
 
-    Returns the onsets (fractional samples) and the number of onsets that the picker did not find.
+    Returns the onsets (fractional samples) and a mask of the onsets that the picker did not find.
     Such an onset keeps its coarse value.
     """
     signal = audio.astype(np.float64)
     causal = causal_high_pass(signal - np.median(signal), FS)
     picked = np.array([pick_onset(causal, onset) for onset in coarse])
     missed = np.isnan(picked)
-    return np.where(missed, coarse, picked), int(missed.sum())
+    return np.where(missed, coarse, picked), missed
 
 
 def load_recordings(
@@ -102,8 +102,9 @@ def load_recordings(
     Other takes use onset detection and matching. For guided
     point takes with sync frames on every board, the detector filters the table ringing
     before it finds the impacts. ``taps.pick_onset`` then refines each onset of each board,
-    before the loader matches the boards. If the picker finds no onset, the coarse onset stays
-    and the loader prints the count. IMU windows start
+    before the loader matches the boards. If the picker finds no onset on one board of a matched
+    tap, all the boards of that tap keep the coarse onset, and the loader prints the number of
+    these taps. IMU windows start
     ``IMU_PRE`` samples before the audio onset and contain ``IMU_LEN`` samples. A missing window
     is filled with NaN. The timestamp fits align audio and IMU to about two IMU samples. Boards
     without IMU fields have no IMU output. Takes with sequence gaps are rejected.
@@ -272,20 +273,28 @@ def load_recordings(
             detector = detect_guided_onsets if guided else detect_onsets
             detected = {board: detector(signal, FS) for board, signal in audio.items()}
             if guided:
-                refined = {}
-                missed = {}
+                refined, missed = {}, {}
                 for board, coarse in detected.items():
                     refined[board], missed[board] = refine_onsets(audio[board], coarse)
-                if any(missed.values()):
-                    counts = ", ".join(f"{board}: {count} of {len(detected[board])}" for board, count in missed.items())
-                    print(f"{session}/{label}_{stamp}: coarse onset kept where the picker found none ({counts})")
-                # Match on whole samples, then restore the fractional onsets.
-                detected = {board: np.rint(values).astype(int) for board, values in refined.items()}
-            onsets = match_onsets(detected, FS, tol_s)
-            if guided:
+                # Match on whole samples.
+                whole = {board: np.rint(values).astype(int) for board, values in refined.items()}
+                onsets = match_onsets(whole, FS, tol_s)
+                taken = {}
                 for board in boards:
-                    exact = dict(zip(detected[board].tolist(), refined[board].tolist()))
-                    onsets[board] = np.array([exact[index] for index in onsets[board].tolist()])
+                    position = {value: index for index, value in enumerate(whole[board].tolist())}
+                    taken[board] = np.array([position[value] for value in onsets[board].tolist()], dtype=int)
+                # One missed board keeps the coarse onsets on all boards of the tap. A time
+                # difference must not mix a coarse onset with a refined one.
+                keep_coarse = np.logical_or.reduce([missed[board][taken[board]] for board in boards])
+                for board in boards:
+                    onsets[board] = np.where(keep_coarse, detected[board][taken[board]], refined[board][taken[board]])
+                if keep_coarse.any():
+                    print(
+                        f"{session}/{label}_{stamp}: coarse onsets kept for {int(keep_coarse.sum())} of "
+                        f"{len(keep_coarse)} matched taps, where the picker found none"
+                    )
+            else:
+                onsets = match_onsets(detected, FS, tol_s)
             point_labels = np.full(len(onsets[boards[0]]), label)
             confidence = np.full(len(point_labels), "ungraded")
             pair = np.full(len(point_labels), -1)

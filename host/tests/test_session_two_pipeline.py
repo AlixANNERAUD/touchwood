@@ -238,7 +238,7 @@ def test_session_two_pipeline(tmp_path, monkeypatch):
         assert [row["tap"] for row in rows] == ["1", "2"] * len(GRID)
 
     # Include impulses in the noise take so that only its name keeps it out of the dataset.
-    guided_delays = {"A": 0.0, "B": 2.0, "C": 4.0}
+    guided_delays = {"A": 0.0, "B": 0.7, "C": 2.3}  # Off the 2 ms grid of the coarse detector.
     save(
         "noise_objects",
         "150003",

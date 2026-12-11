@@ -12,10 +12,9 @@ import numpy as np
 from scipy.signal import butter, sosfiltfilt
 
 from .sync import BLOCK, FS, BoardClock, align, fit_take, lower_envelope_fit, usable
-from .taps import frame_power
+from .taps import HIGH_PASS_HZ, frame_power
 
 HOP = 32  # samples per energy frame (2 ms)
-HIGH_PASS_HZ = 300  # The table rings below 200 Hz.
 LOW_BAND_HZ = (20, 200)
 IMU_BEFORE_S = 0.005  # start of the accelerometer window before the audio sample
 IMU_AFTER_S = 0.040  # end of the accelerometer window after the audio sample

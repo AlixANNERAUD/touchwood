@@ -25,10 +25,10 @@ def test_pick_onset_returns_nan_at_an_edge_or_without_a_crossing():
     assert np.isnan(pick_onset(causal, 3500))  # The window contains no attack.
 
 
-def test_refine_onsets_keeps_and_counts_the_coarse_onsets_without_a_pick():
+def test_refine_onsets_keeps_and_marks_the_coarse_onsets_without_a_pick():
     onsets, missed = refine_onsets(noise_with_attack(2000), np.array([1984, 3500]))
     np.testing.assert_allclose(onsets, [2000, 3500], atol=1)
-    assert missed == 1
+    assert missed.tolist() == [False, True]
 
 
 def test_guided_onset_precedes_a_second_peak_of_the_same_impact():

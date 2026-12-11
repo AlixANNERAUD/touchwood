@@ -7,7 +7,7 @@ import re
 import numpy as np
 from scipy.signal import butter, find_peaks, sosfilt, sosfiltfilt
 
-GUIDED_HIGH_PASS_HZ = 300  # The table rings below 200 Hz.
+HIGH_PASS_HZ = 300  # The table rings below 200 Hz.
 GUIDED_IMPACT_DB = 35.0  # The high-pass peak must stand above the background noise.
 GUIDED_MIN_SPACING_S = 0.15  # Merge closely spaced peaks from the same impact.
 GUIDED_RINGING_S = 0.5  # Reject weaker peaks while the table rings after a tap.
@@ -16,7 +16,6 @@ GUIDED_RINGING_DROP_DB = 18.0  # Reject much weaker peaks during the decay of a 
 GUIDED_BROADBAND_RISE_DB = 15.0  # Use a lower threshold for the onset after confirming a high-pass impact.
 GUIDED_IMPACT_QUIET_S = 0.02  # Brief dips in both bands can occur within one impact.
 TAP_PRE_SECONDS = 0.005  # The dataset window includes audio before the attack.
-PICK_HIGH_PASS_HZ = 300  # The table rings below 200 Hz.
 PICK_NOISE_FACTOR = 8.0
 PICK_PEAK_FRACTION = 0.05
 PICK_HALF_WINDOW = 240  # samples (15 ms) on each side of the centre
@@ -69,7 +68,7 @@ def detect_guided_onsets(x: np.ndarray, fs: int = 16_000, hop: int = 32) -> np.n
     """Find impacts in one guided recording and suppress the table's ringing."""
     if len(x) < hop * 3:
         return np.empty(0, dtype=int)
-    high_pass = butter(4, GUIDED_HIGH_PASS_HZ, "highpass", fs=fs, output="sos")
+    high_pass = butter(4, HIGH_PASS_HZ, "highpass", fs=fs, output="sos")
     energy = 10 * np.log10(frame_energy(sosfiltfilt(high_pass, x), hop) + 1e-9)
     floor = np.median(energy)
     peaks, _ = find_peaks(energy, height=floor + GUIDED_IMPACT_DB, distance=max(1, GUIDED_MIN_SPACING_S * fs / hop))
@@ -112,7 +111,7 @@ def causal_high_pass(x: np.ndarray, fs: int = 16_000) -> np.ndarray:
 
     A zero-phase filter moves part of the attack before the onset.
     """
-    return sosfilt(butter(2, PICK_HIGH_PASS_HZ, "highpass", fs=fs, output="sos"), x)
+    return sosfilt(butter(2, HIGH_PASS_HZ, "highpass", fs=fs, output="sos"), x)
 
 
 def pick_onset(

@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import numpy as np
 from simulation import board_arrays, write_take
 
-from touchwood.dataset import load_recordings
+from touchwood.dataset import PRE, load_recordings
+from touchwood.features import AUDIO_LEN
 from touchwood.protocol import FLAG_OVERRUN, SYNC, TYPE_AUDIO, TYPE_IMU, TYPE_SYNC, Decoder, encode
 from touchwood.recording import Take, consume_frame, read_journal, write_journal_header, write_journal_record
 from touchwood.taps import detect_onsets, pair_onsets
@@ -85,6 +86,31 @@ def test_loader_refines_guided_onsets_below_the_frame_step(tmp_path):
     raw, _ = load_recordings(tmp_path, drop_invalid_imu=False)
     assert len(raw["y"]) == len(seconds)
     np.testing.assert_allclose(raw["t_B"] - raw["t_A"], delay_ms, atol=0.1)
+    np.testing.assert_allclose(raw["ws_B"] - raw["ws_A"], delay_ms, atol=0.1)
+
+
+def test_one_missed_pick_keeps_the_coarse_onsets_on_all_boards(tmp_path, capsys):
+    generator = np.random.default_rng(42)
+    # Board B starts 28 ms later: its first tap is less than 50 ms after the start of its take.
+    seconds = [0.0601, 1.0007, 1.9011, 2.8013]  # Off the 2 ms grid.
+    frames = {
+        board: board_arrays(generator, start_ms=start_ms, timer_ppm=0, taps=seconds, delay_ms=delay, blocks=220)
+        for board, start_ms, delay in (("A", 0, 0.0), ("B", 28, 0.7))
+    }
+    write_take(tmp_path, "guided", "p01_02", "150001", frames)
+    raw, _ = load_recordings(tmp_path, drop_invalid_imu=False)
+    assert len(raw["y"]) == len(seconds)
+    assert "coarse onsets kept for 1 of 4 matched taps" in capsys.readouterr().out
+    for board in ("A", "B"):
+        audio = frames[board]["audio"]
+        starts = [
+            next(i for i in range(len(audio) - AUDIO_LEN + 1) if np.array_equal(audio[i : i + AUDIO_LEN], window))
+            for window in raw[f"audio_{board}"]
+        ]
+        # A coarse onset is the start of a 32-sample frame.
+        on_grid = (np.array(starts) + PRE) % 32 == 0
+        assert on_grid[0]
+        assert not on_grid[1:].all()
 
 
 def test_journal_replay_preserves_take_fields(tmp_path):
