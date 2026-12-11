@@ -207,7 +207,46 @@ The sweep uses the delay between the onsets of two boards. Cross-correlation of 
 | Best cross-correlation | 0.143 ms | 7.5 | 0.60 | 31 % |
 | Phase transform (worst) | 0.484 ms | 2.3 | 0.56 | 41 % |
 
-"Ratio" is the spread between points divided by the spread within a point. In the guided takes, 29 % of the onset delays are gross errors: the onsets of these takes come from the 2 ms detector and are not refined yet. The table is a dispersive plate, and 99.5 % of the microphone power is below 2 kHz, so the correlation has several close peaks. The sweep does not use these delays.
+"Ratio" is the spread between points divided by the spread within a point. In the guided takes, 29 % of the onset delays of the 6 board pairs were gross errors, because the onsets of these takes came from the 2 ms detector (see "Onsets of the guided takes"). The table is a dispersive plate, and 99.5 % of the microphone power is below 2 kHz, so the correlation has several close peaks. The sweep does not use these delays.
+
+### Other onset pickers
+
+Two other pickers refine the onset in the same window: the Akaike information criterion (AIC) picker, and a hybrid of AIC and the envelope. Both give a larger spread of the time differences than the current threshold picker of the labeller. Median over the 128 points of the median absolute deviation of t_board - t_A, all taps of the session:
+
+| Session | Picker | B-A | C-A | D-A |
+|---|---|---|---|---|
+| Session 2 | current | 0.064 ms | 0.059 ms | 0.076 ms |
+| Session 2 | AIC | 0.100 ms | 0.085 ms | 0.100 ms |
+| Session 2 | hybrid | 0.145 ms | 0.103 ms | 0.134 ms |
+| Session 1 | current | 0.046 ms | 0.035 ms | |
+| Session 1 | AIC | 0.053 ms | 0.046 ms | |
+| Session 1 | hybrid | 0.091 ms | 0.078 ms | |
+
+The labeller keeps the current picker. The code of the other pickers is not in the repository.
+
+### Onsets of the guided takes
+
+The guided takes (labels `p<column>_<row>`, 167 taps of session 2, about 9 % of the session) have no labelled onsets. Their onsets came from the guided detector, which gives the start of a 2 ms frame. The loader now refines each of these onsets with the sample-level picker of the labeller, in a window around the frame start. If a board has no pick for a tap, all boards of that tap keep the frame start. This happens for 1 matched tap, where all four boards found no pick.
+
+Gross errors of the guided time differences (more than 0.5 ms from the median of the point), session 2:
+
+| Onsets | B-A | C-A | D-A |
+|---|---|---|---|
+| 2 ms frame start | 24.7 % | 27.3 % | 24.2 % |
+| AIC picker | 6.0 % | 3.5 % | 6.5 % |
+| Picker of the labeller | 3.1 % | 0.5 % | 2.3 % |
+
+Sweep with the refined onsets (run15, run5 options), against run5. Accuracy on the test taps of the guided takes and of the labelled takes, all 6 configurations:
+
+| Model | Guided taps, run5 | Guided taps, run15 | Labelled taps, run5 | Labelled taps, run15 |
+|---|---|---|---|---|
+| rf | 59.0 % | 78.9 % | 84.1 % | 84.2 % |
+| cnn | 76.6 % | 82.5 % | 83.1 % | 84.4 % |
+
+- The guided taps gain 20 points with rf and 6 points with the CNN. They stay about 5 points below the labelled taps with rf.
+- The guided taps are not in double-tap pairs. Thus the double-tap and band double-tap values do not change for rf (+0.0 points). The single-tap accuracy of rf increases by 2.0 points, and outside the band by 2.8 points.
+- The CNN also gains 1.3 points on the labelled taps, whose onsets do not change (session 2: +1.4, session 1: -0.4). The cleaner guided training taps can be the cause, or the variation of the CNN between runs. The sweep does not separate the two.
+- The other sweep tables of this document use the coarse guided onsets. Their double-tap values do not change. Their rf single-tap values are about 2 points lower than with the refined onsets.
 
 ## Double tap
 
