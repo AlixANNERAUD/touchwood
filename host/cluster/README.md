@@ -370,7 +370,7 @@ Online adaptation (`--online`) updates the target statistics from the taps that 
 
 - `initial`: none;
 - `running`: every tap, as `all` of the causal statistics;
-- `confident`: a tap only if its highest class probability is more than a threshold (`--online-thresholds`, default 0.3, 0.5, 0.7 and 0.9, each less than 1);
+- `confident`: a tap only if its highest class probability is more than a threshold (`--online-thresholds`, default 0.3, 0.5, 0.7 and 0.9, each more than 0 and less than 1);
 - `confident_weighted`: as `confident`, with the highest class probability as the weight of the update. It also has the threshold 0, which adds every tap with its weight. The initial taps have the weight 1, so a later tap counts less than an initial tap.
 
 The statistics are a count, a mean and a sum of squared deviations (M2) for each channel, updated with the Welford method. A device keeps these three numbers and no earlier tap. A channel is a feature of `rf` and `logreg`. For `cnn`, a channel is an IMU axis, a log-energy or a time difference. The decision uses the probabilities of one tap, also for a double tap. No label of the target domain is used.

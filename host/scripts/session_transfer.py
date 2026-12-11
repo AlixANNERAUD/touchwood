@@ -61,10 +61,11 @@ taps of an order and then updates running statistics with some of the later taps
 tap is classified with the statistics of the taps before it. No label of the target domain is used.
 
 - `confident`: a later tap updates the statistics only if the highest class probability of its
-  classification is more than a threshold. The initial N taps always update the statistics. With the
-  threshold 0, every tap updates them, as in `running`;
+  classification is more than a threshold. The initial N taps always update the statistics. The threshold
+  is more than 0 and less than 1;
 - `confident_weighted`: the same, and the weight of the update is that probability. A tap that is not one of
-  the initial N taps then counts less than an initial tap.
+  the initial N taps then counts less than an initial tap. With the threshold 0, every later tap updates the
+  statistics with the weight of its probability.
 
 The report compares both with `running` (all taps before the tap, as `all` of the causal statistics),
 `initial` (only the first N taps) and the transductive result, on the taps after the first N. These taps are
@@ -713,9 +714,10 @@ def online_entries(
 
     entries = []
 
-    def add(order, first, method, threshold, rows, scores, classes, update_fraction):
+    def add(order, first, method, threshold, rows, scores, classes, update_fraction, update_weight):
         entry = {"order": order, "taps": str(first), "method": method, "threshold": threshold}
         entry["update_fraction"] = update_fraction
+        entry["update_weight"] = update_weight
         entry.update(scores_accuracy(scores, classes, rows, experiment.y, experiment.pairs, outside=experiment.outside))
         entries.append({**entry, **stored_scores(rows, scores, classes)})
 
@@ -723,10 +725,10 @@ def online_entries(
         for first in (n for n in settings.online_taps if n < len(target)):
             rows = later_rows(orders[order], first)
             all_scores, classes = transductive
-            add(order, first, "transductive", None, rows, all_scores[position[rows]], classes, None)
+            add(order, first, "transductive", None, rows, all_scores[position[rows]], classes, None, None)
             for method, causal, fraction in (("initial", first, 0.0), ("running", "all", 1.0)):
                 inputs = model_inputs(experiment, model, "standardise", source, target, causal, orders[order])
-                add(order, first, method, None, rows, *predict(fitted, inputs, rows), fraction)
+                add(order, first, method, None, rows, *predict(fitted, inputs, rows), fraction, fraction)
     for state, (order, first, method, threshold) in enumerate(states):
         sequence = orders[order]
         later = np.argsort(sequence[first:], kind="stable")  # the row order of `later_rows`
@@ -739,6 +741,7 @@ def online_entries(
             online_scores[state, first:][later],
             online_classes,
             float((weights[state, first:] > 0).mean()),
+            float(weights[state, first:].mean()),
         )
     return entries
 
@@ -1445,7 +1448,10 @@ def online_section(online, setup: dict) -> list[str]:
             "The target statistics start from the first N taps of an order. `confident`: a later tap updates them only "
             "if its highest class probability is more than the threshold. `weighted`: the update has the weight of "
             "that probability. `running`: every tap updates them. `first N taps only`: no update. `Used` is the "
-            "mean percentage of the taps after the first N that update the statistics. All rows of one order and N "
+            "mean percentage of the taps after the first N that update the statistics. `Weight` is the mean weight of "
+            "these later taps (1 for `running`). A tap with a small weight changes the statistics a little. The "
+            "probabilities of rf and cnn have different scales, so the same threshold does not select the same "
+            "taps for the two models. All rows of one order and N "
             "have the same test taps."
         ),
         "",
@@ -1464,13 +1470,15 @@ def online_section(online, setup: dict) -> list[str]:
                     for threshold in thresholds:
                         values = chosen if threshold is None else chosen[chosen.threshold == threshold]
                         used = values.update_fraction.dropna()
+                        weight = values.update_weight.dropna() if "update_weight" in values else used.iloc[:0]
                         rows.append(
                             [model, order, taps, str(int(values.n_test.iloc[0])), title]
                             + ["-" if threshold is None else f"{threshold:g}"]
-                            + ["-" if not len(used) else f"{100 * used.astype(float).mean():.0f}"]
+                            + ["-" if not len(used) else f"{100 * used.astype(float).mean():.1f}"]
+                            + ["-" if not len(weight) else f"{weight.astype(float).mean():.2f}"]
                             + [mean_std(values[m]) for m in METRICS]
                         )
-        header = ["Model", "Order", "N", "Test taps", "Statistics", "Threshold", "Used"]
+        header = ["Model", "Order", "N", "Test taps", "Statistics", "Threshold", "Used", "Weight"]
         header += [METRIC_TITLES[m] for m in METRICS]
         lines += [f"#### {direction}", "", markdown_table(header, rows), ""]
     return lines

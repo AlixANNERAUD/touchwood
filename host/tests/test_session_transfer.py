@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 from sweep_data import make_dataset
 
@@ -588,7 +589,7 @@ def test_the_online_results_use_no_label_of_the_target(transfer):
     target = experiment.domains["session2"]
     experiment.y[target] = np.random.default_rng(9).permutation(experiment.y[target])
     other = transfer.transfer_task(experiment, task, settings)["online"]
-    keys = ("order", "taps", "method", "threshold", "update_fraction", "rows", "scores")
+    keys = ("order", "taps", "method", "threshold", "update_fraction", "update_weight", "rows", "scores")
     assert [{k: e[k] for k in keys} for e in other] == [{k: e[k] for k in keys} for e in entries]
     assert [e["single"] for e in other] != [e["single"] for e in entries]
 
@@ -597,17 +598,39 @@ def test_the_cnn_online_inputs_are_those_of_the_running_statistics(transfer):
     dataset = cnn_dataset(transfer)
     experiment = transfer.build_experiment(dataset, with_windows=True)
     source, target = experiment.domains["session1"], experiment.domains["session2"]
-    order = np.random.default_rng(10).permutation(len(target))
-    expected = transfer.cnn_inputs(experiment, "standardise", experiment.ordered(source), target[order], "all")
+    # Two states in one batch, each with its own order, as in the online run.
+    orders = [np.random.default_rng(seed).permutation(len(target)) for seed in (10, 11)]
+    expected = [
+        transfer.cnn_inputs(experiment, "standardise", experiment.ordered(source), target[order], "all")
+        for order in orders
+    ]
     taps = transfer.cnn_taps(experiment, target)
-    statistics = transfer.RunningStatistics.empty(1, taps.count.shape[1])
-    for position, tap in enumerate(order):
-        batch = taps.inputs(np.array([tap]), *statistics.mean_scale())
-        assert batch.keys() == expected.keys()
+    statistics = transfer.RunningStatistics.empty(len(orders), taps.count.shape[1])
+    for position in range(len(target)):
+        batch_taps = np.array([order[position] for order in orders])
+        batch = taps.inputs(batch_taps, *statistics.mean_scale())
+        assert batch.keys() == expected[0].keys()
         if position:
-            for name, values in expected.items():
-                np.testing.assert_allclose(batch[name][0], values[target[tap]], rtol=1e-5, atol=1e-5)
-        statistics.update(taps.count[[tap]], taps.mean[[tap]], taps.m2[[tap]], np.ones(1))
+            for state, tap in enumerate(batch_taps):
+                for name, values in expected[state].items():
+                    np.testing.assert_allclose(batch[name][state], values[target[tap]], rtol=1e-5, atol=1e-5)
+        statistics.update(taps.count[batch_taps], taps.mean[batch_taps], taps.m2[batch_taps], np.ones(len(orders)))
+
+
+def test_the_weighted_running_statistics_are_the_weighted_mean_and_variance(transfer):
+    generator = np.random.default_rng(3)
+    values = generator.normal(2.0, 3.0, size=(20, 4))
+    weights = generator.uniform(0.0, 1.0, size=20)
+    weights[[0, 5]] = 0.0
+    count, mean, m2 = transfer.tap_statistics(values[:, None, :])
+    statistics = transfer.RunningStatistics.empty(1, 4)
+    for tap, weight in enumerate(weights):
+        statistics.update(count[[tap]], mean[[tap]], m2[[tap]], np.array([weight]))
+    expected_mean = np.average(values, axis=0, weights=weights)
+    expected_variance = np.average((values - expected_mean) ** 2, axis=0, weights=weights)
+    np.testing.assert_allclose(statistics.count[0], weights.sum())
+    np.testing.assert_allclose(statistics.mean[0], expected_mean)
+    np.testing.assert_allclose(statistics.m2[0] / statistics.count[0], expected_variance)
 
 
 def test_a_small_online_run_writes_the_report(transfer, tmp_path):
@@ -631,6 +654,10 @@ def test_a_small_online_run_writes_the_report(transfer, tmp_path):
     lines = (tmp_path / "online.csv").read_text().splitlines()
     # 2 orders x 2 N x (transductive, initial, running, confident 0.5, weighted 0 and 0.5).
     assert len(lines) == 1 + 2 * 2 * 6
+    # Every method of one order and N has the same test taps.
+    online = pd.read_csv(tmp_path / "online.csv")
+    assert (online.groupby(["order", "taps"]).n_test.nunique() == 1).all()
+    assert "| Weight |" in report
 
 
 def test_the_online_options_are_off_by_default(transfer):
