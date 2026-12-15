@@ -25,7 +25,7 @@
 //!   of the latest start-of-frame (SOF) packet (`u16`, 11 bits used), and the ticks of the same
 //!   timer when this packet arrived (`u32`). The hardware block index is the number of buffers
 //!   that the PDM finished before this one. It equals the sequence number of the frame, plus
-//!   the buffers that a PDM overrun lost without a gap in the sequence numbers. See `sync.rs`.
+//!   the buffers that a PDM overrun lost without a gap in the sequence numbers. See `board::sync`.
 //!   A block has no sync frame if its times are not reliable.
 //!
 //! Timestamps are in microseconds of the board clock (wraps after ~71 minutes). They give the
@@ -44,7 +44,6 @@
 #![no_std]
 #![no_main]
 
-mod sync;
 
 use board::lsm9ds1::{self, FifoStatus, Sample, FIFO_DEPTH};
 use board::{Imu, Irqs, UsbDriver};
@@ -59,7 +58,7 @@ use embassy_usb::class::cdc_acm::Sender;
 use embassy_usb::driver::EndpointError;
 use embassy_usb::UsbDevice;
 use panic_halt as _;
-use sync::{SyncClock, SyncPoint};
+use board::sync::{SyncClock, SyncPoint};
 
 /// Samples per audio block (16 ms at 16 kHz).
 const BLOCK: usize = 256;

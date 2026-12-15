@@ -49,17 +49,22 @@ pub struct Statistics {
 }
 
 impl Statistics {
-    /// The statistics of the training taps with the weight of `taps` taps.
+    /// The statistics of the training taps of the single-board model with the weight of `taps` taps.
     pub fn from_training(taps: f64) -> Self {
+        Self::from_prior(&TRAINING_MEAN, &TRAINING_VARIANCE, taps)
+    }
+
+    /// Statistics with the given mean and variance of each channel, with the weight of `taps` taps.
+    pub fn from_prior(mean: &[f64; CHANNELS], variance: &[f64; CHANNELS], taps: f64) -> Self {
         let mut statistics = Self {
             count: [0.0; CHANNELS],
-            mean: TRAINING_MEAN,
+            mean: *mean,
             m2: [0.0; CHANNELS],
         };
         for channel in 0..CHANNELS {
             let samples = if channel == LOG_ENERGY { 1.0 } else { IMU_LEN as f64 };
             statistics.count[channel] = taps * samples;
-            statistics.m2[channel] = TRAINING_VARIANCE[channel] * statistics.count[channel];
+            statistics.m2[channel] = variance[channel] * statistics.count[channel];
         }
         statistics
     }

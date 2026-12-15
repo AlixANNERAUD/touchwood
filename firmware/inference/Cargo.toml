@@ -6,6 +6,14 @@ version.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+# Role of the board. Without a role feature, the firmware is the single-board firmware.
+# `pair-main`: the board at position B of the two-board model. It matches the messages of the
+# secondary board to its own taps and runs the head.
+pair-main = []
+# `pair-secondary`: the board at position A. It sends one message for each tap.
+pair-secondary = []
+
 [dependencies]
 board.workspace = true
 # The capture task runs in an interrupt executor, so that it continues during an inference.

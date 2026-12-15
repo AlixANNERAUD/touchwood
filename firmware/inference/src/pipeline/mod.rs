@@ -10,14 +10,21 @@
 //! - `inputs`: converts the windows to the model inputs, as `touchwood.features.prepare` does, and
 //!   standardises the IMU window and the log-energy with running statistics;
 //! - `model`: runs one int8 part of the model on float values, as `touchwood.export.TFLiteModel` does;
-//! - `decision`: fuses the two taps of a double tap.
+//! - `decision`: fuses the two taps of a double tap;
+//! - `shared`: converts an onset to the shared clock of several boards (USB start-of-frame);
+//! - `pair`: the message of a board, the match of the taps of the boards, and the head of the model with
+//!   time differences. `trained_pair` holds the statistics of that model, `trained` those of the
+//!   single-board model.
 
 pub mod capture;
 pub mod decision;
 pub mod detect;
 pub mod inputs;
 pub mod model;
+pub mod pair;
+pub mod shared;
 pub mod trained;
+pub mod trained_pair;
 
 /// Microphone sample rate in Hz.
 pub const AUDIO_RATE: u32 = 16_000;

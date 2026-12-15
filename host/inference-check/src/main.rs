@@ -25,6 +25,8 @@
 //! statistics continue from one take to the next. The program prints one JSON object per line: a tap,
 //! a dropped tap, or the end of a take.
 //!
+//! The modes `pair-windows` and `pair` run the two-board firmware: see `pair_replay.rs`.
+//!
 //! Options:
 //!
 //! - `--mean A,B,...` and `--variance A,B,...`: training statistics of the 7 channels (default: the
@@ -37,6 +39,8 @@
 #[allow(dead_code)]
 #[path = "../../../firmware/inference/src/pipeline/mod.rs"]
 mod pipeline;
+
+mod pair_replay;
 
 use nanoglia::{Encoding, Global, Graph, Target};
 use pipeline::capture::{Capture, Event, Tap};
@@ -128,6 +132,9 @@ fn write_record(file: &mut impl Write, classifier: &Classifier, probabilities: &
 }
 
 fn run(arguments: &[String]) -> Result<(), String> {
+    if arguments.first().is_some_and(|mode| mode.starts_with("pair")) {
+        return pair_replay::run(arguments);
+    }
     let (positional, options) = parse(arguments)?;
     if positional.len() < 3 {
         return Err("usage: inference-check windows|stream MODELS FILE... [OPTIONS]".into());
@@ -218,7 +225,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
                 1 => {
                     samples.clear();
                     samples.extend((0..count).map(|index| i16_at(payload, index)));
-                    capture.push_audio(&samples, timestamp)
+                    capture.push_audio(&samples, timestamp, None)
                 }
                 2 => {
                     let block: Vec<[i16; IMU_AXES]> = (0..count)

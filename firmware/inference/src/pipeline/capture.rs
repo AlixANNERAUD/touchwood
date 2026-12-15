@@ -14,6 +14,7 @@
 use super::detect::{
     frame_level_db, pick_onset, Detector, DetectorOptions, HighPass, PICK_HALF_WINDOW, PICK_MAIN, PICK_NOISE,
 };
+use super::shared::{SharedClock, SyncPoint};
 use super::{AUDIO_LEN, AUDIO_PRE, AUDIO_RATE, IMU_AXES, IMU_LEN, IMU_PRE, IMU_RATE};
 
 /// Samples of one detector frame (2 ms).
@@ -42,6 +43,9 @@ pub struct Tap {
     pub picked: bool,
     /// Highest high-pass frame level in the 18 ms after the detection, in dB above the noise floor.
     pub level_db: f32,
+    /// Onset on the shared clock of several boards (`shared::fixed_time`), if the capture gets sync
+    /// points.
+    pub shared_onset: Option<u32>,
     /// Index of the first sample of the IMU window in the IMU stream.
     pub imu_start: i64,
     pub audio: [i16; AUDIO_LEN],
@@ -135,6 +139,7 @@ pub struct Capture {
     frame_sum: f32,
     audio_clock: Clock<16>,
     imu_clock: Clock<32>,
+    shared: SharedClock,
     imu: [ImuSample; IMU_RING],
     /// IMU samples received.
     imu_count: u64,
@@ -155,6 +160,7 @@ impl Tap {
             onset: 0.0,
             picked: false,
             level_db: 0.0,
+            shared_onset: None,
             imu_start: 0,
             audio: [0; AUDIO_LEN],
             imu: [[0; IMU_AXES]; IMU_LEN],
@@ -173,6 +179,7 @@ impl Capture {
             frame_sum: 0.0,
             audio_clock: Clock::new(),
             imu_clock: Clock::new(),
+            shared: SharedClock::new(),
             imu: [[0; IMU_AXES]; IMU_RING],
             imu_count: 0,
             imu_first: None,
@@ -197,6 +204,18 @@ impl Capture {
     /// Measured IMU sample rate in Hz (the nominal rate during the first second).
     pub fn imu_rate(&self) -> f64 {
         1e6 / self.imu_period
+    }
+
+    /// True if the capture has the sync points for a shared time.
+    #[allow(dead_code)]
+    pub fn shared_ready(&self) -> bool {
+        self.shared.ready()
+    }
+
+    /// Measured timer ticks in one USB frame.
+    #[allow(dead_code)]
+    pub fn ticks_per_frame(&self) -> f64 {
+        self.shared.ticks_per_frame()
     }
 
     /// Microphone samples received. Only `host/inference-check` reads it.
@@ -233,6 +252,7 @@ impl Capture {
     /// The microphone stream lost samples: forget the pending tap and the timestamps of the stream.
     pub fn audio_gap(&mut self) -> Event {
         self.audio_clock.clear();
+        self.shared.audio_gap();
         self.drop_pending(Dropped::AudioGap)
     }
 
@@ -269,10 +289,14 @@ impl Capture {
     }
 
     /// Add microphone samples in stream order. `timestamp` is the board time in microseconds at the end
-    /// of the block. The block length must be a multiple of `HOP`.
-    pub fn push_audio(&mut self, block: &[i16], timestamp: u32) -> Event {
+    /// of the block. The block length must be a multiple of `HOP`. `sync` holds the hardware times of the
+    /// block, for the shared clock of several boards.
+    pub fn push_audio(&mut self, block: &[i16], timestamp: u32, sync: Option<&SyncPoint>) -> Event {
         let time = self.unwrap(timestamp);
         self.audio_clock.push((self.position + block.len() as u64) as f64, time);
+        if let Some(point) = sync {
+            self.shared.push(self.position + block.len() as u64, point);
+        }
         let mut event = Event::None;
         for &sample in block {
             if self.position == 0 {
@@ -342,6 +366,7 @@ impl Capture {
                 for (i, sample) in self.tap.audio.iter_mut().enumerate() {
                     *sample = self.raw[((start + i as u64) % AUDIO_RING as u64) as usize];
                 }
+                self.tap.shared_onset = self.shared.time(self.tap.onset);
                 let (Some(audio_offset), Some(imu_offset)) = (
                     self.audio_clock.offset(AUDIO_PERIOD),
                     self.imu_clock.offset(self.imu_period),
@@ -423,7 +448,7 @@ mod tests {
                     noise
                 }
             });
-            let event = capture.push_audio(&samples, end_us as u32);
+            let event = capture.push_audio(&samples, end_us as u32, None);
             if event != Event::None {
                 events[count] = event;
                 count += 1;

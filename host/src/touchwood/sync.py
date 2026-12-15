@@ -5,7 +5,7 @@ bus" is the bus that `lsusb -t` shows under one root hub. On a host with an EHCI
 full-speed devices on its root ports go to a companion controller, and each companion controller
 has its own frame counter. Each packet has a frame number that counts from 0 to 2047. The firmware records, with a hardware
 timer at 16 MHz, when each audio block ended and when the latest SOF packet arrived (see
-`firmware/acquisition/src/sync.rs`). Each sync frame holds these two times and the frame number.
+`firmware/board/src/sync.rs`). Each sync frame holds these two times and the frame number.
 
 This module turns them into one linear map per board and per take:
 
