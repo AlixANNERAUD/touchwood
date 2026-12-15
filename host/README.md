@@ -26,7 +26,7 @@ Use `--extra cuda` or `--extra mps` in place of `--extra cpu` to get another PyT
 | `scripts/record.py` | Guided recording from one to three boards at once: random order of points (`--points`) or zones (`--zones`), tap counting, quality checks, session log (`takes.csv`) |
 | `scripts/sync_check.py` | Prints the fit residuals of the synchronisation of a take and the time difference of each tap between two boards (validation procedure in the docstring) |
 | `scripts/board_layout.py` | Geometric score and search of the board positions under the table |
-| `scripts/export_tflite.py` | Keras → int8 `.tflite` checked against nanoglia's operators, written to `firmware/inference/models/` |
+| `scripts/export_tflite.py` | Keras → int8 `.tflite` of an untrained stand-in model, checked against nanoglia's operators, written to `~/.cache/touchwood-scratch/export-tflite/` by default. No firmware uses this file |
 | `scripts/export_sweep_fits.py` | Int8 accuracy of every CNN fit that a sweep saved (`sweep.py --save-fits`) |
 | `scripts/train_single_board.py` | Trains the CNN of the single-board firmware (`firmware/inference`) and writes the statistics of its standardisation |
 | `scripts/inference_parity.py`, `inference-check/` | Check that the pipeline source of the firmware gives the host inputs and zones on recorded taps (see below) |
@@ -354,7 +354,7 @@ done
 cp "$work"/export/final/*.tflite ../firmware/inference/models/
 PYTHONPATH=src uv run --project firmware-export --group export python scripts/inference_parity.py \
     --fits "$work/fit" --exports "$work/export" --data data/raw --work "$work/parity" \
-    --cross-session 20261201_table1_s1
+    --cross-session 20261201_table1_s1 --firmware-self-test ../firmware/inference/models
 ```
 
 - `train_single_board.py` trains the `cnn` of board B (both sensors, no time differences, 4 x 2, width 1)
@@ -362,6 +362,10 @@ PYTHONPATH=src uv run --project firmware-export --group export python scripts/in
   `fold4` are one cross-validation for the accuracy. The 6 fits take about 2 minutes on a laptop, and
   the same options give the same `.tflite` files again. `--session` selects another session, and
   `--extra-training-sessions` adds the taps of other sessions to the training taps.
+- `inference_parity.py --firmware-self-test ../firmware/inference/models` writes the stored tap of the
+  self-test of the firmware (`self_test_windows.bin`, `self_test_expected.bin`) from the `final` fit.
+  Write these two files again when the models change. `cargo test` in `inference-check` runs the
+  self-test on the PC.
 - `trained.rs` holds the mean and the variance of the 6 IMU axes and of the log-energy over the training
   taps. The firmware starts its running standardisation from them. Write it and the three `.tflite`
   files from the same fit.

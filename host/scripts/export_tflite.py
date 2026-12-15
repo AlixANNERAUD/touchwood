@@ -16,7 +16,9 @@ import tensorflow as tf
 
 from touchwood.export import check_nanoglia, to_int8_tflite
 
-DEFAULT_OUT = Path(__file__).resolve().parents[2] / "firmware" / "inference" / "models" / "tap.tflite"
+# A scratch folder: `firmware/inference/models` holds the parts of the single-board CNN, which
+# `scripts/export_torch_cnn.py` exports.
+DEFAULT_OUT = Path.home() / ".cache" / "touchwood-scratch" / "export-tflite" / "tap.tflite"
 
 
 def placeholder_model(window: int = 400, n_zones: int = 9) -> tf.keras.Model:
