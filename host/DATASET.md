@@ -33,13 +33,17 @@ flowchart LR
 - Laptop with this repository (`host/` environment synced, `firmware/` builds).
 - Masking tape (about 40 m) and a marker, a tape measure, a set square, thin double-sided tape or Blu-Tack, and gaffer tape for the cables.
 
-**Flash and identify the boards.** Plug in one board at a time:
+**Flash and identify the boards.** Plug in one board at a time. `cargo run` flashes the only
+board plugged in. `flash.sh --list` shows its chip identifier: to flash it again later among
+other boards, put `BOARD=` and the identifier before `cargo run`. Its `/dev/serial/by-id/` name
+ends with its chip identifier. The shell blocks of this file have no comments, because zsh
+without `interactivecomments` reads a `#` as an argument.
 
 ```sh
 cd firmware
-cargo run --release -p acquisition      # the only board plugged in
-scripts/flash.sh --list                 # its chip identifier; to reflash it later among other boards: BOARD=<identifier> cargo run ...
-ls -l /dev/serial/by-id/                # its name ends with its chip identifier
+cargo run --release -p acquisition
+scripts/flash.sh --list
+ls -l /dev/serial/by-id/
 cd ../host
 uv run python scripts/record.py --session _check --label noise_check --seconds 3
 ```
@@ -151,10 +155,13 @@ The 4 points around each board are 7 cm from it. Their taps can be very loud: `r
 
 ### 3.1 Start
 
+The three boards must be listed in `/dev/serial/by-id/`. The session name is
+`<date>_<surface>_<setup>`.
+
 ```sh
 cd host
-ls -l /dev/serial/by-id/                                 # the three boards must be listed
-SESSION=20261210_table1_s1                               # <date>_<surface>_<setup>
+ls -l /dev/serial/by-id/
+SESSION=20261210_table1_s1
 ID=/dev/serial/by-id/usb-touchwood_touchwood_acquisition
 PORTS=A=${ID}_969305309bfdddb5-if00,B=${ID}_13623e9c24daa05e-if00,C=${ID}_2c793daf48495e48-if00
 ```
@@ -320,8 +327,8 @@ ID=/dev/serial/by-id/usb-touchwood_touchwood_acquisition
 PORTS="A=${ID}_CHIP_A-if00,B=${ID}_CHIP_B-if00,C=${ID}_CHIP_C-if00,D=${ID}_CHIP_D-if00"
 ```
 
-The point `p00_00` is at (5, 5) cm: the point nearest to the table corner on the side of
-boards C and D, near board C. Point `p<column>_<row>` is at (5 + 10 x column, 5 + 10 x row) cm.
+The point `p00_00` is at (5, 5) cm: the point at the table corner on the side of boards C
+and D, nearest to board C. Point `p<column>_<row>` is at (5 + 10 x column, 5 + 10 x row) cm.
 
 **Time budget.** Setup and step 1: about 45 min. Steps 2 to 5 (the recording hour): about
 40 to 60 min. Labelling, `NOTES.md` and backup: about 30 min. References from session 2:
