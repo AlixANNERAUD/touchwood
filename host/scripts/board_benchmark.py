@@ -256,15 +256,25 @@ def parse_line(session: Session, line: str) -> None:
     if kind == "error":
         result.error = message.strip()
     elif kind == "operator":
+        if not all(key in fields for key in ("index", "kernel", "cycles")):
+            return
         result.operators.append((int(fields["index"]), fields["kernel"], int(fields["cycles"])))
     else:
         result.fields.update({name: value for name, value in fields.items() if name not in ("width", "name", "cache")})
 
 
-def parse_text(text: str) -> Session:
+def parse_text(text: str, warn: bool = False) -> Session:
+    """The session of a saved log. A log of a run that retried holds a partial attempt first: only the
+    attempt after the last `benchmark` line is kept. Unreadable lines are skipped."""
     session = Session()
     for line in text.splitlines():
-        parse_line(session, line.strip())
+        if line.strip().startswith("benchmark"):
+            session = Session()
+        try:
+            parse_line(session, line.strip())
+        except ValueError:
+            if warn:
+                print(f"warning: unreadable line: {line[:80]!r}", file=sys.stderr)
     return session
 
 
@@ -571,12 +581,7 @@ def command_run(arguments: argparse.Namespace) -> int:
     log_path = arguments.output / f"{stamp}.log"
     if arguments.input is not None:
         text = arguments.input.read_text()
-        session = Session()
-        for line in text.splitlines():
-            try:
-                parse_line(session, line.strip())
-            except ValueError:
-                print(f"warning: unreadable line: {line[:80]!r}", file=sys.stderr)
+        session = parse_text(text, warn=True)
     else:
         port = find_port(arguments.wait, arguments.port, arguments.board)
         print(f"reading {port}", file=sys.stderr)

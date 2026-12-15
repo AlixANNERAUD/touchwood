@@ -98,7 +98,7 @@ To use other models, export a fit with `scripts/export_torch_cnn.py`, copy the t
 ### Limits
 
 - The firmware is not tested on a board yet. The PC checks cover the models, the checksums, the stored values of the input generator and the script (parsing, report, log writing, a serial port simulated with a pseudo-terminal and with a fake port object).
-- If the host closes the port during a pass (DTR drops), the firmware stops the pass at the next inference and waits for the next connection.
+- If the host closes the port during a pass (DTR drops), the firmware stops the pass at its next check of DTR, before an inference, and waits for the next connection.
 - If a part does not load, the firmware prints `error width=... message=...` for that part and goes on. The most likely cause is an operator that is not enabled (see the `op-*` features in `benchmark/Cargo.toml`) or an arena that is too small.
 - The time is for the CMSIS-NN kernels at `-O2` with the model in flash. The first convolution of the audio encoder has 1 input channel: `gesture/README.md` shows that such a convolution costs about 34 cycles for each multiply-accumulate on this board, against about 4.4 with 16 input channels.
 

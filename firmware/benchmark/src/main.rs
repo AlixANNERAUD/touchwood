@@ -2,11 +2,13 @@
 //!
 //! The firmware holds the three parts of the PyTorch CNN (audio encoder, IMU encoder, head) at
 //! width 1 and at width 2, in `models/width-1` and `models/width-2`. On each serial connection
-//! (the host sets DTR), it runs every part on a fixed input and prints `key=value` lines:
+//! (the host sets DTR), it runs every part on a fixed input.
 //!
 //! Each part runs twice, with the flash instruction cache off and then on (field `cache`). The cache
 //! (`NVMC.ICACHECNF.CACHEEN`) is off after a reset and nothing in the firmware enables it, unless the
 //! bootloader does: the line `benchmark` gives its state at the start (`cache_at_start`).
+//!
+//! The firmware prints `key=value` lines:
 //!
 //! - `part`: sizes of the model and of the memory that nanoglia needs;
 //! - `time`: CPU cycles and microseconds of one inference (minimum, mean, maximum);
@@ -308,6 +310,9 @@ async fn measure(serial: &mut Serial, part: &Part, cache: bool) -> Result<Measur
     // Set the cache state before the first inference. `cycles_first` is the first inference after the change.
     set_cache(false);
     set_cache(cache);
+    // Complete the register writes before the next instruction fetch.
+    cortex_m::asm::dsb();
+    cortex_m::asm::isb();
 
     // Checksum pass: one inference on each input. The first one also gives `cycles_first` and the
     // bytes of the output that the report prints.

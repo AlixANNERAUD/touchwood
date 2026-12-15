@@ -151,6 +151,20 @@ def test_first_difference(benchmark):
     assert "no difference" in benchmark.first_difference("0505", "0505")
 
 
+def test_parse_skips_a_cut_operator_line(benchmark):
+    session = benchmark.parse_text("operator width=2 name=head cache=off index=0 kern\r\n")
+    assert session.results["width-2/head/off"].operators == []
+
+
+def test_replay_of_a_retried_log_keeps_only_the_last_attempt(benchmark, expected):
+    complete = board_log(benchmark, expected)
+    lines = complete.splitlines()
+    partial = lines[: next(i for i, line in enumerate(lines) if line.startswith("part")) + 5]
+    assert any(line.startswith("operator") for line in partial)
+    session = benchmark.parse_text("\n".join(partial) + "\n" + complete)
+    assert session.results == benchmark.parse_text(complete).results
+
+
 def test_report_files_and_exit_code(benchmark, expected, tmp_path, capsys):
     log = tmp_path / "board.log"
     log.write_text(board_log(benchmark, expected))
