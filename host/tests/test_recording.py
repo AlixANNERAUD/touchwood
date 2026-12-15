@@ -346,3 +346,23 @@ def test_lock_with_a_damaged_process_number_is_stale(tmp_path):
     for content in ("0", "-1", "99999999999999999999"):
         lock.write_text(content)
         assert not lock_is_live(lock)
+
+
+def test_guided_double_tap_warns_for_a_third_tap():
+    generator = np.random.default_rng(7)
+    seconds = (0.6, 1.0, 2.2)
+    frames, takes = {}, {}
+    for board, start_ms in (("A", 0), ("B", 28)):
+        fields = board_arrays(generator, start_ms=start_ms, timer_ppm=0, taps=list(seconds), delay_ms=0, blocks=320)
+        frames[board] = fields
+        takes[board] = Take().finish()
+        for name, value in fields.items():
+            if name not in ("fs", "info"):
+                setattr(takes[board], name, value)
+    readers = {board: SimpleNamespace(info=fields["info"]) for board, fields in frames.items()}
+    quality, warnings = record.check_take(takes, readers, 3, guided_point=True)
+    assert quality["taps_A"] == quality["taps_B"] == 3
+    assert not any("taps detected" in warning for warning in warnings)
+    # Target 2 is one double tap: a third tap is not accepted, unlike the one extra tap of other targets.
+    _, warnings = record.check_take(takes, readers, 2, guided_point=True)
+    assert any("taps detected" in warning for warning in warnings)

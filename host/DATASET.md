@@ -310,25 +310,30 @@ this order:
 3. natural double taps (step 3);
 4. the 10 cm dead band (the band pairs of steps 3 and 4).
 
-All commands run from `host/`. Set once per session:
+All commands run from `host/`. Replace the upper-case words `CHIP_A`, `CHIP_B`, `CHIP_C`,
+`CHIP_D`, `MATERIAL`, `THICKNESS`, `LEGS` and `STAMP` with the real values before you run a
+command. Set once per session:
 
 ```sh
 SESSION=20261216_table1_s3
 ID=/dev/serial/by-id/usb-touchwood_touchwood_acquisition
-PORTS=A=${ID}_<chip of A>-if00,B=${ID}_<chip of B>-if00,C=${ID}_<chip of C>-if00,D=${ID}_<chip of D>-if00
+PORTS="A=${ID}_CHIP_A-if00,B=${ID}_CHIP_B-if00,C=${ID}_CHIP_C-if00,D=${ID}_CHIP_D-if00"
 ```
+
+The point `p00_00` is at (5, 5) cm: the corner of the table on the side of boards C and D,
+nearest to board C. Point `p<column>_<row>` is at (5 + 10 x column, 5 + 10 x row) cm.
 
 **Time budget.** Setup and step 1: about 45 min. Steps 2 to 5 (the recording hour): about
 40 to 60 min. Labelling, `NOTES.md` and backup: about 30 min. References from session 2:
-a continuous pass took about 5 min, and a guided pass over 32 points
-(`--points 16x8 --step 2 --offset 0,0`) about 11 min.
+a continuous pass took about 5 min, and a guided pass over 32 points with 5 taps per point
+(`--points 16x8 --step 2 --offset 0,0 --taps 5`) about 11 min.
 
 **Step 1: flash, identify, sync check, coupling check (about 20 min of the 45 min setup).**
 
 ```sh
-cd firmware
+cd ../firmware
 cargo run --release -p acquisition                        # the only board plugged in
-BOARD=<chip identifier> cargo run --release -p acquisition   # choose one board among several
+BOARD=CHIP_A cargo run --release -p acquisition           # choose one board among several
 scripts/flash.sh --list
 ls -l /dev/serial/by-id/                                  # one name per board, ending with its chip identifier
 cd ../host
@@ -338,8 +343,9 @@ uv run python scripts/identify_boards.py --seconds 6     # tap hard 3 times abov
 - `identify_boards.py` prints the peak and the RMS of the microphone of each board: the loudest
   board is the one under the taps, that is the first arrival. Do not run it while a recording
   runs: one program can open one port. Put the sticker A, B, C or D on each board, and write
-  the chip identifiers in a `NOTES.md` in the session folder. They are also in `session.json`
-  (`ports`), written by the first `record.py` run of the session.
+  the chip identifiers on paper. The first `record.py` run of the session (the coupling check)
+  creates the session folder and writes them in `session.json` (`ports`). Copy them into
+  `NOTES.md` in the session folder after the coupling check.
 - Mount the four boards at A (30, 70), B (140, 60), C (50, 10), D (110, 10), with the same
   orientation (§1), fixed rigidly, cables taped (§2). Plug all four into the same USB bus:
   check in `lsusb -t` that they are under the same root hub (§2).
@@ -348,9 +354,9 @@ uv run python scripts/identify_boards.py --seconds 6     # tap hard 3 times abov
   irregular pause of 0.7 to 1.5 s between taps:
 
 ```sh
-uv run python scripts/record.py --session ${SESSION}_sync --ports A=<by-id of A>,B=<by-id of B> \
+uv run python scripts/record.py --session ${SESSION}_sync --ports "A=${ID}_CHIP_A-if00,B=${ID}_CHIP_B-if00" \
     --label sync_check --seconds 40
-uv run python scripts/sync_check.py --session ${SESSION}_sync --take sync_check_<stamp>
+uv run python scripts/sync_check.py --session ${SESSION}_sync --take sync_check_STAMP
 ```
 
   The fast jitter (`usb jitter us`) must be a few microseconds, below 50 us. The difference of
@@ -363,9 +369,9 @@ uv run python scripts/sync_check.py --session ${SESSION}_sync --take sync_check_
 ```sh
 uv run python scripts/record.py --session $SESSION --ports $PORTS --operator alix \
     --label coupling_check --seconds 30 --condition finger \
-    --surface "table 80x160 cm, <material>, <thickness> mm" \
-    --layout "A (30,70), B (140,60), C (50,10), D (110,10); table 80x160 cm; points 16x8, pitch 10 cm, first point (5,5); legs at ..."
-uv run python scripts/sync_check.py --session $SESSION --take coupling_check_<stamp>
+    --surface "table 80x160 cm, MATERIAL, THICKNESS mm" \
+    --layout "A (30,70), B (140,60), C (50,10), D (110,10); table 80x160 cm; points 16x8, pitch 10 cm, first point (5,5); legs at LEGS"
+uv run python scripts/sync_check.py --session $SESSION --take coupling_check_STAMP
 ```
 
   The quality line must show `taps_A=10 ... taps_D=10 paired=10` and no warning (§5).
@@ -381,14 +387,15 @@ uv run python scripts/sync_check.py --session $SESSION --take coupling_check_<st
 
 ```sh
 uv run python scripts/record.py --session $SESSION --ports $PORTS --operator alix \
-    --points 16x8 --step 4 --offset 1,1 --taps 8 --condition finger \
+    --points 16x8 --step 4 --offset 1,1 --taps 8 --condition knuckle \
     --notes "calibration: 8 taps at one point of each 4x2 zone, random order"
 ```
 
 - The 8 takes are labelled `p01_01`, `p05_01`, `p09_01`, `p13_01`, `p01_05`, `p05_05`, `p09_05`
-  and `p13_05`, in a random order. Tap at the prompted point, 8 single taps, about one per
-  second, irregular. Each point lies 5 cm from the centre of its zone, in each axis, inside
-  the zone.
+  and `p13_05`, in a random order. Tap at the prompted point with the knuckle, 8 single taps,
+  about one per second, irregular. Each point lies 5 cm from the centre of its zone in x and
+  in y, towards `p00_00` (for example `p01_01` at (15, 15), zone centre (20, 20)): the same
+  corner of each zone. The models train on knuckle taps, so the calibration uses knuckle taps.
 - Do not use `--zones 8` for this. `--zones 8` records the labels `z0` to `z7` in a random
   order, and the prompt shows only the label: the operator taps at the centre of the zone
   `z<k>`, at (20 + 40 x (k % 4), 20 + 40 x (k // 4)) for the 4 x 2 grid, because zones are numbered
@@ -410,8 +417,9 @@ uv run python scripts/record.py --session $SESSION --ports $PORTS --operator ali
 
 - At each prompted point, tap twice in quick succession: a natural double tap, 0.3 to 0.5 s
   between the two taps (the pairs of session 2 were 0.36 s apart, median), then wait for the
-  next prompt. Exactly 2 taps per take: if the quality line shows 3 taps, or `paired` below 2,
-  press `r` and redo the take.
+  next prompt. Exactly 2 taps per take: if the quality line shows another tap count on a board, or
+  `paired` below 2, press `r` and redo the take. `record.py` warns for any count other than 2
+  in this mode. A take with 3 taps forms no pair. The prompt asks for one natural double tap.
 - To save time, use a subset and repeat the pass: `--points 16x8 --step 2 --offset 0,0`
   records 32 points in about 5 min; run it two or three times to get several double taps per
   point (each run re-randomises the order and records new takes).
@@ -463,6 +471,10 @@ ssh aanne001@arctic.criann.fr "ls ~/touchwood/host/data/raw/$SESSION | wc -l"   
 
 **Known pitfalls (from §3.1, §5, §8 and the session 2 notes).**
 
+- A soft second tap of a double tap can be lost: the detector removes a peak that comes less
+  than 0.5 s after the previous one and is 18 dB weaker (the ringing filter of
+  `src/touchwood/taps.py`). Tap the two taps with about the same force. The quality line then
+  shows 1 tap and `record.py` warns: redo the take.
 - Stopping `record.py`: the first Ctrl-C stops the current take and saves it; in guided mode it
   then shows the keep, redo or skip prompt. A second Ctrl-C exits without saving the take, and
   its `.partial` journals remain. Run

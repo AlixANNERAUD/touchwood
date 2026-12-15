@@ -227,7 +227,9 @@ def check_take(
         if clipped > 1e-4:
             warnings.append(f"board {b}: clipping on {clipped:.2%} of samples (tap softer)")
         count = len(onsets[b])
-        unexpected = not target <= count <= target + 1 if target and guided else False
+        # A guided double tap (target 2) must give exactly 2 taps: a third tap makes the take unpaired.
+        allowed = count == target if target == 2 else target <= count <= target + 1
+        unexpected = not allowed if target and guided else False
         if target and (unexpected or (not guided and abs(count - target) > max(2, target // 10))):
             warnings.append(f"board {b}: {len(onsets[b])} taps detected, {target} expected (double taps? too soft?)")
     clocks = {}
@@ -416,7 +418,10 @@ def record_one(
 ) -> tuple[dict[str, Take], bool, str, dict[str, Path], str]:
     """Record one take on all boards. Stops after --seconds, or once --taps taps are heard."""
     if prompt:
-        input(f"\n▶ {label}: press Enter, then tap {args.taps} times (≈1 per second, irregular)... ")
+        if args.taps == 2:
+            input(f"\n▶ {label}: press Enter, then tap one natural double tap (0.3 to 0.5 s apart)... ")
+        else:
+            input(f"\n▶ {label}: press Enter, then tap {args.taps} times (≈1 per second, irregular)... ")
     stamp = datetime.now().strftime("%H%M%S")
     journals = {b: session_dir / f"{b}_{label}_{stamp}.partial" for b in readers}
     for b, r in readers.items():
