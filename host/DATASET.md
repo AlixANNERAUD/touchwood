@@ -320,8 +320,8 @@ ID=/dev/serial/by-id/usb-touchwood_touchwood_acquisition
 PORTS="A=${ID}_CHIP_A-if00,B=${ID}_CHIP_B-if00,C=${ID}_CHIP_C-if00,D=${ID}_CHIP_D-if00"
 ```
 
-The point `p00_00` is at (5, 5) cm: the corner of the table on the side of boards C and D,
-nearest to board C. Point `p<column>_<row>` is at (5 + 10 x column, 5 + 10 x row) cm.
+The point `p00_00` is at (5, 5) cm: the point nearest to the table corner on the side of
+boards C and D, near board C. Point `p<column>_<row>` is at (5 + 10 x column, 5 + 10 x row) cm.
 
 **Time budget.** Setup and step 1: about 45 min. Steps 2 to 5 (the recording hour): about
 40 to 60 min. Labelling, `NOTES.md` and backup: about 30 min. References from session 2:
@@ -330,14 +330,20 @@ a continuous pass took about 5 min, and a guided pass over 32 points with 5 taps
 
 **Step 1: flash, identify, sync check, coupling check (about 20 min of the 45 min setup).**
 
+The blocks of this section have no shell comments: zsh without `interactivecomments` reads a
+`#` as an argument. Flash each board: the first `cargo run` line works when only one board is
+plugged in, the second line chooses one board among several. `flash.sh --list` and the
+`/dev/serial/by-id/` names show the chip identifier of each board. Then run
+`identify_boards.py` and tap hard 3 times above one board; repeat for each board.
+
 ```sh
 cd ../firmware
-cargo run --release -p acquisition                        # the only board plugged in
-BOARD=CHIP_A cargo run --release -p acquisition           # choose one board among several
+cargo run --release -p acquisition
+BOARD=CHIP_A cargo run --release -p acquisition
 scripts/flash.sh --list
-ls -l /dev/serial/by-id/                                  # one name per board, ending with its chip identifier
+ls -l /dev/serial/by-id/
 cd ../host
-uv run python scripts/identify_boards.py --seconds 6     # tap hard 3 times above ONE board; repeat for each board
+uv run python scripts/identify_boards.py --seconds 6
 ```
 
 - `identify_boards.py` prints the peak and the RMS of the microphone of each board: the loudest
@@ -462,11 +468,12 @@ uv run python scripts/record.py --session $SESSION --ports $PORTS --operator ali
 Add `noise_speech` (60 s) and `noise_objects` (60 s) if time allows (§3.3).
 
 **Step 6: backup (about 5 min).** Write `NOTES.md` in the session folder first (chip
-identifiers, board mounting, anything unusual), then copy to the cluster, as for session 2:
+identifiers, board mounting, anything unusual), then copy to the cluster, as for session 2.
+Compare the file count on the cluster with `ls data/raw/$SESSION | wc -l` on the laptop:
 
 ```sh
-rsync -a host/data/raw/$SESSION/ aanne001@arctic.criann.fr:~/touchwood/host/data/raw/$SESSION/
-ssh aanne001@arctic.criann.fr "ls ~/touchwood/host/data/raw/$SESSION | wc -l"   # compare with the local count
+rsync -a data/raw/$SESSION/ aanne001@arctic.criann.fr:~/touchwood/host/data/raw/$SESSION/
+ssh aanne001@arctic.criann.fr "ls ~/touchwood/host/data/raw/$SESSION | wc -l"
 ```
 
 **Known pitfalls (from §3.1, §5, §8 and the session 2 notes).**

@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from simulation import board_arrays, write_take
 
 from touchwood.dataset import PRE, load_recordings
@@ -348,9 +349,8 @@ def test_lock_with_a_damaged_process_number_is_stale(tmp_path):
         assert not lock_is_live(lock)
 
 
-def test_guided_double_tap_warns_for_a_third_tap():
+def double_tap_takes(seconds):
     generator = np.random.default_rng(7)
-    seconds = (0.6, 1.0, 2.2)
     frames, takes = {}, {}
     for board, start_ms in (("A", 0), ("B", 28)):
         fields = board_arrays(generator, start_ms=start_ms, timer_ppm=0, taps=list(seconds), delay_ms=0, blocks=320)
@@ -360,9 +360,18 @@ def test_guided_double_tap_warns_for_a_third_tap():
             if name not in ("fs", "info"):
                 setattr(takes[board], name, value)
     readers = {board: SimpleNamespace(info=fields["info"]) for board, fields in frames.items()}
-    quality, warnings = record.check_take(takes, readers, 3, guided_point=True)
-    assert quality["taps_A"] == quality["taps_B"] == 3
+    return takes, readers
+
+
+@pytest.mark.parametrize("guided_point", [True, False])
+def test_a_double_tap_take_warns_unless_it_has_exactly_two_taps(guided_point):
+    # Target 2 is one double tap: unlike other targets, one tap more or less is not accepted,
+    # because such a take forms no pair. `guided_point=False` is the detector of `--zones` takes.
+    for seconds, warns in (((0.6, 1.0), False), ((0.6,), True), ((0.6, 1.0, 2.2), True)):
+        takes, readers = double_tap_takes(seconds)
+        quality, warnings = record.check_take(takes, readers, 2, guided_point=guided_point)
+        assert quality["taps_A"] == quality["taps_B"] == len(seconds)
+        assert any("taps detected" in warning for warning in warnings) == warns, seconds
+    takes, readers = double_tap_takes((0.6, 1.0, 2.2))
+    _, warnings = record.check_take(takes, readers, 3, guided_point=guided_point)
     assert not any("taps detected" in warning for warning in warnings)
-    # Target 2 is one double tap: a third tap is not accepted, unlike the one extra tap of other targets.
-    _, warnings = record.check_take(takes, readers, 2, guided_point=True)
-    assert any("taps detected" in warning for warning in warnings)

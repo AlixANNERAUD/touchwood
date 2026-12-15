@@ -227,10 +227,14 @@ def check_take(
         if clipped > 1e-4:
             warnings.append(f"board {b}: clipping on {clipped:.2%} of samples (tap softer)")
         count = len(onsets[b])
-        # A guided double tap (target 2) must give exactly 2 taps: a third tap makes the take unpaired.
-        allowed = count == target if target == 2 else target <= count <= target + 1
-        unexpected = not allowed if target and guided else False
-        if target and (unexpected or (not guided and abs(count - target) > max(2, target // 10))):
+        if target == 2:
+            # One double tap: any other count makes the take unpaired, whatever the detector.
+            unexpected = count != 2
+        elif target and guided:
+            unexpected = not target <= count <= target + 1
+        else:
+            unexpected = bool(target) and abs(count - target) > max(2, target // 10)
+        if unexpected:
             warnings.append(f"board {b}: {len(onsets[b])} taps detected, {target} expected (double taps? too soft?)")
     clocks = {}
     for b, take in takes.items():
