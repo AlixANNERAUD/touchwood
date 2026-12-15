@@ -237,6 +237,9 @@ The loader reads `condition` from the row with that label and stamp in the sessi
 A missing row or empty condition gives `unknown`. The `confidence` field has the label grade.
 Guided taps and labelled taps without a grade use `ungraded` and pass all confidence thresholds.
 Two consecutive rows for the same square form a pair if they are the only two in that run.
+A guided take with a point label follows the same rule on its detected taps: a take with exactly
+two taps (recorded with `--taps 2`, one natural double tap) forms one pair, and any other tap
+count forms none (see §4.3).
 `tap_pair` stores the zero-based index of the first row in the take's labels file, or `-1` for
 an unpaired tap. The loader assigns pair indices before it filters taps.
 Point and zone classes describe location. Tap conditions are available as metadata.
@@ -293,6 +296,197 @@ The Phase 1 sessions vary **one thing at a time**, so the robustness study can t
 | s5 | day 3 | either | boards removed and re-glued on their outlines |
 
 That gives 1920 taps per session (1280 finger, 640 knuckle), recorded by each of the three boards. Phase 1 has about 7,700 taps or more, plus about 3.5 min of noise per session.
+
+### 4.3 Session 3: the held-out design test (`20261216_table1_s3`, or the real date)
+
+One lab session of about 3 hours, of which about 1 hour records. The four boards are mounted
+again from zero, as a new installation would be: A (30, 70), B (140, 60), C (50, 10), D (110, 10)
+(§2). Session 3 is the held-out session of the design: no model has seen its taps. It tests, in
+this order:
+
+1. the per-domain standardisation from the first taps (the calibration takes of step 2 give
+   8 taps per zone, in a random order over the whole table);
+2. a short calibration with labelled taps (step 2);
+3. natural double taps (step 3);
+4. the 10 cm dead band (the band pairs of steps 3 and 4).
+
+All commands run from `host/`. Set once per session:
+
+```sh
+SESSION=20261216_table1_s3
+ID=/dev/serial/by-id/usb-touchwood_touchwood_acquisition
+PORTS=A=${ID}_<chip of A>-if00,B=${ID}_<chip of B>-if00,C=${ID}_<chip of C>-if00,D=${ID}_<chip of D>-if00
+```
+
+**Time budget.** Setup and step 1: about 45 min. Steps 2 to 5 (the recording hour): about
+40 to 60 min. Labelling, `NOTES.md` and backup: about 30 min. References from session 2:
+a continuous pass took about 5 min, and a guided pass over 32 points
+(`--points 16x8 --step 2 --offset 0,0`) about 11 min.
+
+**Step 1: flash, identify, sync check, coupling check (about 20 min of the 45 min setup).**
+
+```sh
+cd firmware
+cargo run --release -p acquisition                        # the only board plugged in
+BOARD=<chip identifier> cargo run --release -p acquisition   # choose one board among several
+scripts/flash.sh --list
+ls -l /dev/serial/by-id/                                  # one name per board, ending with its chip identifier
+cd ../host
+uv run python scripts/identify_boards.py --seconds 6     # tap hard 3 times above ONE board; repeat for each board
+```
+
+- `identify_boards.py` prints the peak and the RMS of the microphone of each board: the loudest
+  board is the one under the taps, that is the first arrival. Do not run it while a recording
+  runs: one program can open one port. Put the sticker A, B, C or D on each board, and write
+  the chip identifiers in a `NOTES.md` in the session folder. They are also in `session.json`
+  (`ports`), written by the first `record.py` run of the session.
+- Mount the four boards at A (30, 70), B (140, 60), C (50, 10), D (110, 10), with the same
+  orientation (§1), fixed rigidly, cables taped (§2). Plug all four into the same USB bus:
+  check in `lsusb -t` that they are under the same root hub (§2).
+- **Sync check** (once per setup, §2): put two boards side by side, touching each other, plugged
+  in the way you use for the session, and record 20 taps on the line between them, with an
+  irregular pause of 0.7 to 1.5 s between taps:
+
+```sh
+uv run python scripts/record.py --session ${SESSION}_sync --ports A=<by-id of A>,B=<by-id of B> \
+    --label sync_check --seconds 40
+uv run python scripts/sync_check.py --session ${SESSION}_sync --take sync_check_<stamp>
+```
+
+  The fast jitter (`usb jitter us`) must be a few microseconds, below 50 us. The difference of
+  each tap between the two boards must be near zero (a few tens of microseconds) and stable,
+  with a standard deviation below 30 us. Then delete `data/raw/${SESSION}_sync`: it is a check
+  folder, like `_check` in §1, not a session.
+- **Coupling check**, the first take of the session (it writes `session.json`): all four boards
+  mounted, 10 taps at the centre of the table (80, 40), about one tap per second, irregular:
+
+```sh
+uv run python scripts/record.py --session $SESSION --ports $PORTS --operator alix \
+    --label coupling_check --seconds 30 --condition finger \
+    --surface "table 80x160 cm, <material>, <thickness> mm" \
+    --layout "A (30,70), B (140,60), C (50,10), D (110,10); table 80x160 cm; points 16x8, pitch 10 cm, first point (5,5); legs at ..."
+uv run python scripts/sync_check.py --session $SESSION --take coupling_check_<stamp>
+```
+
+  The quality line must show `taps_A=10 ... taps_D=10 paired=10` and no warning (§5).
+  `sync_check.py` must accept the shared clock of the four boards (no "cannot be trusted"
+  error, frame alignment within tolerance, `usb jitter us` below 50 us). Each pair of boards must
+  have a stable per-tap difference: standard deviation below 30 us. The bias of the difference is
+  the geometry of the centre tap (C and D arrive first, B last) and must not change from tap to
+  tap. The take keeps the label `coupling_check`, which is not a tap point: the sweep drops
+  such rows (`keep_tap_points`).
+
+**Step 2: calibration taps first (about 10 min).** One guided take per zone of the 4 x 2 grid,
+8 taps each, in a random order:
+
+```sh
+uv run python scripts/record.py --session $SESSION --ports $PORTS --operator alix \
+    --points 16x8 --step 4 --offset 1,1 --taps 8 --condition finger \
+    --notes "calibration: 8 taps at one point of each 4x2 zone, random order"
+```
+
+- The 8 takes are labelled `p01_01`, `p05_01`, `p09_01`, `p13_01`, `p01_05`, `p05_05`, `p09_05`
+  and `p13_05`, in a random order. Tap at the prompted point, 8 single taps, about one per
+  second, irregular. Each point lies 5 cm from the centre of its zone, in each axis, inside
+  the zone.
+- Do not use `--zones 8` for this. `--zones 8` records the labels `z0` to `z7` in a random
+  order, and the prompt shows only the label: the operator taps at the centre of the zone
+  `z<k>`, at (20 + 40 x (k % 4), 20 + 40 x (k // 4)) for the 4 x 2 grid, because zones are numbered
+  row by row from the far left, like the points. But a `z` label is not a tap point
+  (`p<column>_<row>`): the loader gives such a take no sample-level onset picker and no pair, and
+  the sweep drops every row whose label is not a tap point (`keep_tap_points`). The labels of
+  `--points 16x8 --step 4 --offset 1,1` are tap points, one inside each zone, and
+  `merge_points(raw, labels, points=(16, 8), zones=(4, 2))` maps each of them to its zone.
+- These 64 taps are the calibration: 8 labelled taps per zone, spread over the whole table in
+  a random order.
+
+**Step 3: natural double taps at guided random points (about 20 min).**
+
+```sh
+uv run python scripts/record.py --session $SESSION --ports $PORTS --operator alix \
+    --points 16x8 --taps 2 --condition knuckle \
+    --notes "natural double taps: one double tap per point, 0.3 to 0.5 s between the two taps"
+```
+
+- At each prompted point, tap twice in quick succession: a natural double tap, 0.3 to 0.5 s
+  between the two taps (the pairs of session 2 were 0.36 s apart, median), then wait for the
+  next prompt. Exactly 2 taps per take: if the quality line shows 3 taps, or `paired` below 2,
+  press `r` and redo the take.
+- To save time, use a subset and repeat the pass: `--points 16x8 --step 2 --offset 0,0`
+  records 32 points in about 5 min; run it two or three times to get several double taps per
+  point (each run re-randomises the order and records new takes).
+- **Pairing.** The loader pairs only a run of exactly two consecutive rows with the same
+  tap-point label within one take (`pair_runs` in `src/touchwood/dataset.py`; `tap_pair` stores
+  the first row of the pair, and `sweep.Dataset.pairs` groups the two rows of a pair). Labelled
+  takes (a labels CSV) always followed this rule; guided takes did not, so the guided takes of
+  session 2 were never paired. Now a guided point take with exactly two detected taps forms one
+  pair. Therefore: record one double tap per take, with `--taps 2`. Get several double taps
+  per point from several passes over the same points, not from one take with `--taps 4`: a run
+  of four rows is no pair. The take must carry a point label: use `--points`, not `--zones`.
+
+**Step 4: one or two continuous row-major knuckle passes (about 5 min each).**
+
+```sh
+uv run python scripts/record.py --session $SESSION --ports $PORTS --operator alix \
+    --label sequence_pass1_2taps_rowmajor --seconds 360 --condition knuckle
+```
+
+One continuous take: all 128 points row by row from `p00_00`, each row from column 00 to
+column 15, 2 taps per square, about 2 s between squares (as in session 2). Label it
+afterwards:
+
+```sh
+uv run python scripts/label_sequence.py data/raw/$SESSION sequence_pass1_2taps_rowmajor \
+    --boards "A=30,70 B=140,60 C=50,10 D=110,10" --columns 16 --rows 8 --taps 2
+```
+
+Optionally, one pass by the second team member: the same commands with `--operator <name>` and a
+label such as `sequence_pass2_2taps_rowmajor_<name>`. The labeller needs the positions of all
+four boards in `--boards`, with A first and B second.
+
+**Step 5: a short noise take (about 1 min).**
+
+```sh
+uv run python scripts/record.py --session $SESSION --ports $PORTS --operator alix \
+    --label noise_silence --seconds 30 --condition none
+```
+
+Add `noise_speech` (60 s) and `noise_objects` (60 s) if time allows (§3.3).
+
+**Step 6: backup (about 5 min).** Write `NOTES.md` in the session folder first (chip
+identifiers, board mounting, anything unusual), then copy to the cluster, as for session 2:
+
+```sh
+rsync -a host/data/raw/$SESSION/ aanne001@arctic.criann.fr:~/touchwood/host/data/raw/$SESSION/
+ssh aanne001@arctic.criann.fr "ls ~/touchwood/host/data/raw/$SESSION | wc -l"   # compare with the local count
+```
+
+**Known pitfalls (from §3.1, §5, §8 and the session 2 notes).**
+
+- Stopping `record.py`: the first Ctrl-C stops the current take and saves it; in guided mode it
+  then shows the keep, redo or skip prompt. A second Ctrl-C exits without saving the take, and
+  its `.partial` journals remain. Run
+  `uv run python scripts/recover_take.py --session $SESSION` after the process has stopped.
+  Recovery ignores a lock whose process no longer runs; use `--force` only when no `record.py`
+  runs and the lock is still reported (a process number can be reused). Run only one
+  `record.py` or `recover_take.py` per session at a time: both rewrite `takes.csv`.
+- Set `--condition` correctly when the take starts. In session 2, every take was recorded as
+  `finger` but tapped with a knuckle, and the condition was corrected in the notes afterwards.
+- Session 2 had interrupted passes and one aborted take (a `*.partial` file left in the session
+  folder). An interrupted pass still gets labels: check `--missing-row` and
+  `--trim-setup-taps` of `label_sequence.py` when a whole row is absent or setup taps sit at
+  the ends of the take.
+- Read the quality line of every take (§5). Redo on "taps detected, N expected", dropped
+  blocks, IMU samples dropped, clipping (tap softer), "only N taps heard by all boards", no audio
+  (firmware or cable), no IMU data (reflash `acquisition`).
+- Tap on the centre of the square, within about 1 cm: the point label is the position. One tap
+  type per take. About one tap per second, irregular. No double taps, except in step 3. Hands
+  off the table between taps. Keep quiet during a take.
+- All boards on the same USB bus (`lsusb -t`). A take without sync frames on every board falls
+  back to the host arrival time (about 0.1 ms), which is too coarse for the time differences.
+- Use the `by-id` names in `--ports`, never `/dev/ttyACM*`. The `noise_` prefix keeps the noise
+  takes out of the training data. `data/raw/` is git-ignored: never `git add` a recording, and
+  never write into another session's folder (a session folder is append-only, §6).
 
 ---
 

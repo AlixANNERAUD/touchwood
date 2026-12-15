@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from simulation import TAP_SECONDS, board_arrays, write_take
 
+from touchwood import sweep
 from touchwood.dataset import load_recordings
 
 
@@ -153,3 +154,25 @@ def test_window_start_times_include_the_margin(tmp_path):
     # The window starts 80 samples (5 ms) plus the margin (2 ms) before the onset.
     for board in "AB":
         assert raw[f"t_{board}"] - raw[f"ws_{board}"] == pytest.approx(5.0 + margin / 16, abs=0.04)
+
+
+def test_guided_point_take_with_exactly_two_taps_forms_one_pair(tmp_path):
+    rng = np.random.default_rng(7)
+
+    def boards(taps):
+        return {
+            name: board_arrays(rng, start_ms=start_ms, timer_ppm=ppm, taps=taps, delay_ms=delay)
+            for name, start_ms, ppm, delay in (("A", 0.0, 40, 0.0), ("B", 120.0, -25, 1.5))
+        }
+
+    # One natural double tap: two taps 0.4 s apart in one guided point take.
+    write_take(tmp_path, "s1", "p03_02", "101010", boards([1.0, 1.4]))
+    # Three taps in one guided point take: no pair (a run must have exactly two rows).
+    write_take(tmp_path, "s1", "p05_04", "101011", boards([1.0, 2.0, 3.0]))
+    # A guided take whose label is not a tap point (for example --zones 8): no pair.
+    write_take(tmp_path, "s1", "z3", "101012", boards([1.0, 1.4]))
+    raw, labels = load_recordings(tmp_path)
+    assert labels == ["p03_02", "p05_04", "z3"]
+    assert raw["take_label"].tolist() == ["p03_02"] * 2 + ["p05_04"] * 3 + ["z3"] * 2
+    assert raw["tap_pair"].tolist() == [0, 0, -1, -1, -1, -1, -1]
+    assert sweep.Dataset(raw, labels).pairs.tolist() == [[0, 1]]

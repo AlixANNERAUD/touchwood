@@ -66,6 +66,21 @@ def parse_name(path: Path) -> tuple[str, str, str]:
     return parts[0], "_".join(parts[1:-1]), parts[-1]
 
 
+def pair_runs(point_labels: np.ndarray) -> np.ndarray:
+    """`tap_pair` of each row: the first row of a run of exactly two rows with the same tap-point label, else -1.
+
+    A labelled take can hold several runs (one per square). A guided take holds one run: every row
+    has the take's point label, so a guided point take with exactly two taps (one double tap,
+    recorded with `--taps 2`) forms one pair, and a take with any other tap count forms none.
+    """
+    pair = np.full(len(point_labels), -1)
+    for point, run in groupby(range(len(point_labels)), key=point_labels.__getitem__):
+        indices = list(run)
+        if len(indices) == 2 and GUIDED_POINT_LABEL.fullmatch(point):
+            pair[indices] = indices[0]
+    return pair
+
+
 def refine_onsets(audio: np.ndarray, coarse: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Refine each coarse onset with the sample-level picker.
 
@@ -97,7 +112,10 @@ def load_recordings(
 
     A ``<label>_<stamp>_labels.csv`` or ``<label>_labels.csv`` file next to a take defines each
     tap and its per-board onset. Each run of exactly two rows with the same point label defines
-    a pair before any windows or confidence grades are filtered. The session, label and stamp
+    a pair before any windows or confidence grades are filtered. A guided point take (label
+    ``p<column>_<row>``, no labels CSV) follows the same rule on its detected taps: a take with
+    exactly two taps, recorded for example with ``--taps 2`` as one natural double tap, forms one
+    pair, and any other tap count forms none. The session, label and stamp
     identify the take. The condition comes from the matching row in ``takes.csv``.
     Other takes use onset detection and matching. For guided
     point takes with sync frames on every board, the detector filters the table ringing
@@ -261,11 +279,7 @@ def load_recordings(
             unknown = sorted(set(confidence) - {*CONFIDENCE_LEVELS, "ungraded"})
             if unknown:
                 raise ValueError(f"{session}/{label}_{stamp}: unknown confidence values {unknown}")
-            pair = np.full(len(rows), -1)
-            for point, run in groupby(range(len(rows)), key=point_labels.__getitem__):
-                indices = list(run)
-                if len(indices) == 2 and GUIDED_POINT_LABEL.fullmatch(point):
-                    pair[indices] = indices[0]
+            pair = pair_runs(point_labels)
         else:
             guided = GUIDED_POINT_LABEL.fullmatch(label) and all(
                 len(data.get("sync_seq", ())) for data in files.values()
@@ -297,7 +311,7 @@ def load_recordings(
                 onsets = match_onsets(detected, FS, tol_s)
             point_labels = np.full(len(onsets[boards[0]]), label)
             confidence = np.full(len(point_labels), "ungraded")
-            pair = np.full(len(point_labels), -1)
+            pair = pair_runs(point_labels)
         ok = np.ones(len(onsets[boards[0]]), dtype=bool)
         if min_confidence is not None:
             ok &= confidence_mask(confidence, min_confidence)
