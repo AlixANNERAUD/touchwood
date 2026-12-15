@@ -679,10 +679,13 @@ def test_session_three_directions_are_opt_in(transfer):
 
 def test_session_three_calibrates_once_and_updates_after_prediction(transfer, monkeypatch, tmp_path):
     experiment = small_experiment(transfer)
-    first, second, calibration, test = np.split(np.arange(512), [240, 480, 488])
+    first, second, calibration, test = np.split(np.arange(512), [212, 424, 488])
     experiment.domains.update(
         session1=first, session2=second, sessions12=np.r_[first, second], calibration=calibration, session3=test
     )
+    experiment.point[calibration] = np.repeat(np.arange(8), 8)
+    experiment.y[calibration] = np.repeat(np.arange(8), 8)
+    experiment.pairs = experiment.pairs[~np.isin(experiment.pairs, calibration).any(axis=1)]
     experiment.point[test[:2]] = experiment.point[calibration[0]]
     experiment.pairs = experiment.pairs[:-1]  # The last two test taps have no pair.
     task = {
@@ -701,7 +704,7 @@ def test_session_three_calibrates_once_and_updates_after_prediction(transfer, mo
 
     def fit(matrix, y, model, parameters, rows, seed, weights):
         np.testing.assert_array_equal(rows, np.r_[first, second, calibration])
-        np.testing.assert_array_equal(weights[-8:], 10)
+        np.testing.assert_array_equal(weights[-len(calibration) :], 10)
         for group in (first, second, calibration):
             np.testing.assert_allclose(matrix[group].mean(axis=0), 0, atol=1e-12)
 
@@ -726,7 +729,7 @@ def test_session_three_calibrates_once_and_updates_after_prediction(transfer, mo
     setup = {
         "session_three": "20261216_table1_s3",
         "weights": [10],
-        "calibration_counts": {"ABC": [1] * 8},
+        "calibration_counts": {"ABC": [8] * 8},
         "notes": {"ABC": []},
     }
     transfer.session_three_report(tmp_path, setup, [unit])
@@ -738,46 +741,64 @@ def test_session_three_calibrates_once_and_updates_after_prediction(transfer, mo
     assert other.n_pairs.tolist() == [10, 10]
 
 
-@pytest.mark.parametrize("paired", [True, False])
-def test_guided_calibration_keeps_later_taps_at_the_same_point(transfer, paired):
+SESSION_THREE = "20261216_table1_s3"
+CALIBRATION_POINTS = [f"p{column:02}_{row:02}" for column in (13, 1, 5, 9) for row in (5, 1)]
+
+
+def guided_experiment(transfer, calibration=CALIBRATION_POINTS, test_label="p13_01", test_size=2, paired=True):
     experiment = small_experiment(transfer)
-    labels = [f"p{column:02}_{row:02}" for column in (13, 1, 5, 9) for row in (5, 1)]
-    target = "20261216_table1_s3"
-    # The loader sorts by label. The first two rows are the last take in recording order.
-    experiment.taps = {
-        "session": [target] * 19,
-        "take_label": [labels[0], labels[0], labels[0], *np.repeat(labels, 2)],
-        "take_stamp": ["120000", "120000", "110000", *np.repeat([f"11000{i}" for i in range(8)], 2)],
-    }
-    experiment.sequence = transfer.recording_ranks(experiment.taps["session"], experiment.taps["take_stamp"])
-    if not paired:
-        experiment.pairs = experiment.pairs[1:]
-    experiment.point[0:2] = experiment.point[2]
-    transfer.add_session_three(experiment, target, last_stamp="110007")
-    np.testing.assert_array_equal(experiment.domains["calibration"], np.arange(2, 19))
-    assert "Later taps at calibration points: 2." in experiment.notes
+    # Store the test rows first to check that the split follows recording order.
+    labels = [test_label] * test_size + np.repeat(calibration, 8).tolist()
+    stamps = ["120000"] * test_size + np.repeat([f"1100{i:02}" for i in range(len(calibration))], 8).tolist()
+    sessions = [SESSION_THREE] * len(labels)
+    experiment.taps = {"session": sessions, "take_label": labels, "take_stamp": stamps}
+    experiment.sequence = transfer.recording_ranks(sessions, stamps)
+    experiment.point = np.unique(labels, return_inverse=True)[1]
+    experiment.pairs = np.array([[0, 1]]) if paired else np.empty((0, 2), dtype=int)
+    return experiment
+
+
+def test_double_tap_at_p13_01_ends_calibration_without_a_manual_cutoff(transfer, capsys):
+    experiment = guided_experiment(transfer)
+    transfer.add_session_three(experiment, SESSION_THREE)
+    np.testing.assert_array_equal(experiment.domains["calibration"], np.arange(2, 66))
     np.testing.assert_array_equal(experiment.domains["session3"], [0, 1])
-    assert f"Complete pairs: {int(paired)}." in experiment.notes[0]
-    experiment.taps["take_label"][2:5] = ["p00_00"] * 3
-    with pytest.raises(ValueError, match="guided calibration points"):
-        transfer.add_session_three(experiment, target)
+    assert "Later taps at calibration points: 2." in experiment.notes
+    assert "Complete pairs: 1." in experiment.notes[0]
+    warning = capsys.readouterr().err
+    assert "Warning" in warning and "120000" in warning and "complete pair" in warning
 
 
-def test_interrupted_calibration_keeps_repeated_takes_until_the_first_other_point(transfer):
-    experiment = small_experiment(transfer)
-    target = "20261216_table1_s3"
-    points = [f"p{column:02}_{row:02}" for column in (13, 1, 5, 9) for row in (5, 1)]
-    labels = [*points[:3], *reversed(points), "p00_00", points[0]]
-    experiment.taps = {
-        "session": [target] * len(labels),
-        "take_label": labels,
-        "take_stamp": [f"1100{i:02}" for i in range(len(labels))],
-    }
-    transfer.add_session_three(experiment, target)
-    np.testing.assert_array_equal(experiment.domains["calibration"], np.arange(11))
-    np.testing.assert_array_equal(experiment.domains["session3"], [11, 12])
-    with pytest.raises(ValueError, match="no initial calibration take"):
-        transfer.add_session_three(experiment, target, last_stamp="110012")
+@pytest.mark.parametrize(("size", "paired", "reason"), [(3, False, "3 loaded taps"), (4, True, "complete pair")])
+def test_either_a_short_take_or_a_pair_ends_calibration(transfer, capsys, size, paired, reason):
+    experiment = guided_experiment(transfer, test_size=size, paired=paired)
+    transfer.add_session_three(experiment, SESSION_THREE)
+    np.testing.assert_array_equal(experiment.domains["session3"], np.arange(size))
+    assert reason in capsys.readouterr().err
+
+
+def test_interrupted_calibration_keeps_repeated_takes_until_the_first_other_point(transfer, capsys):
+    labels = [*CALIBRATION_POINTS[:3], *reversed(CALIBRATION_POINTS)]
+    experiment = guided_experiment(transfer, labels, test_label="p00_00")
+    transfer.add_session_three(experiment, SESSION_THREE)
+    np.testing.assert_array_equal(experiment.domains["calibration"], np.arange(2, 90))
+    np.testing.assert_array_equal(experiment.domains["session3"], [0, 1])
+    assert "p00_00 is not a calibration point" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="p00_00 at 120000 is not a calibration point"):
+        transfer.add_session_three(experiment, SESSION_THREE, last_stamp="120000")
+
+
+def test_manual_cutoff_allows_a_missing_final_repeat_on_board_d(transfer):
+    experiment = guided_experiment(transfer)
+    experiment.boards = tuple("ABCD")
+    transfer.add_session_three(experiment, SESSION_THREE, last_stamp="110008")
+    np.testing.assert_array_equal(experiment.domains["calibration"], np.arange(2, 66))
+    np.testing.assert_array_equal(experiment.domains["session3"], [0, 1])
+    with pytest.raises(ValueError, match="missing guided calibration points"):
+        transfer.add_session_three(experiment, SESSION_THREE, last_stamp="110006")
+    for invalid in ("1108", "11000x", "246000"):
+        with pytest.raises(ValueError, match="HHMMSS"):
+            transfer.add_session_three(experiment, SESSION_THREE, last_stamp=invalid)
 
 
 def test_skipped_calibration_point_only_excludes_the_affected_boards(transfer, tmp_path, monkeypatch, capsys):
@@ -788,16 +809,19 @@ def test_skipped_calibration_point_only_excludes_the_affected_boards(transfer, t
         sessions=(transfer.SESSION_ONE, transfer.SESSION_TWO, target),
         conditions=("finger", "knuckle", "knuckle"),
     )
-    raw = dataset.raw
-    raw["take_stamp"] = np.full(dataset.taps, "120000")
-    raw["available_audio_D"] = dataset.sessions != transfer.SESSION_ONE
     points = [f"p{column:02}_{row:02}" for column in (1, 5, 9, 13) for row in (1, 5)]
-    for index, label in enumerate(points):
-        row = np.flatnonzero((dataset.sessions == target) & (dataset.point == dataset.labels.index(label)))[0]
-        raw["take_label"][row] = label
-        raw["take_stamp"][row] = f"11000{index}"
-        if index == 2:
-            raw["available_audio_D"][row] = False
+    calibration = [
+        np.flatnonzero((dataset.sessions == target) & (dataset.point == dataset.labels.index(label)))[0]
+        for label in points
+    ]
+    rows = np.r_[np.arange(dataset.taps), np.repeat(calibration, 8)]
+    raw = {key: values[rows] for key, values in dataset.raw.items()}
+    raw["take_stamp"] = np.full(len(rows), "120000")
+    raw["available_audio_D"] = raw["group"] != transfer.SESSION_ONE
+    raw["take_label"][-64:] = np.repeat(points, 8)
+    raw["take_stamp"][-64:] = np.repeat([f"11000{i}" for i in range(8)], 8)
+    raw["tap_pair"][-64:] = -1
+    raw["available_audio_D"][raw["take_stamp"] == "110002"] = False
     monkeypatch.setattr(S, "load_raw", lambda source: (raw, dataset.labels))
     options = [
         "--output",
@@ -827,11 +851,11 @@ def test_skipped_calibration_point_only_excludes_the_affected_boards(transfer, t
         assert f"ignores {option}" in captured.err
     setup = json.loads((tmp_path / "setup.json").read_text())
     assert not any(key.startswith("online") for key in setup)
-    assert setup["calibration_counts"] == {"ABC": [1] * 8}
+    assert setup["calibration_counts"] == {"ABC": [8] * 8}
     report = (tmp_path / "report.md").read_text()
     assert "Skipped boards ABCD" in report and "p05_01" in report
-    assert "Later taps at calibration points: 8." in report
+    assert "Later taps at calibration points: 16." in report
     (unit,) = transfer.read_units(tmp_path)
     assert unit["model"] == "cnn" and unit["boards"] == "ABC"
-    assert unit["n_test"] == unit["initial"]["n_test"] == 248
+    assert unit["n_test"] == unit["initial"]["n_test"] == 256
     assert unit["other_points"]["n_test"] == 240

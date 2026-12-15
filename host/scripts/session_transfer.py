@@ -111,6 +111,7 @@ import warnings
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -364,11 +365,32 @@ def add_session_three(experiment: Experiment, target: str, last_stamp: str | Non
     points = {f"p{column:02}_{row:02}" for column in range(1, 16, 4) for row in (1, 5)}
     if target[:8] <= SESSION_TWO[:8]:
         raise ValueError(f"{target}: session 3 must follow session 2")
-    count = next((i for i, label in enumerate(labels) if label not in points), len(rows))
     if last_stamp is not None:
-        if last_stamp not in stamps[:count]:
-            raise ValueError(f"{target}: no initial calibration take at {last_stamp}")
-        count = int(np.searchsorted(stamps, last_stamp, side="right"))
+        if not re.fullmatch(r"(?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]", last_stamp):
+            raise ValueError("--last-calibration-stamp must be a time in HHMMSS format")
+        # A board can lose all the taps of the last calibration take.
+        count = int((stamps <= last_stamp).sum())
+        for stamp, label in zip(stamps[:count], labels[:count]):
+            if label not in points:
+                raise ValueError(f"{target}: {label} at {stamp} is not a calibration point")
+    else:
+        count = 0
+        for (stamp, label), take in groupby(zip(stamps, labels)):
+            size = len(list(take))
+            if label not in points:
+                reason = f"{label} is not a calibration point"
+            elif np.isin(experiment.pairs, rows[count : count + size]).all(axis=1).any():
+                reason = "the take contains a complete pair"
+            elif size <= 3:
+                reason = f"the take has only {size} loaded taps"
+            else:
+                count += size
+                continue
+            print(
+                f"Warning for boards {''.join(experiment.boards)}: calibration ended before {stamp} because {reason}.",
+                file=sys.stderr,
+            )
+            break
     missing = points - set(labels[:count])
     if missing:
         raise ValueError(f"{target}: missing guided calibration points {', '.join(sorted(missing))}")
@@ -1839,7 +1861,9 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--transforms", type=names(TRANSFORMS), help=", ".join(TRANSFORMS))
     parser.add_argument("--directions", type=names(tuple(DIRECTIONS)))
     parser.add_argument("--session-three", help="target folder name for the guided calibration experiment")
-    parser.add_argument("--last-calibration-stamp", metavar="HHMMSS", help="last included session 3 calibration take")
+    parser.add_argument(
+        "--last-calibration-stamp", metavar="HHMMSS", help="inclusive time limit for session 3 calibration"
+    )
     parser.add_argument("--exclude-guided", action="store_true", help="leave the guided takes of session 2 out")
     parser.add_argument("--report-only", action="store_true", help="write the report from the existing unit files")
     arguments = parser.parse_args(argv)
