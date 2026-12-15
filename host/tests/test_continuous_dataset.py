@@ -42,6 +42,8 @@ def test_continuous_labels_host_time_and_imu(tmp_path):
     assert raw["take_label"].tolist() == ["continuous", "continuous"]
     assert raw["take_stamp"].tolist() == ["1", "1"]
     assert raw["audio_A"].shape == (2, 800)
+    assert raw["onset_A"].tolist() == starts_a
+    assert raw["onset_B"].tolist() == starts_b
     assert raw["imu_A"].shape == (2, IMU_LEN, 6)
     assert int(np.nanargmax(np.abs(raw["imu_A"][0, :, 0]))) == 4
     assert np.all(raw["time_source"] == "host_arrival_time")

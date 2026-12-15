@@ -7,6 +7,8 @@ Raw dataset format (a dict of numpy arrays, N taps):
     group      (N,) str                     recording session (for session-wise splits)
     t_<b>      (N,) float                   onset time of board b on one shared clock, in milliseconds
                                             (optional, see `load_recordings`)
+    onset_<b>  (N,) float                   onset of the tap in the audio of board b of its take, as a
+                                            fractional sample index
     ws_<b>     (N,) float                   time of the first sample of `audio_<b>` on the same shared clock,
                                             in milliseconds. It is NaN unless the take has USB sync frames
                                             for every board (`time_source` `sync_frames`)
@@ -328,6 +330,7 @@ def load_recordings(
         for board in boards:
             audio_onsets = np.rint(onsets[board][ok]).astype(int)
             out[f"audio_{board}"].append(cut_windows(audio[board], audio_onsets, AUDIO_LEN, PRE, audio_margin))
+            out[f"onset_{board}"].append(np.asarray(onsets[board][ok], dtype=float))
             if all_sync:
                 times = clocks[board].frames(onsets[board][ok])
                 window_starts = clocks[board].frames(audio_onsets - PRE - audio_margin)
