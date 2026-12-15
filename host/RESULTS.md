@@ -730,6 +730,55 @@ The final fit, trained on session 2, on the replayed take of board B of session 
 
 Limits: one seed. Session 1 has 59 pairs outside the band. The cross-validation with session 2 is not replayed through the firmware code.
 
+## Two-board firmware
+
+`firmware/inference` with the roles `pair-main` and `pair-secondary` classifies a tap with the boards A and B (see `firmware/README.md`). All the computation runs on the two boards. Its model is the `cnn` for AB with both sensors and the time difference, at width 1 and learning rate 0.01, on the 4 x 2 grid. `scripts/train_single_board.py --boards AB` trains it on the 1665 knuckle taps of session 2 that both boards recorded. As for one board, the IMU axes and the log-energy of each board, and the time difference, are standardised with the statistics of the training taps. Nothing of this section is measured on a board.
+
+### Accuracy in one session
+
+One cross-validation of 5 folds grouped by tap point, seed 0, with the folds of the sweep. Float model:
+
+| Width | Single | Double | Band single | Band double |
+|---|---|---|---|---|
+| 1 | 80.9 | 83.1 | 96.4 | 97.0 |
+| 2 | 81.9 | 83.6 | 98.2 | 99.5 |
+
+The sweep gives 94.6 (width 1) and 95.4 (width 2) for the mean of the pairs of boards, outside the band with double taps (see "Width"). AB is one of the best pairs. One seed does not separate the two widths. The firmware uses width 1, for the inference time.
+
+### Firmware code against the host
+
+`scripts/pair_parity.py` runs the pipeline source of the firmware for both boards on the PC (`host/inference-check`), with the portable C kernels of CMSIS-NN. The message of the secondary board goes through its text line to the matcher of the main board.
+
+Same windows and the time difference of the host, for the final fit and the 5 folds (3330 taps): the int8 inputs of the head are equal on all 329670 values, and the zone probabilities are equal to those of the int8 model on the builtin kernels of LiteRT on all taps.
+
+Replayed takes. The firmware code gets each take of session 2 as the two boards receive it: the microphone blocks with their recorded sync frames, and the IMU reads, in the order of their arrival on the PC. Each board detects its taps and converts its onsets to the shared clock with the latest 32 sync points. The host uses line fits over the whole take. Final fit, statistics of the training taps:
+
+| Measure | Value |
+|---|---|
+| Labelled taps that both boards heard and matched | 1566 of 1665 |
+| Taps of the main board alone in the labelled takes | 45 |
+| Taps of the secondary board alone in the labelled takes | 15 |
+| Matched taps without a label in the labelled takes | 17 |
+| Matched taps in the 5 noise takes (one of them contains taps) | 18 |
+| Time difference against the host, taps with the host onsets on both boards (994 taps) | 95 % within 0.73 us, maximum 1.19 us |
+| Time difference against the host, all matched taps | median 0.00 us, 95 % within 50.8 us |
+| Same zone as the host int8 model | 1550 of 1566 |
+
+- The conversion to the shared clock on the board agrees with the host to about 1 us. The larger differences come from the onsets: one sample of onset difference on one board is 62.5 us.
+- A tap needs a detection on both boards. The 99 labelled taps without a match include the taps in the first second of a take, where the detectors do not run (33 for board B alone, see "Single-board firmware").
+
+Held-out taps. Each fold classifies its own test taps from the replayed takes. Mean of the 5 folds:
+
+| Pipeline | Single | Double | Band single | Band double |
+|---|---|---|---|---|
+| Host int8 model, host windows, all test taps | 80.8 | 82.8 | 96.1 | 97.8 |
+| Firmware code, statistics of the training taps | 80.2 | 82.4 | 96.1 | 97.8 |
+| Firmware code, adaptation of the first 64 taps | 81.2 | 82.4 | 96.6 | 98.8 |
+
+The firmware path loses no accuracy against the host. The firmware values use the taps that both boards detected (1566 of 1665).
+
+Limits: one seed. No replay of another session: session 1 has no sync frames, so its time differences come from the arrival times on the PC and the boards cannot reproduce them. The single-board model lost most of its accuracy on another session (see "Another session"), and the same is expected here: train with the taps of the new session.
+
 ## Conclusions
 
 - Use the 4 x 2 grid with double taps, three boards and time differences. Two boards (for example AB) are possible, with about 2 points less.
@@ -743,5 +792,6 @@ Limits: one seed. Session 1 has 59 pairs outside the band. The cross-validation 
 - A new session to test the design: boards mounted again, natural double taps, calibration taps at the start.
 - A model that estimates the position, to reject taps in the dead band on the device.
 - A tap detector that ignores the low-frequency ringing, or applies the gate before the refractory period, to recover the missed taps.
+- The two-board firmware on two boards: the shared clock from the hardware times, the relay, and the accuracy on new taps. Then a radio link between the boards in place of the relay on the laptop.
 - The single-board firmware on a board: the inference time, the arena use, the outputs of the Arm kernels against the PC, and the accuracy on new taps.
 - In the firmware: the rejection of taps in the dead band or with low confidence, and the fusion of several boards.

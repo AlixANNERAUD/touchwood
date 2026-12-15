@@ -30,6 +30,8 @@ Use `--extra cuda` or `--extra mps` in place of `--extra cpu` to get another PyT
 | `scripts/export_sweep_fits.py` | Int8 accuracy of every CNN fit that a sweep saved (`sweep.py --save-fits`) |
 | `scripts/train_single_board.py` | Trains the CNN of the single-board firmware (`firmware/inference`) and writes the statistics of its standardisation |
 | `scripts/inference_parity.py`, `inference-check/` | Check that the pipeline source of the firmware gives the host inputs and zones on recorded taps (see below) |
+| `scripts/pair_parity.py` | The same check for the two-board firmware: the shared clock, the messages, the match of the taps and the zones (see below) |
+| `scripts/pair_relay.py` | Lab: copies the tap messages of the secondary board to the main board of the two-board firmware. It computes nothing |
 | `scripts/nanoglia_parity.py`, `nanoglia-check/` | Check that the nanoglia runtime matches LiteRT on an exported fit, part by part (see below) |
 | `scripts/board_benchmark.py` | Lab benchmark of the int8 CNN parts on the board (width 1 and 2): expected output checksums from LiteRT (`prepare`), serial reading, checksum check and report (`run`), see `firmware/README.md` |
 | `scripts/tp5_gesture.py` | TP 5 (practical work session 5 of the course): retrains the TP 2 gesture model from `data/tp2/` (or takes the TP 2 files) + test windows for `firmware/gesture`, with the reference probabilities |
@@ -384,6 +386,53 @@ cargo test --release --manifest-path inference-check/Cargo.toml
 uv run --extra cpu pytest tests/test_train_single_board.py
 PYTHONPATH=src uv run --project firmware-export --group test pytest tests/test_inference_parity.py
 ```
+
+## Two-board firmware: model and parity check
+
+`firmware/inference` with the role features `pair-main` and `pair-secondary` classifies a tap with the
+boards A and B and their time difference (`firmware/README.md`, "inference: two boards find the zone
+together"). Train its model, export it, and check the firmware pipeline of both boards on recorded
+taps, from `host/`:
+
+```sh
+work="$HOME/.cache/touchwood-scratch/pair"
+uv run --extra cpu python scripts/train_single_board.py --data data/raw --boards AB --output "$work/fit" \
+    --folds 5 --workers 6 --firmware-statistics ../firmware/inference/src/pipeline/trained_pair.rs
+for fit in "$work"/fit/*/; do
+    PYTHONPATH=src uv run --project firmware-export --group export python scripts/export_torch_cnn.py \
+        "$fit" "$work/export/$(basename "$fit")"
+done
+cp "$work"/export/final/*.tflite ../firmware/inference/models/pair/
+PYTHONPATH=src uv run --project firmware-export --group export python scripts/pair_parity.py \
+    --fits "$work/fit" --exports "$work/export" --data data/raw --work "$work/parity" \
+    --firmware-self-test ../firmware/inference/models/pair
+```
+
+- `train_single_board.py --boards AB` trains the `cnn` for the two boards with their time difference (the
+  onset of B minus the onset of A on the shared clock, in milliseconds). Each board has its own
+  statistics of the IMU axes and of the log-energy. The time difference is standardised with its mean
+  and standard deviation over the training taps. `trained_pair.rs` holds all these statistics.
+  `--session` and `--extra-training-sessions` work as for one board.
+- `pair_parity.py` runs the modes `pair-windows` and `pair` of `host/inference-check`. One process
+  runs the firmware code of both boards: the secondary board makes its message, the message goes through
+  its text line, and the main board matches it to its own tap and runs the head. The replay gives the
+  two boards their microphone blocks with the recorded sync frames, so it also checks the conversion of
+  an onset to the shared clock on the board. `RESULTS.md` ("Two-board firmware") has the results.
+- `--firmware-self-test` writes the stored taps of the self-tests of the two roles. `cargo test` in
+  `inference-check` runs these self-tests on the PC.
+- The replay of the 44 takes of session 2 for 6 fits takes about 10 minutes. The first run writes the
+  stream files (about 165 MB) into `--work`.
+
+Tests:
+
+```sh
+cargo test --release --manifest-path inference-check/Cargo.toml
+uv run --extra cpu pytest tests/test_train_single_board.py
+PYTHONPATH=src uv run --project firmware-export --group test pytest tests/test_pair_parity.py
+```
+
+In the lab, `scripts/pair_relay.py` copies the message lines of the secondary board to the main board
+(`firmware/README.md` has the procedure). It needs `pyserial`, which the default environment has.
 
 ## TensorFlow notes
 

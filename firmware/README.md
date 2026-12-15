@@ -6,7 +6,7 @@ Rust firmware for the Arduino Nano 33 BLE Sense (nRF52840). No Arduino IDE (inte
 |---|---|---|
 | `board` | lib | Board support: pins, sensor power-up, USB serial, bootloader entry, IMU (inertial measurement unit) detection |
 | `acquisition` | bin | Streams the microphone and the IMU (Rev1 only) continuously over USB serial, for dataset collection |
-| `inference` | bin | One board detects a tap, runs the int8 CNN (convolutional neural network) on its microphone and IMU windows with [nanoglia](https://github.com/AlixANNERAUD/nanoglia), and prints the zone over USB serial (Rev1 only), see [inference](#inference-one-board-finds-the-zone-of-a-tap) |
+| `inference` | bin | One board detects a tap, runs the int8 CNN (convolutional neural network) on its microphone and IMU windows with [nanoglia](https://github.com/AlixANNERAUD/nanoglia), and prints the zone over USB serial (Rev1 only), see [inference](#inference-one-board-finds-the-zone-of-a-tap). With a role feature, two boards classify a tap together, see [two boards](#inference-two-boards-find-the-zone-together) |
 | `gesture` | bin | TP 5 (practical work session 5 of the course): IMU gestures (idle, side, forward, up_down) with nanoglia, see [`gesture/README.md`](gesture/README.md) |
 | `benchmark` | bin | Time and memory of the three int8 parts of the tap CNN (audio encoder, IMU encoder, head) at width 1 and width 2, see [benchmark](#benchmark-time-and-memory-of-the-cnn-parts) |
 
@@ -17,11 +17,13 @@ Size at the latest build (release; flash is text + data, static RAM is data + bs
 | Crate | Flash | Static RAM |
 |---|---|---|
 | `acquisition` | ~27 KB | ~12 KB |
-| `inference` | ~164 KB (31 KB of it is the model) | ~101 KB (32 KB of it is the nanoglia arena) |
+| `inference` | ~168 KB (31 KB of it is the model) | ~104 KB (32 KB of it is the nanoglia arena) |
+| `inference`, feature `pair-main` | ~175 KB (33 KB of it is the model) | ~105 KB |
+| `inference`, feature `pair-secondary` | ~170 KB | ~104 KB |
 | `gesture` | ~211 KB (80 KB of it is the model) | ~26 KB (18 KB of it is the nanoglia arena) |
 | `benchmark` | ~190 KB (87 KB of it are the six models) | ~68 KB (64 KB of it is the nanoglia arena) |
 
-The application has 960 KB of flash and 256 KB of RAM available. All four crates fit in these limits. The sizes are those of `cargo build --release -p <crate>`. A build of the whole workspace (`cargo build --release`) links the nanoglia features of all crates into each binary: `inference` is then about 179 KB and `benchmark` about 205 KB. Build each crate alone.
+The application has 960 KB of flash and 256 KB of RAM available. All four crates fit in these limits. The sizes are those of `cargo build --release -p <crate>`. A build of the whole workspace (`cargo build --release`) links the nanoglia features of all crates into each binary: `inference` and `benchmark` are then about 15 KB larger. Build each crate alone.
 
 ## benchmark: time and memory of the CNN parts
 
@@ -226,7 +228,7 @@ A session starts when a program opens the port (DTR, data terminal ready, set) a
 
 ### Synchronisation of several boards
 
-Boards on the same USB bus receive the same start-of-frame (SOF) packet every millisecond, with the same 11-bit frame number. The firmware uses it as a shared clock. It needs no extra hardware. `acquisition/src/sync.rs` implements it:
+Boards on the same USB bus receive the same start-of-frame (SOF) packet every millisecond, with the same 11-bit frame number. The firmware uses it as a shared clock. It needs no extra hardware. `board/src/sync.rs` implements it, for `acquisition` and for the two-board roles of `inference`:
 
 - `TIMER3` counts at 16 MHz from boot (32 bits, wraps after 268 s).
 - PPI (programmable peripheral interconnect) channel 1 copies the timer value into `CC[0]` at each `USBD.EVENTS_SOF`. PPI channel 0 copies it into `CC[1]` at each `PDM.EVENTS_END`, the end of each 256-sample buffer of the microphone. Hardware does both captures, with no interrupt latency.
@@ -295,7 +297,7 @@ RGB LED: the colour is the column (red, green, blue, white for columns 0 to 3). 
 - The three `.tflite` files in [`inference/models/`](inference/models/) are embedded with `include_bytes!` (32136 B) and loaded at run time by nanoglia: the weights stay in flash. The stored tap of the self-test adds 2808 B of flash.
 - The graphs and their execution contexts need 21357 B on the PC (portable C kernels): 16511 B for the microphone encoder, 3695 B for the IMU encoder and 1151 B for the head. The firmware reserves 32 KB, because the Arm kernels of CMSIS-NN can need other scratch buffers. The `status` line gives the use on the board: decrease `ARENA_BYTES` from it.
 - Other static RAM: 27.7 KB for the capture (microphone, high-pass and IMU rings, and the windows of one tap), 16.3 KB and 10.0 KB for the two channels, 5.8 KB for the float inputs, 2.8 KB for the windows of the self-test.
-- Size of the image (`cargo build --release -p inference`): 167712 B (163.8 KB) of flash, 103536 B (101.1 KB) of static RAM.
+- Size of the image (`cargo build --release -p inference`): 172312 B (168.3 KB) of flash, 106096 B (103.6 KB) of static RAM.
 
 ### Lab procedure
 
@@ -365,3 +367,138 @@ PORT=/dev/serial/by-id/usb-touchwood_touchwood_inference_CHIP_B-if00 mise run mo
 - The LSM9DS1 (Rev1) is required. A Rev2 board (BMI270) shows the red LED and classifies nothing.
 - The firmware has no rejection: every detected event gets a zone, also an object that is put down on the table.
 - The models are built in. A new model needs a new build.
+
+## inference: two boards find the zone together
+
+Two Rev1 boards classify a tap together, with the CNN for the boards A (30, 70) and B (140, 60) and their time difference. All the computation runs on the two boards. The boards have no wire to each other, and they stay on the USB ports of the laptop for power and for the shared clock. A program on the laptop copies the lines of one board to the other board and computes nothing. Not tested on a board.
+
+The same crate builds the three firmwares. A cargo feature gives the role:
+
+| Build | Role | Board |
+|---|---|---|
+| `cargo build --release -p inference` | single board (the section above) | the board at B |
+| `cargo build --release -p inference --features pair-secondary` | secondary: sends one message for each tap | the board at A |
+| `cargo build --release -p inference --features pair-main` | main: matches the taps, runs the head, prints the zone | the board at B |
+
+The model is the `cnn` for the boards AB with both sensors and the time difference, at width 1, trained on the knuckle taps of session 2 by `host/scripts/train_single_board.py --boards AB`. The two boards share the encoders. See "Two-board firmware" in [`host/RESULTS.md`](../host/RESULTS.md) for the accuracy and the comparison with the host.
+
+### How it works
+
+1. **Each board** runs the capture, the detection, the onset picker, the windows and the two encoders of the single-board firmware, with its own running statistics.
+2. **Shared clock** (`pipeline/shared.rs`, `board/src/sync.rs`). A hardware timer at 16 MHz captures the end of each microphone buffer and the latest USB start-of-frame (SOF) packet, as in `acquisition`. Each board converts the onset of a tap to the frame time: the frame number of the SOF packets, in milliseconds, which all boards on one USB bus share. The host does this conversion with two line fits over a whole take. A board uses the latest 32 sync points (0.5 s) and the ticks per frame measured since its start. The frame number has 11 bits, so the shared time of a tap is a time modulo 2048 ms.
+3. **Message** (`pipeline/pair.rs`). For each tap, the secondary board makes a block of 64 bytes: version, board index, counter, shared onset (in 1/65536 ms), standardised log-energy, level, the int8 outputs of its two encoders (32 and 16 values), and a CRC-16. The block does not depend on the transport. Over USB serial, the board prints it as one text line: `pair ` and the block in base64 (93 characters).
+4. **Relay** (`host/scripts/pair_relay.py`). The script copies each `pair ` line of the secondary board to the serial port of the main board, byte for byte, and prints the lines of both boards. It does not decode a message.
+5. **Match** (`pipeline/pair.rs`). The main board keeps its own taps and the messages for 1 s at most. A message and a tap are the same tap if their shared onsets are 20 ms apart or less (`ALIGN_TOLERANCE_MS` of the host). The time difference is the onset of board B minus the onset of board A, in milliseconds. A tap that only one board heard gets a `single` line and no zone.
+6. **Head and decision.** The main board converts the int8 outputs of the two boards to float values, standardises the time difference with running statistics, runs the head (99 inputs) and fuses double taps, as the single-board firmware does.
+
+The adaptation follows `ADAPTATION` in `main.rs`: each board updates its statistics with its first 64 taps after a reset, and the main board updates the statistics of the time difference with the first 64 matched taps.
+
+The message has a board index, and the matcher and the head take the board count from the statistics file (`pipeline/trained_pair.rs`, `BOARDS`). A third board needs a model for three boards and a third role. A radio link can send the 64-byte block as it is, in place of the text line and the relay.
+
+### Output
+
+Lines of the main board. The values in this example are not measured:
+
+```text
+tap zone=5 col=1 row=1 p=93% dt=+1.23ms level=52dB t=12.34s infer=143ms
+double zone=5 col=1 row=1 p=96% dt=+1.21ms level=50dB t=12.71s infer=142ms
+single board=1 level=45dB t=15.02s
+single board=0 level=44dB counter=17
+bad message Checksum
+status selftest=ok cache=on adapt=on floor=-12.3dB imu=955.5Hz taps=12 lost_audio=0 lost_imu=0 arena=21504/32768
+role main sync=on frame=16000.12ticks
+pairs=11 own_only=1 remote_only=0 bad_messages=0
+```
+
+- `tap` and `double`: a tap that both boards heard. `dt` is the time difference, the onset of board B minus the onset of board A. `infer` is the time of the two encoders and of the head on this board.
+- `single board=1`: only this board heard the tap. `single board=0`: only the secondary board did. Board 0 is the board at A, board 1 the board at B.
+- `bad message`: a `pair ` line that did not decode (`Checksum`, `Length`, `Version` or `Board`).
+- `role`: `sync=on` means that the board has the hardware times for the shared clock. It needs the SOF packets of the USB host. `frame` is the measured number of timer ticks in one USB frame (16000 nominal).
+- The secondary board prints its `pair ` line and `sent counter=17 level=44dB t=15.01s infer=120ms` for each tap, the same `status` and `role` lines, and `dropped NoSharedClock` for a tap without a shared time.
+
+LED of the main board: as the single-board firmware. LED of the secondary board: white for 0.1 s at each sent tap. Green for 1 s at the start and steady red have the same meaning on both.
+
+Self-test at the start, with `selftest=ok|fail` in the `status` line:
+
+- Secondary board: one stored training tap of board A goes through its two encoders. The int8 outputs must equal those of the LiteRT builtin kernels on the PC.
+- Main board: one stored training tap of board B goes through its two encoders. With the stored message of board A for the same tap and their time difference, the int8 output of the head must equal the LiteRT output.
+
+Both roles turn the flash instruction cache on at the start (`cache=on`).
+
+### Memory
+
+| Role | Flash | Static RAM |
+|---|---|---|
+| `pair-main` | 179376 B (175.2 KB) | 107224 B (104.7 KB) |
+| `pair-secondary` | 174392 B (170.3 KB) | 106048 B (103.6 KB) |
+
+- The three `.tflite` files in [`inference/models/pair/`](inference/models/pair/) are 33736 B. The two roles load the three parts. The secondary board does not run the head (6848 B): one code path loads the parts for all the roles.
+- The graphs and their contexts need 21405 B on the PC. The arena is 32 KB, as for the single-board firmware.
+- The stored taps of the self-tests are 2864 B (secondary) and 2880 B (main).
+
+### Lab procedure
+
+The blocks of this section have no shell comments. Replace the upper-case words `CHIP_A`, `CHIP_B` and `SESSION3` with the real values. `CHIP_A` and `CHIP_B` are the chip identifiers of the boards that are at the positions A and B now (`scripts/flash.sh --list`, and `session.json` of the session). In session 2 the board at B was `13623e9c24daa05e`. After a remount the boards can differ.
+
+The built-in model was trained on session 2. As for one board, the demonstration needs a model that also trains on the taps of the new session. Record session 3 first (`host/DATASET.md` §4.3), with the four boards on `acquisition`.
+
+**Train with session 3.** From `host/`:
+
+```sh
+lab="$HOME/.cache/touchwood-scratch/pair-session-3"
+uv run --extra cpu python scripts/train_single_board.py --data data/raw \
+    --session SESSION3 --boards AB --extra-training-sessions 20261208_table1_s2 \
+    --folds 5 --workers 6 --output "$lab/fit" \
+    --firmware-statistics ../firmware/inference/src/pipeline/trained_pair.rs
+PYTHONPATH=src uv run --project firmware-export --group export python scripts/export_torch_cnn.py \
+    "$lab/fit/final" "$lab/export/final"
+cp "$lab"/export/final/*.tflite ../firmware/inference/models/pair/
+PYTHONPATH=src uv run --project firmware-export --group export python scripts/pair_parity.py \
+    --fits "$lab/fit" --exports "$lab/export" --only final --data data/raw --work "$lab/parity" \
+    --skip-streams --firmware-self-test ../firmware/inference/models/pair
+cargo test --release --manifest-path inference-check/Cargo.toml
+```
+
+- The takes of session 3 that count are the same as for one board: the knuckle point takes of steps 2 and 3 load without a labels file, and a continuous pass of step 4 counts only after `label_sequence.py`.
+- `train_single_board.py` prints the accuracy of a cross-validation on session 3 (about 3 minutes for the 6 fits).
+- The three `.tflite` files, `trained_pair.rs` and the two `self_test_*.bin` files must come from the same fit. The commands above write them all. `cargo test` runs the self-tests of the two roles on the PC with the new files. It must pass before the flash.
+- These commands do not change the single-board model (`models/*.tflite`, `trained.rs`).
+
+**Flash the two boards.** From `firmware/`, with the two boards plugged into the same USB bus (the same root hub in `lsusb -t`, as for a recording):
+
+```sh
+scripts/flash.sh --list
+BOARD=CHIP_A cargo run --release -p inference --features pair-secondary
+BOARD=CHIP_B cargo run --release -p inference --features pair-main
+ls /dev/serial/by-id/
+```
+
+The two ports must show in `/dev/serial/by-id/`, with the names `usb-touchwood_touchwood_pair_secondary_CHIP_A-if00` and `usb-touchwood_touchwood_pair_main_CHIP_B-if00`.
+
+**Run the relay.** From `host/`:
+
+```sh
+uv run python scripts/pair_relay.py --log data/live/pair.log
+```
+
+The script finds the two boards by these names. With other boards plugged in that have the same roles, give `--secondary` and `--main` with the two port paths. Ctrl+C stops it.
+
+1. Wait for the green LED of both boards, then for the `status` and `role` lines of both. Check `selftest=ok`, `cache=on` and `sync=on` on both, and `lost_audio=0`.
+2. Tap a knuckle in the middle of each zone, single taps then double taps. Each tap must give a `sent` line of the secondary board and a `tap` or `double` line of the main board. Write down `infer=` of both boards and `dt=`.
+3. The first 64 taps update the statistics. Spread them over the 8 zones, in a mixed order.
+4. Read the `pairs=` line: `own_only`, `remote_only` and `bad_messages` must stay small against `pairs`.
+5. A reset of a board restores its training statistics.
+
+If the pair does not work, flash the single-board firmware on the board at B (the section above): it needs no second board and no relay.
+
+### Limits
+
+- Not tested on a board. The time of the encoders and of the head is not measured.
+- The hardware times of the SOF packets were tested on boards only in `acquisition`. `sync.rs` reads the frame number with a margin of 10 us that nobody measured.
+- The two boards must be on the same USB bus. Two buses have two frame counters, and the time differences are then wrong without any error message: the taps do not match, or `dt` is wrong.
+- The shared time is modulo 2048 ms. The match uses a wait of 1 s, so a message that the relay delivers more than 1 s late is not matched.
+- A tap that one board does not detect gets no zone. In the replay of session 2, the two boards both heard 1566 of the 1665 labelled taps.
+- The relay must run: without it the main board prints only `single board=1` lines.
+- The main board reads its serial input in a task of the thread executor. An inference delays the reading. The USB endpoint then holds the bytes, so a line is late, not lost.
+- The roles for the positions A and B are fixed in the build: `pair-secondary` uses the statistics of board A, `pair-main` those of board B.
+
