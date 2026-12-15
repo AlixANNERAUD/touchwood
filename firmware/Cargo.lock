@@ -653,11 +653,15 @@ dependencies = [
  "cortex-m",
  "cortex-m-rt",
  "embassy-executor",
+ "embassy-futures",
  "embassy-nrf",
+ "embassy-sync",
  "embassy-time",
  "embassy-usb",
+ "libm",
  "nanoglia",
  "panic-halt",
+ "static_cell",
 ]
 
 [[package]]

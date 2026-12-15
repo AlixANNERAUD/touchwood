@@ -1,6 +1,6 @@
 [package]
 name = "inference"
-description = "On-device tap-zone inference with nanoglia, prediction sent over USB serial"
+description = "On-device tap-zone inference with nanoglia: one board detects a tap and prints its zone over USB serial"
 edition.workspace = true
 version.workspace = true
 authors.workspace = true
@@ -8,12 +8,24 @@ license.workspace = true
 
 [dependencies]
 board.workspace = true
-embassy-executor.workspace = true
+# The capture task runs in an interrupt executor, so that it continues during an inference.
+embassy-executor = { workspace = true, features = ["executor-interrupt"] }
+embassy-futures.workspace = true
 embassy-nrf.workspace = true
+embassy-sync.workspace = true
 embassy-time.workspace = true
 embassy-usb.workspace = true
 cortex-m.workspace = true
 cortex-m-rt.workspace = true
 panic-halt.workspace = true
-# The operators of the placeholder model: add the ones of the trained model.
-nanoglia = { workspace = true, features = ["op-conv-2d", "op-average-pool-2d", "op-fully-connected", "op-softmax"] }
+static_cell.workspace = true
+libm = "0.2"
+# The operators of the three parts of the model (`host/scripts/export_torch_cnn.py` prints them).
+nanoglia = { workspace = true, features = [
+  "op-conv-2d",
+  "op-depthwise-conv-2d",
+  "op-average-pool-2d",
+  "op-reshape",
+  "op-fully-connected",
+  "op-softmax",
+] }

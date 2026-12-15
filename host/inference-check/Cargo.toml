@@ -1,0 +1,26 @@
+[package]
+name = "inference-check"
+description = "Run the tap pipeline of firmware/inference on the host, on recorded windows or streams"
+edition = "2021"
+version = "0.1.0"
+authors = ["Alix ANNERAUD <alix@anneraud.fr>"]
+license = "Apache-2.0"
+publish = false
+
+# Not part of the firmware no_std workspace: this binary runs on the host with std. It compiles the
+# files of `firmware/inference/src/pipeline` (see `src/main.rs`), with the nanoglia features of the
+# firmware: CMSIS-NN supplies the int8 kernels (its portable C paths on a host that is not Arm), the
+# Rust `kernels` backend the rest (RESHAPE).
+[dependencies]
+libm = "0.2"
+nanoglia = { version = "0.3", default-features = false, features = [
+    "alloc",
+    "cmsis-nn",
+    "kernels",
+    "op-average-pool-2d",
+    "op-conv-2d",
+    "op-depthwise-conv-2d",
+    "op-fully-connected",
+    "op-reshape",
+    "op-softmax",
+] }
