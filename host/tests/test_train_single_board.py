@@ -75,3 +75,33 @@ def test_rust_statistics_file_holds_the_seven_channels(training):
     assert "pub const TRAINING_VARIANCE: [f64; 7] = [\n    1.0,\n" in text
     assert text.endswith("    0.0025,\n];\n")
     assert "Board B, session s2, 12 taps, width 1, seed 0." in text
+
+
+def test_time_statistics_ignore_the_taps_without_a_shared_time(training):
+    time = np.array([[1.0], [np.nan], [3.0], [100.0]])
+    statistics = training.time_statistics(time, np.array([0, 1, 2]))
+    assert statistics == {"mean": [2.0], "variance": [1.0]}
+    scaled = training.standardised_time(time, statistics)
+    assert scaled.dtype == np.float32
+    # A tap without a time gets 0, the mean.
+    np.testing.assert_allclose(scaled[:, 0], [-1.0, 0.0, 1.0, 98.0])
+    # A constant time difference keeps the scale 1.
+    assert training.time_statistics(np.full((4, 1), 2.5), np.arange(4)) == {"mean": [2.5], "variance": [1.0]}
+
+
+def test_rust_statistics_file_of_two_boards_has_one_row_for_each_board(training):
+    board = {"mean": [1.5, 2, 3, 4, 5, 6, 0.875], "variance": [1, 2, 3, 4, 5, 6, 0.0025]}
+    statistics = {
+        "boards": ["A", "B"],
+        "taps": 12,
+        "board_statistics": {"A": board, "B": {**board, "mean": [9, 2, 3, 4, 5, 6, 0.5]}},
+        "time": {"mean": [0.25], "variance": [1.5]},
+    }
+    summary = {"board": "AB", "session": "s2", "extra_training_sessions": ["s3"], "width": 1.0, "seed": 0}
+    text = training.rust_statistics(statistics, summary)
+    assert "Boards AB, session s2, s3, 12 taps, width 1, seed 0." in text
+    assert "pub const BOARDS: usize = 2;" in text
+    assert "pub const TRAINING_MEAN: [[f64; 7]; BOARDS] = [\n    [\n        1.5,\n" in text
+    assert "        0.875,\n    ],\n    [\n        9.0,\n" in text
+    assert "pub const TIME_MEAN: [f64; BOARDS - 1] = [\n    0.25,\n];" in text
+    assert text.endswith("pub const TIME_VARIANCE: [f64; BOARDS - 1] = [\n    1.5,\n];\n")

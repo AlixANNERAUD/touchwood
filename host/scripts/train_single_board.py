@@ -24,6 +24,13 @@ Files in `--output/final`:
 - `taps.json`: the take, the onset, the tap point, the zone and the float scores of each test tap;
 - `result.json`: the options and the accuracies.
 
+With `--boards AB`, the script trains the model of the two-board firmware instead: the `cnn` for the
+boards A and B with their time difference (the onset of B minus the onset of A on the shared clock, in
+milliseconds). Each board has its own statistics, and the time difference is standardised with the mean
+and the standard deviation of the training taps (a tap without a shared time gets 0). The files then hold
+the values of each board: `statistics.json` has `boards`, `board_statistics` and `time`, `windows.npz`
+has `audio_<board>` and `imu_<board>`, and `taps.json` has `onsets` and `time_difference`.
+
 With `--folds N`, the script also runs one cross-validation of N outer folds, grouped by tap point, with
 the folds of the sweep. Each fold goes to `--output/fold<k>` in the same layout, with the held-out taps
 as test taps and the statistics of its training taps. This gives the accuracy that the final fit cannot
@@ -79,6 +86,21 @@ def standardised(inputs: dict[str, np.ndarray], board: str, statistics: dict) ->
     return out
 
 
+def time_statistics(time: np.ndarray, rows: np.ndarray) -> dict:
+    """Mean and variance of each time difference over the taps `rows`. A tap without a time does not count."""
+    values = np.asarray(time, dtype=np.float64)[rows]
+    with np.errstate(invalid="ignore"):
+        mean = np.nan_to_num(np.nanmean(values, axis=0))
+        variance = np.nan_to_num(np.nanvar(values, axis=0))
+    return {"mean": mean.tolist(), "variance": np.where(variance > 0, variance, 1.0).tolist()}
+
+
+def standardised_time(time: np.ndarray, statistics: dict) -> np.ndarray:
+    """The time differences standardised. A tap without a time gets 0, the mean."""
+    mean, scale = np.asarray(statistics["mean"]), np.sqrt(np.asarray(statistics["variance"]))
+    return np.nan_to_num((np.asarray(time, dtype=np.float64) - mean) / scale).astype(np.float32)
+
+
 def accuracies(scores: np.ndarray, rows: np.ndarray, y: np.ndarray, pairs: np.ndarray, outside: np.ndarray) -> dict:
     """Single-tap and double-tap accuracy of the scored rows, for all taps and outside the dead band."""
 
@@ -102,13 +124,13 @@ def accuracies(scores: np.ndarray, rows: np.ndarray, y: np.ndarray, pairs: np.nd
 
 
 class Experiment:
-    """The taps of one board and one session, with the raw model inputs of every tap."""
+    """The taps of one or more boards and one session, with the raw model inputs of every tap."""
 
     def __init__(
         self,
         data: Path,
         session: str,
-        board: str,
+        boards: str | tuple[str, ...],
         extra_sessions: tuple[str, ...] = (),
         conditions: tuple[str, ...] = ("knuckle",),
     ):
@@ -117,23 +139,46 @@ class Experiment:
         # The operator used a knuckle for every take of session 1 that is recorded as `finger`.
         aliases = {"finger": "knuckle"} if "finger" in set(raw["condition"]) and "knuckle" in conditions else None
         self.dataset = S.Dataset(raw, labels, str(data), conditions=conditions, condition_aliases=aliases)
-        self.board = board
+        self.boards = tuple(boards)
+        self.board = "".join(self.boards)
         self.session = session
-        self.configuration = S.Configuration((board,), "both", False, ZONES, "cnn")
+        self.configuration = S.Configuration(self.boards, "both", len(self.boards) > 1, ZONES, "cnn")
         view = self.dataset.for_configuration(self.configuration)
         in_session = self.dataset.sessions[view.rows] == session
         # `rows` are the taps of the session. `extra` are the taps of the other sessions: training only.
         self.rows, self.extra = view.rows[in_session], view.rows[~in_session]
         self.y, self.point = view.y, self.dataset.point
+        # The time differences to the first board in ms, or None for one board.
+        self.time = view.differences
         windows = S.crop_windows(self.dataset.raw, self.configuration, np.arange(self.dataset.taps))
         self.inputs = S.cnn_model_inputs(windows, self.configuration, 1.0)
         self.outside = S.outside_band(self.dataset, self.rows, ZONES, BAND_CM)
 
+    def statistics(self, train: np.ndarray) -> dict:
+        """The statistics of the training taps: the format of one board, or one entry for each board."""
+        if len(self.boards) == 1:
+            return channel_statistics(self.inputs, self.board, train)
+        return {
+            "boards": list(self.boards),
+            "taps": len(train),
+            "board_statistics": {board: channel_statistics(self.inputs, board, train) for board in self.boards},
+            "time": time_statistics(self.time, train),
+        }
+
+    def standardised(self, statistics: dict) -> dict[str, np.ndarray]:
+        if len(self.boards) == 1:
+            return standardised(self.inputs, self.board, statistics)
+        inputs = self.inputs
+        for board in self.boards:
+            inputs = standardised(inputs, board, statistics["board_statistics"][board])
+        inputs["time"] = standardised_time(self.time, statistics["time"])
+        return inputs
+
     def fit(self, train: np.ndarray, test: np.ndarray, seed: int, width: float, learning_rate: float, epochs: int):
         from touchwood import torch_cnn
 
-        statistics = channel_statistics(self.inputs, self.board, train)
-        inputs = standardised(self.inputs, self.board, statistics)
+        statistics = self.statistics(train)
+        inputs = self.standardised(statistics)
         split = SimpleNamespace(y=self.y, groups=self.point)
         fit_rows, validation_rows = S.cnn_validation_split(split, train, seed)
         result = torch_cnn.fit_cnn(
@@ -143,7 +188,7 @@ class Experiment:
             self.y[fit_rows],
             self.y[validation_rows],
             np.arange(ZONES[0] * ZONES[1]),
-            boards=(self.board,),
+            boards=self.boards,
             sensors="both",
             seed=seed,
             width=width,
@@ -153,21 +198,43 @@ class Experiment:
         )
         return result, inputs, statistics, fit_rows, result.predict(inputs, test)
 
+    def raw_windows(self, rows: np.ndarray) -> dict[str, np.ndarray]:
+        """The raw windows of the rows: the keys of one board, or `audio_<board>` and `imu_<board>`."""
+        raw = self.dataset.raw
+        if len(self.boards) == 1:
+            return {
+                "audio": raw[f"audio_{self.board}"][rows].astype(np.int16),
+                "imu": raw[f"imu_{self.board}"][rows].astype(np.int16),
+            }
+        windows = {}
+        for board in self.boards:
+            windows[f"audio_{board}"] = raw[f"audio_{board}"][rows].astype(np.int16)
+            windows[f"imu_{board}"] = raw[f"imu_{board}"][rows].astype(np.int16)
+        return windows
+
     def tap_identities(self, rows: np.ndarray, scores: np.ndarray) -> dict:
         raw = self.dataset.raw
-        return {
+        identities = {
             "session": self.session,
             "board": self.board,
             "take_label": raw["take_label"][rows].tolist(),
             "take_stamp": raw["take_stamp"][rows].tolist(),
             "tap": raw["tap_number"][rows].tolist(),
             "tap_pair": raw["tap_pair"][rows].tolist(),
-            "onset": raw[f"onset_{self.board}"][rows].tolist(),
+            "onset": raw[f"onset_{self.boards[-1]}"][rows].tolist(),
             "point": [self.dataset.labels[index] for index in self.point[rows]],
             "zone": self.y[rows].tolist(),
             "outside_band": np.isin(rows, self.outside).tolist(),
             "scores": np.round(scores, 6).tolist(),
         }
+        if len(self.boards) > 1:
+            identities["boards"] = list(self.boards)
+            identities["onsets"] = {board: raw[f"onset_{board}"][rows].tolist() for board in self.boards}
+            # NaN (no shared time) is stored as null.
+            identities["time_difference"] = [
+                [None if np.isnan(value) else float(value) for value in row] for row in self.time[rows]
+            ]
+        return identities
 
 
 _EXPERIMENT: Experiment | None = None
@@ -183,12 +250,7 @@ def run_fit(task: dict) -> dict:
         train, test, task["seed"], task["width"], task["learning_rate"], task["epochs"]
     )
     save_export_inputs(result, inputs, fit_rows, test, directory, reference_operators=False)
-    raw = experiment.dataset.raw
-    np.savez(
-        directory / "windows.npz",
-        audio=raw[f"audio_{experiment.board}"][test].astype(np.int16),
-        imu=raw[f"imu_{experiment.board}"][test].astype(np.int16),
-    )
+    np.savez(directory / "windows.npz", **experiment.raw_windows(test))
     (directory / "statistics.json").write_text(json.dumps(statistics, indent=2) + "\n")
     (directory / "taps.json").write_text(json.dumps(experiment.tap_identities(test, scores)) + "\n")
     summary = {
@@ -214,20 +276,40 @@ def run_fit(task: dict) -> dict:
 def rust_statistics(statistics: dict, summary: dict) -> str:
     """The statistics of the final fit as a Rust source file for the firmware."""
 
-    def array(values) -> str:
-        return "[\n" + "".join(f"    {float(value)!r},\n" for value in values) + "]"
+    def array(values, indent: str = "") -> str:
+        return "[\n" + "".join(f"{indent}    {float(value)!r},\n" for value in values) + f"{indent}]"
 
-    return (
+    sessions = ", ".join([summary["session"], *summary["extra_training_sessions"]])
+    header = (
         "//! Statistics of the training taps. `host/scripts/train_single_board.py` writes this file.\n"
         "//!\n"
-        f"//! Board {summary['board']}, session {', '.join([summary['session'], *summary['extra_training_sessions']])}, "
+        f"//! {'Boards' if 'boards' in statistics else 'Board'} {summary['board']}, session {sessions}, "
         f"{statistics['taps']} taps, "
         f"width {summary['width']:g}, seed {summary['seed']}.\n"
         "//! Channels: the 6 IMU axes in raw LSB (accelerometer X, Y, Z, gyroscope X, Y, Z), then the\n"
         "//! log-energy of the microphone window.\n"
+    )
+    if "boards" not in statistics:
+        return header + (
+            "\n"
+            f"pub const TRAINING_MEAN: [f64; {len(CHANNELS)}] = {array(statistics['mean'])};\n"
+            f"pub const TRAINING_VARIANCE: [f64; {len(CHANNELS)}] = {array(statistics['variance'])};\n"
+        )
+    boards = statistics["boards"]
+
+    def table(key: str) -> str:
+        rows = "".join(f"    {array(statistics['board_statistics'][board][key], '    ')},\n" for board in boards)
+        return f"[\n{rows}]"
+
+    return header + (
+        f"//! One row for each board, in the order of the model: {', '.join(boards)}. The time difference is the\n"
+        "//! onset of each later board minus the onset of the first board on the shared clock, in milliseconds.\n"
         "\n"
-        f"pub const TRAINING_MEAN: [f64; {len(CHANNELS)}] = {array(statistics['mean'])};\n"
-        f"pub const TRAINING_VARIANCE: [f64; {len(CHANNELS)}] = {array(statistics['variance'])};\n"
+        f"pub const BOARDS: usize = {len(boards)};\n"
+        f"pub const TRAINING_MEAN: [[f64; {len(CHANNELS)}]; BOARDS] = {table('mean')};\n"
+        f"pub const TRAINING_VARIANCE: [[f64; {len(CHANNELS)}]; BOARDS] = {table('variance')};\n"
+        f"pub const TIME_MEAN: [f64; BOARDS - 1] = {array(statistics['time']['mean'])};\n"
+        f"pub const TIME_VARIANCE: [f64; BOARDS - 1] = {array(statistics['time']['variance'])};\n"
     )
 
 
@@ -248,7 +330,8 @@ def main(argv: list[str] | None = None) -> int:
         default=("knuckle",),
         help="tap conditions of `takes.csv` to use, separated by commas (default knuckle)",
     )
-    parser.add_argument("--board", default="B")
+    parser.add_argument("--board", default="B", help="the board of the single-board model")
+    parser.add_argument("--boards", help="boards of a model with time differences, in model order (for example AB)")
     parser.add_argument("--width", type=float, default=1.0)
     parser.add_argument("--learning-rate", type=float, default=0.01)
     parser.add_argument("--epochs", type=int, default=S.CNN_EPOCHS)
@@ -259,12 +342,13 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
 
     global _EXPERIMENT  # the forked workers read the loaded data
+    boards = tuple(arguments.boards or arguments.board)
     _EXPERIMENT = experiment = Experiment(
-        arguments.data, arguments.session, arguments.board, arguments.extra_training_sessions, arguments.conditions
+        arguments.data, arguments.session, boards, arguments.extra_training_sessions, arguments.conditions
     )
     rows, extra = experiment.rows, experiment.extra
     print(
-        f"{len(rows)} taps of board {arguments.board} in {arguments.session}, {len(extra)} taps in other sessions",
+        f"{len(rows)} taps of board {experiment.board} in {arguments.session}, {len(extra)} taps in other sessions",
         flush=True,
     )
     options = {
