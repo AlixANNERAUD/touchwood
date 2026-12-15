@@ -16,8 +16,8 @@ windows of each board, the log-energy of each microphone window and the time dif
   was pressed again between pass 3 and pass 4. Pass 2 used a screwdriver handle and is not a knuckle
   take. The guided takes (`p*`) start after pass 3 and join passes 4-7, unless `--exclude-guided`.
 
-With `--session-three NAME`, train on session 2 and on sessions 1 and 2 together. Use the first
-eight guided point takes of NAME for calibration. Score only the later taps with fixed and running statistics.
+With `--session-three NAME`, train on session 2 and on sessions 1 and 2 together. Use the initial
+guided takes at the eight calibration points of NAME. Score only the later taps with fixed and running statistics.
 
 A direction needs taps in both domains. Session 1 has no board D, so a board set with D can use
 directions inside session 2 and from session 2 to session 3.
@@ -354,24 +354,34 @@ def build_experiment(
     )
 
 
-def add_session_three(experiment: Experiment, target: str) -> None:
-    """Reserve the first eight guided takes. Later takes can revisit the calibration points."""
+def add_session_three(experiment: Experiment, target: str, last_stamp: str | None = None) -> None:
+    """Reserve the initial calibration takes, including repeats after an interrupted run."""
     domains, taps = experiment.domains, experiment.taps
     rows = experiment.ordered(np.flatnonzero(np.asarray(taps["session"]) == target))
     labels = np.asarray(taps["take_label"])[rows]
     stamps = np.asarray(taps["take_stamp"])[rows]
     # The loader already removed the coupling check and the noise takes.
     points = {f"p{column:02}_{row:02}" for column in range(1, 16, 4) for row in (1, 5)}
-    takes = list(dict.fromkeys(zip(stamps, labels)))
-    if target[:8] <= SESSION_TWO[:8] or {label for _, label in takes[:8]} != points:
-        raise ValueError(f"{target}: expected a later session with the eight guided calibration points first")
-    if len(takes) == 8:
+    if target[:8] <= SESSION_TWO[:8]:
+        raise ValueError(f"{target}: session 3 must follow session 2")
+    count = next((i for i, label in enumerate(labels) if label not in points), len(rows))
+    if last_stamp is not None:
+        if last_stamp not in stamps[:count]:
+            raise ValueError(f"{target}: no initial calibration take at {last_stamp}")
+        count = int(np.searchsorted(stamps, last_stamp, side="right"))
+    missing = points - set(labels[:count])
+    if missing:
+        raise ValueError(f"{target}: missing guided calibration points {', '.join(sorted(missing))}")
+    if count == len(rows):
         raise ValueError(f"{target}: no test taps after calibration")
-    count = next(i for i, take in enumerate(zip(stamps, labels)) if take == takes[8])
     guided = np.array([bool(S.TAP_POINT.fullmatch(label)) for label in labels[count:]])
     guided_rows = rows[count:][guided]
     pairs = np.isin(experiment.pairs, guided_rows).all(axis=1).sum()
-    experiment.notes = [f"Guided point taps in session 3: {len(guided_rows)}. Complete pairs: {pairs}."]
+    revisits = np.isin(experiment.point[rows[count:]], experiment.point[rows[:count]]).sum()
+    experiment.notes = [
+        f"Guided point taps in session 3: {len(guided_rows)}. Complete pairs: {pairs}.",
+        f"Later taps at calibration points: {revisits}.",
+    ]
     domains["calibration"] = rows[:count]
     domains["session3"] = rows[count:]
     domains["sessions12"] = (
@@ -995,10 +1005,16 @@ def session_three_task(experiment: Experiment, task: dict, settings: Settings) -
         weights = np.concatenate([np.ones(len(source)), np.full(len(calibration), weight)])
         fitted = fit_sklearn(initial, experiment.y, model, parameters, train, draw, weights)
 
+    other_points = ~np.isin(experiment.point, experiment.point[calibration])
+
     def evaluate(values):
         scores, classes = predict(fitted, values, test)
         result = stored_scores(test, scores, classes)
-        for name, mask in (("inside", ~experiment.outside), ("outside", experiment.outside)):
+        for name, mask in (
+            ("inside", ~experiment.outside),
+            ("outside", experiment.outside),
+            ("other_points", other_points),
+        ):
             result[name] = scores_accuracy(
                 scores, classes, test, experiment.y, experiment.pairs, subset=test[mask[test]]
             )
@@ -1633,7 +1649,8 @@ def session_three_report(output: Path, setup: dict, units: list[dict]) -> Path:
     for unit in units:
         identity = {key: unit[key] for key in ("boards", "direction", "model", "draw", "n_train", "n_calibration")}
         for statistics, result in (("initial", unit["initial"]), ("running", unit)):
-            for band, values in (("all", result), ("inside", result["inside"]), ("outside", result["outside"])):
+            for band in ("all", "inside", "outside", "other_points"):
+                values = result if band == "all" else result[band]
                 rows.append(
                     {
                         **identity,
@@ -1649,9 +1666,13 @@ def session_three_report(output: Path, setup: dict, units: list[dict]) -> Path:
         "",
         f"Calibration weight {setup['weights'][0]:g}. Accuracy in percent. A dash means no observations.",
         "Initial uses only the calibration taps. Running also uses every preceding test tap.",
+        "The `other_points` rows exclude later taps at calibration points. These taps still update running statistics.",
         f"Inside means at most {BAND_CM:g} cm from an internal border. A double tap needs a complete pair.",
         "",
     ]
+    for boards, notes in setup["notes"].items():
+        if boards not in setup["calibration_counts"]:
+            lines += [f"## Boards {boards}", "", *notes, ""]
     for boards, group in frame.groupby("boards"):
         table = []
         lines += [
@@ -1675,7 +1696,7 @@ def session_three_report(output: Path, setup: dict, units: list[dict]) -> Path:
             )
         lines += [
             markdown_table(
-                ["Direction", "Model", "Statistics", "Band", "Draws", "Taps", "Single", "Pairs", "Double"], table
+                ["Direction", "Model", "Statistics", "Subset", "Draws", "Taps", "Single", "Pairs", "Double"], table
             ),
             "",
         ]
@@ -1802,9 +1823,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--shots", type=numbers(int), help="calibration taps per zone (default 1,2,4,8; quick 1,4)")
     parser.add_argument("--weights", type=numbers(float), help="calibration tap weights (default 1,10; quick 10)")
     parser.add_argument("--reference-seeds", type=int, help="seeds of the in-session reference (default 3, quick 1)")
-    parser.add_argument(
-        "--causal-taps", type=causal_taps, default=CAUSAL_TAPS, help="taps of the causal statistics (8,16,32,64,all)"
-    )
+    parser.add_argument("--causal-taps", type=causal_taps, help="taps of the causal statistics (8,16,32,64,all)")
     parser.add_argument("--online", action="store_true", help="add the online adaptation of `standardise`")
     parser.add_argument("--online-taps", type=numbers(int), default=ONLINE_TAPS, help="initial taps (8,16)")
     parser.add_argument(
@@ -1813,13 +1832,14 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         default=ONLINE_THRESHOLDS,
         help="confidence thresholds (0.3,0.5,0.7,0.9)",
     )
-    parser.add_argument("--models", type=names(MODELS), default=MODELS, help="comma-separated: rf, logreg, cnn")
+    parser.add_argument("--models", type=names(MODELS), help="comma-separated: rf, logreg, cnn")
     parser.add_argument("--cnn-width", type=float, default=1.0, help="width of the cnn (default 1)")
     parser.add_argument("--cnn-learning-rate", type=float, default=0.01, help="learning rate of the cnn")
     parser.add_argument("--cnn-epochs", type=int, help="most epochs of the cnn (default 100, quick 30)")
-    parser.add_argument("--transforms", type=names(TRANSFORMS), default=TRANSFORMS, help=", ".join(TRANSFORMS))
+    parser.add_argument("--transforms", type=names(TRANSFORMS), help=", ".join(TRANSFORMS))
     parser.add_argument("--directions", type=names(tuple(DIRECTIONS)))
     parser.add_argument("--session-three", help="target folder name for the guided calibration experiment")
+    parser.add_argument("--last-calibration-stamp", metavar="HHMMSS", help="last included session 3 calibration take")
     parser.add_argument("--exclude-guided", action="store_true", help="leave the guided takes of session 2 out")
     parser.add_argument("--report-only", action="store_true", help="write the report from the existing unit files")
     arguments = parser.parse_args(argv)
@@ -1829,15 +1849,29 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
             parser.error("--session-three requires a direction to session 3")
         if arguments.shots:
             parser.error("--session-three uses all the initial zone taps. Omit --shots.")
+        if arguments.transforms is not None:
+            print("--session-three ignores --transforms and uses standardise", file=sys.stderr)
+        if arguments.causal_taps is not None:
+            print("--session-three ignores --causal-taps and uses the calibration takes", file=sys.stderr)
+        if arguments.online:
+            print("--session-three ignores --online and compares fixed and running statistics", file=sys.stderr)
+            arguments.online = False
+        if arguments.models and "logreg" in arguments.models:
+            print("--session-three ignores logreg", file=sys.stderr)
         arguments.shots = ()
         arguments.causal_taps = ()
         arguments.transforms = ("standardise",)
         arguments.reference_seeds = 0
-        arguments.models = tuple(m for m in arguments.models if m != "logreg")
+        arguments.models = tuple(m for m in (arguments.models or MODELS) if m != "logreg")
         arguments.weights = arguments.weights or (10.0,)
         if not arguments.models or len(arguments.weights) != 1:
             parser.error("--session-three needs rf or cnn and one calibration weight")
     else:
+        if arguments.last_calibration_stamp:
+            parser.error("--last-calibration-stamp requires --session-three")
+        arguments.models = arguments.models or MODELS
+        arguments.transforms = arguments.transforms or TRANSFORMS
+        arguments.causal_taps = arguments.causal_taps or CAUSAL_TAPS
         arguments.directions = arguments.directions or ORIGINAL_DIRECTIONS
         if set(arguments.directions) & SESSION_THREE_DIRECTIONS.keys():
             parser.error("supply the target folder name with --session-three")
@@ -1879,7 +1913,7 @@ def check_setup(output: Path, setup: dict) -> None:
             "outer_folds",
         )
         if "session_three" in setup:
-            keys += ("domain_taps",)
+            keys += ("domain_taps", "calibration_stamps")
         changed = [k for k in keys if previous.get(k) != setup.get(k)]
         if changed:
             raise ValueError(f"{output} holds units with other options ({', '.join(changed)}): use a new --output")
@@ -1910,31 +1944,40 @@ def main(argv: list[str] | None = None) -> int:
         conditions=("knuckle",),
         condition_aliases={"finger": "knuckle"},
     )
-    experiments = {
-        boards: build_experiment(
-            dataset, not arguments.exclude_guided, tuple(boards), with_windows="cnn" in arguments.models
-        )
-        for boards in arguments.boards
-    }
-    del dataset
-    taps = ", ".join(f"{b}: {len(e.y)}" for b, e in experiments.items())
-    print(f"loaded in {time.monotonic() - started:.0f} s; eligible taps {taps}", flush=True)
-    notes = {}
-    for boards, experiment in experiments.items():
-        if arguments.session_three:
-            try:
-                add_session_three(experiment, arguments.session_three)
-            except ValueError as error:
-                print(error, file=sys.stderr)
+    experiments, notes, calibration_stamps = {}, {}, {}
+    for boards in arguments.boards:
+        try:
+            experiment = build_experiment(
+                dataset, not arguments.exclude_guided, tuple(boards), with_windows="cnn" in arguments.models
+            )
+            if arguments.session_three:
+                add_session_three(experiment, arguments.session_three, arguments.last_calibration_stamp)
+            usable = available_directions(experiment, arguments.directions)
+            if not usable:
+                raise ValueError("no direction has taps in both domains")
+        except (ValueError, KeyError) as error:
+            if not arguments.session_three:
+                print(f"boards {boards}: {error}", file=sys.stderr)
                 return 2
-        usable = available_directions(experiment, arguments.directions)
+            notes[boards] = [f"Skipped boards {boards}. {error}."]
+            print(notes[boards][0], file=sys.stderr)
+            continue
+        experiments[boards] = experiment
         notes[boards] = list(experiment.notes)
+        if arguments.session_three:
+            stamps = np.asarray(experiment.taps["take_stamp"])[experiment.domains["calibration"]]
+            calibration_stamps[boards] = np.unique(stamps).tolist()
+            message = f"Calibration stamps: {', '.join(calibration_stamps[boards])}."
+            notes[boards].append(message)
+            print(f"Boards {boards}. {message}", flush=True)
         skipped = [d for d in arguments.directions if d not in usable]
         if skipped:
             notes[boards].append(f"no taps of these boards in one domain, directions left out: {', '.join(skipped)}")
-        if not usable:
-            print(f"boards {boards}: no direction has taps in both domains", file=sys.stderr)
-            return 2
+    del dataset
+    if not experiments:
+        return 2
+    taps = ", ".join(f"{b}: {len(e.y)}" for b, e in experiments.items())
+    print(f"loaded in {time.monotonic() - started:.0f} s; eligible taps {taps}", flush=True)
     setup = {
         "data": str(arguments.data),
         "quick": arguments.quick,
@@ -1955,6 +1998,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     if arguments.session_three:
         setup["session_three"] = arguments.session_three
+        setup["calibration_stamps"] = calibration_stamps
         setup["calibration_counts"] = {
             boards: np.bincount(e.y[e.domains["calibration"]], minlength=8).tolist()
             for boards, e in experiments.items()

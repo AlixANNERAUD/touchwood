@@ -55,30 +55,42 @@ there too. Use a new output directory if you change the recordings or labels.
 
 ```sh
 uv run --extra cpu python scripts/session_transfer.py --data data/raw \
-    --session-three 20261216_table1_s3 --draws 1 --workers 4 --cnn-width 2 \
+    --session-three 20261216_table1_s3 --boards ABC,ABCD --draws 1 --workers 4 --cnn-width 2 \
     --output "$HOME/.cache/touchwood-scratch/session-three"
 ```
 
-Record the eight guided calibration takes first with
+Record the calibration points first with
 `--points 16x8 --step 4 --offset 1,1 --taps 8` (see section 4.3 of `DATASET.md`).
-Keep the take stamps and the conditions in `takes.csv`. The analysis treats
-`finger` as `knuckle`. It uses all eligible calibration taps, even if the
-counts differ. Only later point taps and labelled passes enter the test.
-They can revisit the calibration points.
+Keep the take stamps and conditions in `takes.csv`. The analysis treats
+`finger` as `knuckle`. It includes repeated takes until the first take
+outside the eight calibration points. It skips a board set if any of the
+eight points has no eligible calibration tap.
 
-The command fits `rf` and `cnn` on boards ABC with time differences. It trains
-on session 2 alone and on sessions 1 and 2 together. Each source session has
-its own statistics. Both models give the labelled calibration taps weight 10.
-Allow about 10 minutes on a laptop with four workers for one seed. The time
+Check the printed calibration stamps. If the first test take revisits a
+calibration point, specify the last calibration stamp with
+`--last-calibration-stamp HHMMSS`. Use the stamp from `takes.csv` and a new
+output directory. The calibration includes the take with that stamp.
+
+The command fits `rf` and `cnn` with time differences. Both board sets use
+session 2 for training. ABC also uses sessions 1 and 2 together. Session 1
+has no board D. Each source session has its own statistics. Both models give
+the labelled calibration taps weight 10.
+Allow about 15 minutes on a laptop with four workers for one seed. The time
 depends on when training stops. For ten seeds on the cluster, replace the command
 through `--data data/raw` with `sbatch cluster/session_transfer.slurm`, omit
 `--workers 4` and use `--draws 10` with a new output directory.
 
-Read the `running`, `outside` rows in `report.md` for the recommended procedure.
-The initial statistics come from the calibration taps. Each test tap updates
-the statistics after prediction. The `initial` rows keep the statistics fixed.
-The band extends 10 cm on each side of an internal border. Check the guided
-pair count. Only complete pairs from `tap_pair` contribute to double-tap accuracy.
+Compare the `initial` and `running` rows in `report.md`. Both start with
+statistics from the calibration taps. The `initial` rows keep them fixed.
+The `running` rows update them after each prediction.
+
+The `all` rows score every later tap. The `inside` and `outside` rows split
+these taps at 10 cm from each internal border. The `other_points` rows
+exclude later taps at the calibration points from scoring. Those taps still
+update the running statistics.
+
+Check the guided pair count. Only complete pairs from `tap_pair` contribute
+to double-tap accuracy.
 If the guided count is zero, only labelled passes can supply pairs.
 `session_three.csv` gives the counts and accuracies for each seed.
 
