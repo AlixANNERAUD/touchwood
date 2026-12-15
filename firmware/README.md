@@ -8,8 +8,9 @@ Rust firmware for the Arduino Nano 33 BLE Sense (nRF52840). No Arduino IDE (inte
 | `acquisition` | bin | Streams the microphone and the IMU (Rev1 only) continuously over USB serial, for dataset collection |
 | `inference` | bin | Microphone window → int8 CNN (convolutional neural network) ([nanoglia](https://github.com/AlixANNERAUD/nanoglia)) → zone identifier over USB serial |
 | `gesture` | bin | TP 5 (practical work session 5 of the course): IMU gestures (idle, side, forward, up_down) with nanoglia, see [`gesture/README.md`](gesture/README.md) |
+| `benchmark` | bin | Time and memory of the three int8 parts of the tap CNN (audio encoder, IMU encoder, head) at width 1 and width 2, see [benchmark](#benchmark-time-and-memory-of-the-cnn-parts) |
 
-**Status:** everything builds. `acquisition` is tested on a Rev1 board: audio streams in real time with no dropped blocks, and taps are visible. `gesture` runs on a Rev1 board and matches the TensorFlow Lite outputs exactly (see [`gesture/README.md`](gesture/README.md#on-the-board)). `inference` is not tested on a board yet.
+**Status:** everything builds. `acquisition` is tested on a Rev1 board: audio streams in real time with no dropped blocks, and taps are visible. `gesture` runs on a Rev1 board and matches the TensorFlow Lite outputs exactly (see [`gesture/README.md`](gesture/README.md#on-the-board)). `inference` and `benchmark` are not tested on a board yet.
 
 Size at the latest build (release; flash is text + data, static RAM is data + bss, 1 KB = 1024 bytes):
 
@@ -18,8 +19,84 @@ Size at the latest build (release; flash is text + data, static RAM is data + bs
 | `acquisition` | ~27 KB | ~12 KB |
 | `inference` | ~117 KB | ~12 KB (8 KB of it is the nanoglia arena) |
 | `gesture` | ~211 KB (80 KB of it is the model) | ~26 KB (18 KB of it is the nanoglia arena) |
+| `benchmark` | ~189 KB (87 KB of it are the six models) | ~44 KB (40 KB of it is the nanoglia arena) |
 
-The application has 960 KB of flash and 256 KB of RAM available. All three crates fit in these limits.
+The application has 960 KB of flash and 256 KB of RAM available. All four crates fit in these limits.
+
+## benchmark: time and memory of the CNN parts
+
+The firmware measures the three int8 parts of the PyTorch CNN on the board, at width 1 and at width 2:
+
+- `audio_encoder`: one microphone window of 800 samples gives 32 values. It runs once for each board;
+- `imu_encoder`: one IMU window of 100 rows of 6 values gives 16 values. It runs once for each board;
+- `head`: the fused features (149 values for 3 boards) give the 8 zone scores.
+
+The six models are in `benchmark/models/width-1` and `benchmark/models/width-2`. They come from one fit: the configuration `ABC-both-time-4x2-cnn` (boards A, B and C, microphone and IMU, time differences, 4 x 2 zones), seed 0, fold 0, at width 1 and at width 2. The float fits are on the cluster in `~/touchwood-int8/results/fits-width-{1,2}/ABC-both-time-4x2-cnn/seed0-fold0`. `host/scripts/export_torch_cnn.py` exported them to int8 with the LiteRT builtin kernels (see `host/README.md`). The size and the time of a part depend on the architecture, not on the values of the weights. The head of a fit with 4 boards (ABCD) has 199 inputs and is 10048 B, 1600 B more than here. The head is small against the encoders, so this changes the time very little.
+
+Size of the image (`cargo build --release -p benchmark`): 193792 B (189.3 KB) of flash, 45172 B (44.1 KB) of static RAM. The six models are 89152 B. A build of the whole workspace links more nanoglia operators (the features of all crates add up) and gives about 205 KB, so build this crate alone, as `mise run benchmark` does.
+
+### Lab procedure
+
+Everything that needs the PC is done and committed: the models, and `benchmark/models/expected.json`, which holds the output checksums that LiteRT gives on the fixed inputs. In the lab:
+
+```sh
+mise run benchmark          # plug one board, then: build, flash, measure, write the report
+BOARD=13623e9c mise run benchmark   # with several boards plugged in: choose one by chip identifier (scripts/flash.sh --list)
+```
+
+The task runs two commands. You can run them by hand:
+
+```sh
+cd firmware && cargo run --release -p benchmark                     # build and flash, as for the other crates
+cd host && uv run python scripts/board_benchmark.py run             # read the board, check, write the report
+```
+
+`board_benchmark.py run` finds the board by its USB product name (`touchwood benchmark`) and waits up to 20 s for it to enumerate after the flash. It opens the port, which starts one measurement pass on the board, and stops at the `end` line. A pass runs 105 inferences of each of the 6 parts. The script waits up to 300 s for the `end` line (`--timeout`). The script prints the report and writes three files to `host/results/board-benchmark/`, named `<date>-<time>-<chip identifier>`: `.md` (the report), `.csv` (one row for each part) and `.log` (the lines of the board, as received). The exit code is 1 if one checksum is wrong or one part is missing. Options: `--board` and `--port` (the environment variables `BOARD` and `PORT` are the defaults), `--boards N` (boards in the estimate of one tap, default 3), `--echo` (print the lines of the board while they arrive) and `--input FILE` (parse a saved `.log` instead of reading the port).
+
+The firmware repeats the pass each time a program opens the port. `mise run monitor` shows the raw lines. To measure again without flashing, run `board_benchmark.py run` again.
+
+### What the board prints
+
+One line for each item, as `key=value` pairs separated by spaces:
+
+| Line | Content |
+|---|---|
+| `benchmark` | Firmware version, chip identifier of the board, CPU clock (64 MHz), timed runs for each part, size of the nanoglia memory |
+| `part` | For each part: `.tflite` bytes, input and output bytes, graph bytes, context bytes, `arena_used` and `arena_capacity` (graph and context are in the arena), operator count |
+| `time` | Cycles (minimum, mean, maximum, and of the very first inference) and microseconds (minimum, mean, maximum) of one inference |
+| `output` | FNV-1a checksum (32 bits) of the int8 output for each of the 5 inputs, `stable=1` if all timed runs gave the first output, and the first output bytes in hexadecimal |
+| `operator` | CPU cycles of each operator in one extra run |
+| `end` | The pass is complete |
+
+### Method
+
+- One `compute` call is one inference. The DWT cycle counter times it. The copy of the input, the checksum and the serial output are outside the timed region.
+- Each part has 5 fixed inputs: noise around the zero point of the input tensor, with amplitudes 8, 16, 32, 64 and 128 (int8 steps). One noise amplitude leaves most encoder outputs at the minimum and would give a weak check. The generator is a xorshift32 (see `fill_input` in `benchmark/src/main.rs` and in `board_benchmark.py`). Both give the same bytes: a test compares the Python generator with the values of the Rust function, compiled for the PC.
+- The checksum pass runs each input once. Then the first input runs 100 times: these runs give the minimum, mean and maximum. The very first inference is slower (cold flash cache): its cycles are `cycles_first`, not part of the statistics.
+- The interrupts (USB, timer) stay on. An interrupt inside the timed region adds its cycles to that run, so the maximum can be higher than the minimum. Use the minimum for the cost of the kernels and the mean for the cost in service.
+- The model stays in flash, as in `gesture` and `inference`. The six parts share one 40 KB arena, loaded one at a time. The largest part (the audio encoder at width 2) needs 30591 B on the PC.
+- The checksum compares the board with the LiteRT builtin kernels. On the PC, nanoglia is bit-exact with them on all six parts and all 5 inputs (`prepare` records both outputs and `tests/test_board_benchmark.py` checks that they are equal). A board that runs CMSIS-NN with its DSP code paths should give the same bytes (the `gesture` board output was identical to the PC). The report shows `ok` when they are equal, `nanoglia-pc` when only the nanoglia output on the PC is equal, `MISMATCH` otherwise, and `unstable` when two runs of one input differ.
+
+The report also gives the time of one tap on one board for each width: 3 audio encoder runs, 3 IMU encoder runs and 1 head run, one after the other. This is an upper bound for a design with one board that runs the whole network. It is not a measurement of a pipeline.
+
+### Prepare again on the PC
+
+You need this only after a change of the models or of the input generator.
+
+```sh
+cd host
+cargo build --release --manifest-path nanoglia-check/Cargo.toml   # for the nanoglia reference on the PC (optional)
+PYTHONPATH=src uv run --project firmware-export --group export python scripts/board_benchmark.py prepare
+PYTHONPATH=src uv run --project firmware-export --group test --with pyserial pytest tests/test_board_benchmark.py
+```
+
+To use other models, export a fit with `scripts/export_torch_cnn.py`, copy the three `.tflite` files to `firmware/benchmark/models/width-N` and run `prepare`. The part names must stay `audio_encoder`, `imu_encoder` and `head`. The input sizes can change: the firmware reads them from the model (at most 1024 bytes).
+
+### Limits
+
+- The firmware is not tested on a board yet. The PC checks cover the models, the checksums, the input generator (compiled natively) and the script (parsing, report, a serial port simulated with a pseudo-terminal).
+- If a part does not load, the firmware prints `error width=... message=...` for that part and goes on. The most likely cause is an operator that is not enabled (see the `op-*` features in `benchmark/Cargo.toml`) or an arena that is too small.
+- The time is for the CMSIS-NN kernels at `-O2` with the model in flash. The first convolution of the audio encoder has 1 input channel: `gesture/README.md` shows that such a convolution costs about 34 cycles for each multiply-accumulate on this board, against about 4.4 with 16 input channels.
 
 ## Setup
 
@@ -29,7 +106,7 @@ With [mise](https://mise.jdx.dev) (`mise.toml` at the repository root), from any
 mise trust && mise run setup   # Rust + target, mbx build cache, rust-objcopy, Arduino's bossac, uv,
                                # then gcc-arm-none-eabi + newlib through apt (sudo), then the Python env
 mise run doctor                # what is still missing to build and flash
-mise run flash gesture         # build, flash, reset (gesture, inference or acquisition)
+mise run flash gesture         # build, flash, reset (gesture, inference, acquisition or benchmark)
 mise run monitor               # serial console (PORT=/dev/ttyACM1 to choose the port)
 ```
 

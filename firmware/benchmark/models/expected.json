@@ -1,0 +1,192 @@
+{
+  "version": 1,
+  "amplitudes": [
+    8,
+    16,
+    32,
+    64,
+    128
+  ],
+  "parts": {
+    "width-1/audio_encoder": {
+      "tflite_bytes": 20528,
+      "input_bytes": 800,
+      "input_zero_point": -1,
+      "output_bytes": 32,
+      "fnv1a": [
+        "bd6c5392",
+        "42fc604f",
+        "6cd4b16d",
+        "f9b0a9eb",
+        "22f43a02"
+      ],
+      "hex": "88808e808080808080808d808080808080808087808180808080808084808280",
+      "distinct_output_values": [
+        8,
+        8,
+        12,
+        8,
+        11
+      ],
+      "nanoglia_pc_fnv1a": [
+        "bd6c5392",
+        "42fc604f",
+        "6cd4b16d",
+        "f9b0a9eb",
+        "22f43a02"
+      ],
+      "nanoglia_pc_hex": "88808e808080808080808d808080808080808087808180808080808084808280",
+      "nanoglia_pc_arena_bytes": 16511
+    },
+    "width-1/imu_encoder": {
+      "tflite_bytes": 6360,
+      "input_bytes": 600,
+      "input_zero_point": 35,
+      "output_bytes": 16,
+      "fnv1a": [
+        "45f9fbc1",
+        "1f9dd2a6",
+        "04837fef",
+        "261d5976",
+        "fdf3ef29"
+      ],
+      "hex": "8080e9f89f808078cd8274807f8080c2",
+      "distinct_output_values": [
+        10,
+        13,
+        13,
+        13,
+        16
+      ],
+      "nanoglia_pc_fnv1a": [
+        "45f9fbc1",
+        "1f9dd2a6",
+        "04837fef",
+        "261d5976",
+        "fdf3ef29"
+      ],
+      "nanoglia_pc_hex": "8080e9f89f808078cd8274807f8080c2",
+      "nanoglia_pc_arena_bytes": 3695
+    },
+    "width-1/head": {
+      "tflite_bytes": 8448,
+      "input_bytes": 149,
+      "input_zero_point": -21,
+      "output_bytes": 8,
+      "fnv1a": [
+        "ff1c8562",
+        "663eac77",
+        "9346288a",
+        "9055da15",
+        "d22cdbd5"
+      ],
+      "hex": "848382818de7fc85",
+      "distinct_output_values": [
+        8,
+        7,
+        2,
+        3,
+        3
+      ],
+      "nanoglia_pc_fnv1a": [
+        "ff1c8562",
+        "663eac77",
+        "9346288a",
+        "9055da15",
+        "d22cdbd5"
+      ],
+      "nanoglia_pc_hex": "848382818de7fc85",
+      "nanoglia_pc_arena_bytes": 1247
+    },
+    "width-2/audio_encoder": {
+      "tflite_bytes": 36800,
+      "input_bytes": 800,
+      "input_zero_point": -1,
+      "output_bytes": 32,
+      "fnv1a": [
+        "955cf6f6",
+        "a8ec521c",
+        "ba1f5771",
+        "f4907468",
+        "43e7b538"
+      ],
+      "hex": "85838180808480858080818a8080808080808780808080828081808080808080",
+      "distinct_output_values": [
+        8,
+        8,
+        11,
+        12,
+        14
+      ],
+      "nanoglia_pc_fnv1a": [
+        "955cf6f6",
+        "a8ec521c",
+        "ba1f5771",
+        "f4907468",
+        "43e7b538"
+      ],
+      "nanoglia_pc_hex": "85838180808480858080818a8080808080808780808080828081808080808080",
+      "nanoglia_pc_arena_bytes": 30591
+    },
+    "width-2/imu_encoder": {
+      "tflite_bytes": 8568,
+      "input_bytes": 600,
+      "input_zero_point": 35,
+      "output_bytes": 16,
+      "fnv1a": [
+        "aa9e87f2",
+        "335d6325",
+        "76d8e5e8",
+        "cff54bd3",
+        "420fca12"
+      ],
+      "hex": "78a380c711f50a8080cb808080a0fe80",
+      "distinct_output_values": [
+        10,
+        14,
+        15,
+        16,
+        16
+      ],
+      "nanoglia_pc_fnv1a": [
+        "aa9e87f2",
+        "335d6325",
+        "76d8e5e8",
+        "cff54bd3",
+        "420fca12"
+      ],
+      "nanoglia_pc_hex": "78a380c711f50a8080cb808080a0fe80",
+      "nanoglia_pc_arena_bytes": 5679
+    },
+    "width-2/head": {
+      "tflite_bytes": 8448,
+      "input_bytes": 149,
+      "input_zero_point": -18,
+      "output_bytes": 8,
+      "fnv1a": [
+        "686e9639",
+        "dec93904",
+        "30e9d969",
+        "e3172979",
+        "9346288a"
+      ],
+      "hex": "ae978d90a6ce9793",
+      "distinct_output_values": [
+        7,
+        8,
+        5,
+        4,
+        2
+      ],
+      "nanoglia_pc_fnv1a": [
+        "686e9639",
+        "dec93904",
+        "30e9d969",
+        "e3172979",
+        "9346288a"
+      ],
+      "nanoglia_pc_hex": "ae978d90a6ce9793",
+      "nanoglia_pc_arena_bytes": 1247
+    }
+  }
+}

@@ -25,6 +25,7 @@ uv run pytest -q            # tests on simulated boards (no hardware)
 | `scripts/export_tflite.py` | Keras → int8 `.tflite` checked against nanoglia's operators, written to `firmware/inference/models/` |
 | `scripts/export_sweep_fits.py` | Int8 accuracy of every CNN fit that a sweep saved (`sweep.py --save-fits`) |
 | `scripts/nanoglia_parity.py`, `nanoglia-check/` | Check that the nanoglia runtime matches LiteRT on an exported fit, part by part (see below) |
+| `scripts/board_benchmark.py` | Lab benchmark of the int8 CNN parts on the board (width 1 and 2): expected output checksums from LiteRT (`prepare`), serial reading, checksum check and report (`run`), see `firmware/README.md` |
 | `scripts/tp5_gesture.py` | TP 5 (practical work session 5 of the course): retrains the TP 2 gesture model from `data/tp2/` (or takes the TP 2 files) + test windows for `firmware/gesture`, with the reference probabilities |
 | `scripts/summarise_sweep.py` | Merges the result files of the model sweep (`scripts/sweep.py`, see `cluster/README.md`) into tables |
 | `scripts/rejection_transfer.py` | Applies a confidence rejection threshold from one session to another session (see `RESULTS.md`) |

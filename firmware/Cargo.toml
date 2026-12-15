@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["board", "acquisition", "inference", "gesture"]
+members = ["board", "acquisition", "inference", "gesture", "benchmark"]
 
 [workspace.package]
 edition = "2021"
