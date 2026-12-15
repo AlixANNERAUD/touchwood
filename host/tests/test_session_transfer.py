@@ -665,3 +665,93 @@ def test_the_online_options_are_off_by_default(transfer):
     assert not arguments.online and arguments.online_taps == (8, 16)
     with pytest.raises(SystemExit):
         transfer.parse_arguments(["--output", "x", "--online", "--online-thresholds", "1.5"])
+
+
+def test_session_three_directions_are_opt_in(transfer):
+    options = ["--output", "results"]
+    assert transfer.parse_arguments(options).directions == transfer.ORIGINAL_DIRECTIONS
+    arguments = transfer.parse_arguments([*options, "--session-three", "20261216_table1_s3"])
+    assert arguments.directions == ("session2_to_session3", "sessions12_to_session3")
+    assert arguments.models == ("rf", "cnn")
+    assert arguments.reference_seeds == 0
+    assert arguments.weights == (10.0,)
+
+
+def test_session_three_calibrates_once_and_updates_after_prediction(transfer, monkeypatch, tmp_path):
+    experiment = small_experiment(transfer)
+    first, second, calibration, test = np.split(np.arange(512), [240, 480, 488])
+    experiment.domains.update(
+        session1=first, session2=second, sessions12=np.r_[first, second], calibration=calibration, session3=test
+    )
+    experiment.pairs = experiment.pairs[:-1]  # The last two test taps have no pair.
+    task = {
+        "kind": "transfer",
+        "boards": "ABC",
+        "direction": "sessions12_to_session3",
+        "model": "rf",
+        "transform": "standardise",
+        "draw": 0,
+    }
+    settings = transfer.Settings(S.Plan.quick_plan(), (), (10.0,))
+
+    def select(view, rows, *args):
+        np.testing.assert_array_equal(rows, np.r_[first, second])
+        return {}, None, None, 0
+
+    def fit(matrix, y, model, parameters, rows, seed, weights):
+        np.testing.assert_array_equal(rows, np.r_[first, second, calibration])
+        np.testing.assert_array_equal(weights[-8:], 10)
+        for group in (first, second, calibration):
+            np.testing.assert_allclose(matrix[group].mean(axis=0), 0, atol=1e-12)
+
+    predictions = []
+
+    def predict(fitted, inputs, rows):
+        np.testing.assert_array_equal(rows, test)
+        predictions.append(inputs[rows])
+        return np.eye(8)[experiment.y[rows]], np.arange(8)
+
+    monkeypatch.setattr(S, "select_parameters", select)
+    monkeypatch.setattr(transfer, "fit_sklearn", fit)
+    monkeypatch.setattr(transfer, "predict", predict)
+    unit = transfer.transfer_task(experiment, task, settings)
+    initial, running = predictions
+    np.testing.assert_allclose(initial[0], running[0])
+    for index, row in enumerate(test):
+        previous = experiment.matrix[np.r_[calibration, test[:index]]]
+        np.testing.assert_allclose(running[index], (experiment.matrix[row] - previous.mean(0)) / previous.std(0))
+    assert unit["n_test"] == 24 and unit["n_pairs"] == 11
+    assert unit["inside"]["n_pairs"] == 5 and unit["outside"]["n_pairs"] == 6
+    setup = {
+        "session_three": "20261216_table1_s3",
+        "weights": [10],
+        "calibration_counts": {"ABC": [1] * 8},
+        "notes": {"ABC": []},
+    }
+    transfer.session_three_report(tmp_path, setup, [unit])
+    frame = pd.read_csv(tmp_path / "session_three.csv")
+    assert set(frame.statistics) == {"initial", "running"}
+    assert set(frame.band) == {"inside", "outside", "all"}
+
+
+@pytest.mark.parametrize("paired", [True, False])
+def test_guided_calibration_keeps_later_taps_at_the_same_point(transfer, paired):
+    experiment = small_experiment(transfer)
+    labels = [f"p{column:02}_{row:02}" for column in (13, 1, 5, 9) for row in (5, 1)]
+    target = "20261216_table1_s3"
+    # The loader sorts by label. The first two rows are the last take in recording order.
+    experiment.taps = {
+        "session": [target] * 19,
+        "take_label": [labels[0], labels[0], labels[0], *np.repeat(labels, 2)],
+        "take_stamp": ["120000", "120000", "110000", *np.repeat([f"11000{i}" for i in range(8)], 2)],
+    }
+    experiment.sequence = transfer.recording_ranks(experiment.taps["session"], experiment.taps["take_stamp"])
+    if not paired:
+        experiment.pairs = experiment.pairs[1:]
+    transfer.add_session_three(experiment, target)
+    np.testing.assert_array_equal(experiment.domains["calibration"], np.arange(2, 19))
+    np.testing.assert_array_equal(experiment.domains["session3"], [0, 1])
+    assert f"Complete pairs: {int(paired)}." in experiment.notes[0]
+    experiment.taps["take_label"][2:5] = ["p00_00"] * 3
+    with pytest.raises(ValueError, match="guided calibration points"):
+        transfer.add_session_three(experiment, target)

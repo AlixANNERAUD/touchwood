@@ -16,8 +16,11 @@ windows of each board, the log-energy of each microphone window and the time dif
   was pressed again between pass 3 and pass 4. Pass 2 used a screwdriver handle and is not a knuckle
   take. The guided takes (`p*`) start after pass 3 and join passes 4-7, unless `--exclude-guided`.
 
-A direction needs taps in both domains. Session 1 has no board D, so a board set with D has only the
-directions inside session 2.
+With `--session-three NAME`, train on session 2 and on sessions 1 and 2 together. Use the first
+eight guided point takes of NAME for calibration. Score only the later taps with fixed and running statistics.
+
+A direction needs taps in both domains. Session 1 has no board D, so a board set with D can use
+directions inside session 2 and from session 2 to session 3.
 
 The methods change the model inputs, then optionally calibrate with labelled taps of the target domain
 (few-shot calibration, see `draw_calibration`). For `rf` and `logreg`, see `transform_matrix`. `cnn` has the
@@ -165,6 +168,12 @@ DIRECTIONS = {
     "early_to_late": ("session2_early", "session2_late"),
     "late_to_early": ("session2_late", "session2_early"),
 }
+ORIGINAL_DIRECTIONS = tuple(DIRECTIONS)
+SESSION_THREE_DIRECTIONS = {
+    "session2_to_session3": ("session2", "session3"),
+    "sessions12_to_session3": ("sessions12", "session3"),
+}
+DIRECTIONS.update(SESSION_THREE_DIRECTIONS)
 DEFAULTS = {
     "full": {"draws": 10, "shots": (1, 2, 4, 8), "weights": (1.0, 10.0), "reference_seeds": 3},
     "quick": {"draws": 2, "shots": (1, 4), "weights": (10.0,), "reference_seeds": 1},
@@ -345,6 +354,33 @@ def build_experiment(
     )
 
 
+def add_session_three(experiment: Experiment, target: str) -> None:
+    """Reserve the first eight guided takes. Later takes can revisit the calibration points."""
+    domains, taps = experiment.domains, experiment.taps
+    rows = experiment.ordered(np.flatnonzero(np.asarray(taps["session"]) == target))
+    labels = np.asarray(taps["take_label"])[rows]
+    stamps = np.asarray(taps["take_stamp"])[rows]
+    # The loader already removed the coupling check and the noise takes.
+    points = {f"p{column:02}_{row:02}" for column in range(1, 16, 4) for row in (1, 5)}
+    takes = list(dict.fromkeys(zip(stamps, labels)))
+    if target[:8] <= SESSION_TWO[:8] or {label for _, label in takes[:8]} != points:
+        raise ValueError(f"{target}: expected a later session with the eight guided calibration points first")
+    if len(takes) == 8:
+        raise ValueError(f"{target}: no test taps after calibration")
+    count = next(i for i, take in enumerate(zip(stamps, labels)) if take == takes[8])
+    guided = np.array([bool(S.TAP_POINT.fullmatch(label)) for label in labels[count:]])
+    guided_rows = rows[count:][guided]
+    pairs = np.isin(experiment.pairs, guided_rows).all(axis=1).sum()
+    experiment.notes = [f"Guided point taps in session 3: {len(guided_rows)}. Complete pairs: {pairs}."]
+    domains["calibration"] = rows[:count]
+    domains["session3"] = rows[count:]
+    domains["sessions12"] = (
+        np.concatenate([domains["session1"], domains["session2"]])
+        if len(domains["session1"]) and len(domains["session2"])
+        else np.array([], dtype=int)
+    )
+
+
 def available_directions(experiment: Experiment, directions) -> list[str]:
     """The directions with taps in the source and in the target domain."""
     return [d for d in directions if all(len(experiment.domains[name]) for name in DIRECTIONS[d])]
@@ -445,13 +481,22 @@ def history_statistics(values: np.ndarray, history: np.ndarray) -> tuple[np.ndar
     return mean, np.where(constant, 1.0, np.sqrt(variance))
 
 
-def causal_matrix(matrix: np.ndarray, source: np.ndarray, target: np.ndarray, causal: int | str) -> np.ndarray:
+def domain_histories(source, target, causal):
+    """Standardise each source session separately before pooling its rows."""
+    for rows in source if isinstance(source, tuple) else (source,):
+        yield rows, None
+    yield target, causal
+
+
+def causal_matrix(
+    matrix: np.ndarray, source: np.ndarray | tuple[np.ndarray, ...], target: np.ndarray, causal: int | str
+) -> np.ndarray:
     """Standardisation per domain: all taps for the source, causal statistics for the target.
 
     `source` and `target` are the rows of each domain in recording order. Other rows do not change.
     """
     out = np.array(matrix, dtype=float, copy=True)
-    for rows, history in ((source, None), (target, causal)):
+    for rows, history in domain_histories(source, target, causal):
         block = out[rows]
         mean, scale = history_statistics(block[:, None, :], history_counts(len(rows), history))
         out[rows] = (block - mean) / scale
@@ -466,7 +511,7 @@ def source_imu_scale(windows: dict[str, np.ndarray], boards: tuple[str, ...], ro
 def cnn_inputs(
     experiment: Experiment,
     transform: str,
-    source: np.ndarray,
+    source: np.ndarray | tuple[np.ndarray, ...],
     target: np.ndarray | None = None,
     causal: int | str | None = None,
 ) -> dict[str, np.ndarray]:
@@ -487,7 +532,7 @@ def cnn_inputs(
     inputs = S.cnn_model_inputs(experiment.windows, configuration, 1.0)
     time = np.zeros(experiment.time.shape, dtype=np.float32)
     inputs["time"] = time
-    for rows, history in ((source, None), (target, causal)):
+    for rows, history in domain_histories(source, target, causal):
         counts = history_counts(len(rows), history)
         for board in experiment.boards:
             imu = inputs[f"imu_{board}"]  # (taps, 1, samples, axes)
@@ -923,7 +968,55 @@ def later_rows(order: np.ndarray, causal: int | str) -> np.ndarray:
     return np.sort(order[first:])
 
 
+def session_three_task(experiment: Experiment, task: dict, settings: Settings) -> dict:
+    """Fit once with the labelled prefix. Compare fixed and running statistics on the same later taps."""
+    domains = experiment.domains
+    source_name, _ = DIRECTIONS[task["direction"]]
+    source = domains[source_name]
+    calibration, test = domains["calibration"], domains["session3"]
+    target = np.concatenate([calibration, test])
+    sources = ("session1", "session2") if source_name == "sessions12" else ("session2",)
+    ordered = tuple(experiment.ordered(domains[name]) for name in sources)
+    model, draw = task["model"], task["draw"]
+    weight = settings.weights[0]
+
+    def inputs(history):
+        if model == "cnn":
+            return cnn_inputs(experiment, "standardise", ordered, target, history)
+        return causal_matrix(experiment.matrix, ordered, target, history)
+
+    initial = inputs(len(calibration))
+    if model == "cnn":
+        fitted = fit_cnn(experiment, settings, initial, source, draw, calibration, weight)
+    else:
+        view = feature_view(initial, experiment.y, experiment.point, model)
+        parameters, _, _, _ = S.select_parameters(view, source, 1000 * draw, settings.plan, experiment.point)
+        train = np.concatenate([source, calibration])
+        weights = np.concatenate([np.ones(len(source)), np.full(len(calibration), weight)])
+        fitted = fit_sklearn(initial, experiment.y, model, parameters, train, draw, weights)
+
+    def evaluate(values):
+        scores, classes = predict(fitted, values, test)
+        result = stored_scores(test, scores, classes)
+        for name, mask in (("inside", ~experiment.outside), ("outside", experiment.outside)):
+            result[name] = scores_accuracy(
+                scores, classes, test, experiment.y, experiment.pairs, subset=test[mask[test]]
+            )
+        return {**result, **scores_accuracy(scores, classes, test, experiment.y, experiment.pairs)}
+
+    # Only the later rows use running statistics. The fit uses the fixed calibration statistics.
+    return {
+        **task,
+        "n_train": len(source),
+        "n_calibration": len(calibration),
+        "initial": evaluate(initial),
+        **evaluate(inputs("all")),
+    }
+
+
 def transfer_task(experiment: Experiment, task: dict, settings: Settings) -> dict:
+    if task["direction"] in SESSION_THREE_DIRECTIONS:
+        return session_three_task(experiment, task, settings)
     source_name, target_name = DIRECTIONS[task["direction"]]
     source, target = experiment.domains[source_name], experiment.domains[target_name]
     model, transform, draw = task["model"], task["transform"], task["draw"]
@@ -1531,11 +1624,73 @@ def few_shot_section(boards: str, transfer, few_shot, setup: dict, figure: str) 
     return lines
 
 
+def session_three_report(output: Path, setup: dict, units: list[dict]) -> Path:
+    import pandas as pd
+
+    if not units:
+        raise ValueError(f"no transfer result under {output / 'units'}")
+    rows = []
+    for unit in units:
+        identity = {key: unit[key] for key in ("boards", "direction", "model", "draw", "n_train", "n_calibration")}
+        for statistics, result in (("initial", unit["initial"]), ("running", unit)):
+            for band, values in (("all", result), ("inside", result["inside"]), ("outside", result["outside"])):
+                rows.append(
+                    {
+                        **identity,
+                        "statistics": statistics,
+                        "band": band,
+                        **{key: values[key] for key in ("single", "double", "n_test", "n_pairs")},
+                    }
+                )
+    frame = pd.DataFrame(rows)
+    frame.to_csv(output / "session_three.csv", index=False)
+    lines = [
+        f"# Transfer to `{setup['session_three']}`",
+        "",
+        f"Calibration weight {setup['weights'][0]:g}. Accuracy in percent. A dash means no observations.",
+        "Initial uses only the calibration taps. Running also uses every preceding test tap.",
+        f"Inside means at most {BAND_CM:g} cm from an internal border. A double tap needs a complete pair.",
+        "",
+    ]
+    for boards, group in frame.groupby("boards"):
+        table = []
+        lines += [
+            f"## Boards {boards}",
+            "",
+            f"Calibration taps per zone from z0 to z7: {setup['calibration_counts'][boards]}.",
+            "",
+            *setup["notes"][boards],
+            "",
+        ]
+        for keys, values in group.groupby(["direction", "model", "statistics", "band"], sort=False):
+            table.append(
+                [
+                    *keys,
+                    str(len(values)),
+                    str(values.n_test.iloc[0]),
+                    mean_std(values.single),
+                    str(values.n_pairs.iloc[0]),
+                    mean_std(values.double),
+                ]
+            )
+        lines += [
+            markdown_table(
+                ["Direction", "Model", "Statistics", "Band", "Draws", "Taps", "Single", "Pairs", "Double"], table
+            ),
+            "",
+        ]
+    path = output / "report.md"
+    path.write_text("\n".join(lines))
+    return path
+
+
 def write_report(output: Path) -> Path:
     """Write `report.md`, the CSV tables and the figures from the unit files of `output`."""
     output = Path(output)
     setup = json.loads((output / "setup.json").read_text())
     units = read_units(output)
+    if "session_three" in setup:
+        return session_three_report(output, setup, units)
     frames = tables(units)
     online = online_table(units)
     transfer = frames[0]
@@ -1638,7 +1793,7 @@ def causal_taps(text: str) -> tuple:
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--data", default=str(HOST / "data" / "raw"), help="recordings root with both sessions")
+    parser.add_argument("--data", default=str(HOST / "data" / "raw"), help="root of the recording sessions")
     parser.add_argument("--output", type=Path, required=True, help="folder of the unit files and the report")
     parser.add_argument("--workers", type=int, default=1, help="worker processes, one thread each")
     parser.add_argument("--quick", action="store_true", help="small run for a laptop check (not a result)")
@@ -1663,10 +1818,29 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--cnn-learning-rate", type=float, default=0.01, help="learning rate of the cnn")
     parser.add_argument("--cnn-epochs", type=int, help="most epochs of the cnn (default 100, quick 30)")
     parser.add_argument("--transforms", type=names(TRANSFORMS), default=TRANSFORMS, help=", ".join(TRANSFORMS))
-    parser.add_argument("--directions", type=names(tuple(DIRECTIONS)), default=tuple(DIRECTIONS))
+    parser.add_argument("--directions", type=names(tuple(DIRECTIONS)))
+    parser.add_argument("--session-three", help="target folder name for the guided calibration experiment")
     parser.add_argument("--exclude-guided", action="store_true", help="leave the guided takes of session 2 out")
     parser.add_argument("--report-only", action="store_true", help="write the report from the existing unit files")
     arguments = parser.parse_args(argv)
+    if arguments.session_three:
+        arguments.directions = arguments.directions or tuple(SESSION_THREE_DIRECTIONS)
+        if set(arguments.directions) - SESSION_THREE_DIRECTIONS.keys():
+            parser.error("--session-three requires a direction to session 3")
+        if arguments.shots:
+            parser.error("--session-three uses all the initial zone taps. Omit --shots.")
+        arguments.shots = ()
+        arguments.causal_taps = ()
+        arguments.transforms = ("standardise",)
+        arguments.reference_seeds = 0
+        arguments.models = tuple(m for m in arguments.models if m != "logreg")
+        arguments.weights = arguments.weights or (10.0,)
+        if not arguments.models or len(arguments.weights) != 1:
+            parser.error("--session-three needs rf or cnn and one calibration weight")
+    else:
+        arguments.directions = arguments.directions or ORIGINAL_DIRECTIONS
+        if set(arguments.directions) & SESSION_THREE_DIRECTIONS.keys():
+            parser.error("supply the target folder name with --session-three")
     for name, value in DEFAULTS["quick" if arguments.quick else "full"].items():
         if getattr(arguments, name) is None:
             setattr(arguments, name, value)
@@ -1686,6 +1860,8 @@ def check_setup(output: Path, setup: dict) -> None:
         previous = json.loads(path.read_text())
         keys = (
             "data",
+            "session_three",
+            "calibration_counts",
             "quick",
             "boards",
             "draws",
@@ -1702,6 +1878,8 @@ def check_setup(output: Path, setup: dict) -> None:
             "inner_folds",
             "outer_folds",
         )
+        if "session_three" in setup:
+            keys += ("domain_taps",)
         changed = [k for k in keys if previous.get(k) != setup.get(k)]
         if changed:
             raise ValueError(f"{output} holds units with other options ({', '.join(changed)}): use a new --output")
@@ -1743,6 +1921,12 @@ def main(argv: list[str] | None = None) -> int:
     print(f"loaded in {time.monotonic() - started:.0f} s; eligible taps {taps}", flush=True)
     notes = {}
     for boards, experiment in experiments.items():
+        if arguments.session_three:
+            try:
+                add_session_three(experiment, arguments.session_three)
+            except ValueError as error:
+                print(error, file=sys.stderr)
+                return 2
         usable = available_directions(experiment, arguments.directions)
         notes[boards] = list(experiment.notes)
         skipped = [d for d in arguments.directions if d not in usable]
@@ -1769,6 +1953,12 @@ def main(argv: list[str] | None = None) -> int:
         "domain_taps": {b: {name: len(rows) for name, rows in e.domains.items()} for b, e in experiments.items()},
         "notes": notes,
     }
+    if arguments.session_three:
+        setup["session_three"] = arguments.session_three
+        setup["calibration_counts"] = {
+            boards: np.bincount(e.y[e.domains["calibration"]], minlength=8).tolist()
+            for boards, e in experiments.items()
+        }
     if arguments.online:
         setup["online_taps"] = list(arguments.online_taps)
         setup["online_thresholds"] = list(arguments.online_thresholds)

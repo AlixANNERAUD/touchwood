@@ -47,6 +47,41 @@ uv run python scripts/record.py --session 20261210_table1_s1 --operator alix \
     --ports A=/dev/serial/by-id/...,B=...,C=... --points 16x8 --taps 10 --condition finger
 ```
 
+## Test a new installation with session 3
+
+Run this command from `host/` after you label the continuous passes. Replace
+`20261216_table1_s3` with the folder name under `data/raw/`. Keep sessions 1 and 2
+there too. Use a new output directory if you change the recordings or labels.
+
+```sh
+uv run --extra cpu python scripts/session_transfer.py --data data/raw \
+    --session-three 20261216_table1_s3 --draws 1 --workers 4 --cnn-width 2 \
+    --output "$HOME/.cache/touchwood-scratch/session-three"
+```
+
+Record the eight guided calibration takes first with
+`--points 16x8 --step 4 --offset 1,1 --taps 8` (see section 4.3 of `DATASET.md`).
+Keep the take stamps and the conditions in `takes.csv`. The analysis treats
+`finger` as `knuckle`. It uses all eligible calibration taps, even if the
+counts differ. Only later point taps and labelled passes enter the test.
+They can revisit the calibration points.
+
+The command fits `rf` and `cnn` on boards ABC with time differences. It trains
+on session 2 alone and on sessions 1 and 2 together. Each source session has
+its own statistics. Both models give the labelled calibration taps weight 10.
+Allow about 10 minutes on a laptop with four workers for one seed. The time
+depends on when training stops. For ten seeds on the cluster, replace the command
+through `--data data/raw` with `sbatch cluster/session_transfer.slurm`, omit
+`--workers 4` and use `--draws 10` with a new output directory.
+
+Read the `running`, `outside` rows in `report.md` for the recommended procedure.
+The initial statistics come from the calibration taps. Each test tap updates
+the statistics after prediction. The `initial` rows keep the statistics fixed.
+The band extends 10 cm on each side of an internal border. Check the guided
+pair count. Only complete pairs from `tap_pair` contribute to double-tap accuracy.
+If the guided count is zero, only labelled passes can supply pairs.
+`session_three.csv` gives the counts and accuracies for each seed.
+
 ## Compare and export the tap CNN
 
 Run these commands from `host/`. Use one configuration, seed and fold when you save a fit for export.
