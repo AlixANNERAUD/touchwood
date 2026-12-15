@@ -10,7 +10,7 @@ import pytest
 from sweep_data import make_dataset
 
 from touchwood import sweep as S
-from touchwood.features import audio_features, imu_features
+from touchwood.features import audio_features, imu_features, normalise_per_tap
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "session_transfer.py"
 
@@ -187,6 +187,136 @@ def test_the_double_tap_accuracy_uses_the_pairs_inside_the_scored_rows(transfer)
     assert subset == {"single": pytest.approx(2 / 3), "double": 1.0, "n_test": 3, "n_pairs": 1}
 
 
+def test_the_layout_width_follows_the_normalisation_of_the_time_differences(transfer):
+    for boards in (("A", "B"), ("A", "B", "C"), ("A", "B", "C", "D")):
+        counts = {"none": len(boards) - 1, "per-tap": len(boards), "both": 2 * len(boards) - 1}
+        blocks = len(boards) * (transfer.AUDIO_FEATURES + transfer.IMU_FEATURES)
+        base = transfer.feature_layout(boards)
+        assert base == transfer.feature_layout(boards, "none")
+        for normalisation, count in counts.items():
+            layout = transfer.feature_layout(boards, normalisation)
+            assert layout.width == blocks + count and len(layout.time) == count
+            assert layout.time == tuple(range(blocks, blocks + count))
+            assert layout.level == base.level
+        assert transfer.feature_layout(boards, "per-tap").raw_time == ()
+        assert transfer.feature_layout(boards, "both").raw_time == tuple(range(blocks, blocks + len(boards) - 1))
+    with pytest.raises(ValueError, match="unknown time-difference normalisation"):
+        transfer.feature_layout(("A", "B"), "median")
+
+
+@pytest.mark.parametrize("normalisation", ["none", "per-tap", "both"])
+def test_the_experiment_has_the_layout_width_for_each_normalisation(transfer, normalisation):
+    experiment = transfer.build_experiment(cnn_dataset(transfer, missing_time=0.1), normalisation=normalisation)
+    counts = {"none": 2, "per-tap": 3, "both": 5}
+    assert experiment.matrix.shape[1] == experiment.layout.width
+    assert experiment.time.shape[1] == counts[normalisation] == len(experiment.layout.time)
+    np.testing.assert_array_equal(experiment.matrix[:, list(experiment.layout.time)], experiment.time)
+
+
+def test_the_normalisation_none_gives_the_inputs_of_the_code_without_the_option(transfer):
+    dataset = cnn_dataset(transfer, missing_time=0.1)
+    boards = ("A", "B", "C")
+    data = dataset.for_configuration(S.Configuration(boards, "both", True, (4, 2), "rf"))
+    for experiment in (
+        transfer.build_experiment(dataset, with_windows=True),
+        transfer.build_experiment(dataset, with_windows=True, normalisation="none"),
+    ):
+        assert experiment.matrix.tobytes() == data.matrix[data.rows].tobytes()
+        assert experiment.time.tobytes() == data.time[data.rows].tobytes()
+        assert experiment.layout == transfer.feature_layout(boards)
+        assert experiment.layout.width == data.matrix.shape[1]
+
+
+def test_the_per_tap_columns_are_the_normalisation_of_the_raw_differences(transfer):
+    dataset = cnn_dataset(transfer, missing_time=0.1)
+    raw = transfer.build_experiment(dataset)
+    per_tap = transfer.build_experiment(dataset, normalisation="per-tap")
+    both = transfer.build_experiment(dataset, normalisation="both")
+    expected = normalise_per_tap(raw.time)
+    assert np.isnan(raw.time).any()
+    np.testing.assert_array_equal(per_tap.time, expected)
+    np.testing.assert_array_equal(both.time[:, :2], raw.time)
+    np.testing.assert_array_equal(both.time[:, 2:], expected)
+    # The columns before the time columns do not depend on the normalisation.
+    np.testing.assert_array_equal(per_tap.matrix[:, : raw.layout.time[0]], raw.matrix[:, : raw.layout.time[0]])
+
+
+def test_the_standardisation_covers_the_per_tap_columns_of_the_rf_matrix(transfer):
+    dataset = cnn_dataset(transfer, missing_time=0.1)
+    experiment = transfer.build_experiment(dataset, normalisation="per-tap")
+    source, target = experiment.domains["session1"], experiment.domains["session2"]
+    shifted = experiment.matrix.copy()
+    columns = list(experiment.layout.time)
+    shifted[np.ix_(target, columns)] = shifted[np.ix_(target, columns)] * 5.0 + 3.0
+    out = transfer.transform_matrix(shifted, "standardise", experiment.layout, [source, target])
+    assert out.shape == experiment.matrix.shape
+    for rows in (source, target):
+        np.testing.assert_allclose(np.nanmean(out[np.ix_(rows, columns)], axis=0), 0.0, atol=1e-9)
+        np.testing.assert_allclose(np.nanstd(out[np.ix_(rows, columns)], axis=0), 1.0, rtol=1e-9)
+    # `without_time` removes all per-tap columns.
+    removed = transfer.transform_matrix(experiment.matrix, "without_time", experiment.layout, [])
+    assert removed.shape[1] == experiment.layout.width - 3
+    # The causal statistics also take the per-tap columns.
+    ordered = experiment.ordered(source), experiment.ordered(target)
+    causal = transfer.causal_matrix(experiment.matrix, *ordered, 16)
+    assert causal.shape == experiment.matrix.shape
+    # A tap without a time keeps NaN in all its per-tap columns, as in the raw columns.
+    np.testing.assert_array_equal(np.isnan(causal[:, columns]), np.isnan(experiment.matrix[:, columns]))
+
+
+def test_the_time_offset_transforms_need_raw_time_differences(transfer):
+    dataset = cnn_dataset(transfer, missing_time=0.1)
+    domains = [np.arange(0, 100), np.arange(100, 200)]
+    raw = transfer.build_experiment(dataset)
+    per_tap = transfer.build_experiment(dataset, normalisation="per-tap")
+    both = transfer.build_experiment(dataset, normalisation="both")
+    for transform in ("time_offset", "time_offset_level"):
+        with pytest.raises(ValueError, match="needs raw time differences"):
+            transfer.transform_matrix(per_tap.matrix, transform, per_tap.layout, domains)
+    # With both, the offset changes the raw columns only. The per-tap columns keep their values.
+    out = transfer.transform_matrix(both.matrix, "time_offset", both.layout, domains)
+    raw_columns, per_tap_columns = list(both.layout.raw_time), list(both.layout.time[2:])
+    np.testing.assert_allclose(
+        out[:, raw_columns], transfer.centre_per_domain(raw.matrix, raw.layout.time, domains)[:, raw_columns]
+    )
+    np.testing.assert_array_equal(out[:, per_tap_columns], both.matrix[:, per_tap_columns])
+    # Without a normalisation, the transform is as before.
+    np.testing.assert_array_equal(
+        transfer.transform_matrix(raw.matrix, "time_offset", raw.layout, domains),
+        transfer.centre_per_domain(raw.matrix, raw.layout.time, domains),
+    )
+
+
+def test_the_command_line_leaves_the_time_offset_out_of_the_per_tap_run(transfer):
+    arguments = transfer.parse_arguments(["--output", "x"])
+    assert arguments.time_difference_normalisation == "none" and arguments.transforms == transfer.TRANSFORMS
+    arguments = transfer.parse_arguments(["--output", "x", "--time-difference-normalisation", "both"])
+    assert arguments.transforms == transfer.TRANSFORMS
+    arguments = transfer.parse_arguments(["--output", "x", "--time-difference-normalisation", "per-tap"])
+    assert "time_offset" not in arguments.transforms and "time_offset_level" not in arguments.transforms
+    assert "standardise" in arguments.transforms and "without_time" in arguments.transforms
+    with pytest.raises(SystemExit):
+        transfer.parse_arguments(
+            ["--output", "x", "--time-difference-normalisation", "per-tap", "--transforms", "none,time_offset"]
+        )
+    with pytest.raises(SystemExit):
+        transfer.parse_arguments(["--output", "x", "--time-difference-normalisation", "median"])
+
+
+def test_check_setup_stops_on_another_time_difference_normalisation(transfer, tmp_path):
+    setup = small_setup(time_difference_normalisation="per-tap")
+    transfer.check_setup(tmp_path, setup)
+    transfer.check_setup(tmp_path, dict(setup))
+    with pytest.raises(ValueError, match="time_difference_normalisation"):
+        transfer.check_setup(tmp_path, {**setup, "time_difference_normalisation": "both"})
+    # A folder of an older run has no value: it used `none`.
+    older = tmp_path / "older"
+    transfer.check_setup(older, small_setup())
+    transfer.check_setup(older, small_setup(time_difference_normalisation="none"))
+    with pytest.raises(ValueError, match="time_difference_normalisation"):
+        transfer.check_setup(older, setup)
+
+
 def small_experiment(transfer) -> object:
     """Two sessions of taps whose level features follow the zone, with a level shift between the sessions."""
     generator = np.random.default_rng(2)
@@ -359,9 +489,9 @@ def test_the_random_order_holds_the_target_taps_and_is_the_same_for_every_model(
     np.testing.assert_array_equal(transfer.later_rows(orders["random"], "all"), np.sort(orders["random"][8:]))
 
 
-def cnn_dataset(transfer):
+def cnn_dataset(transfer, **options):
     """Boards A, B and C, two sessions. Session 2 has two takes: an early pass and a late pass."""
-    dataset = make_dataset(boards=("A", "B", "C"), sessions=(transfer.SESSION_ONE, transfer.SESSION_TWO))
+    dataset = make_dataset(boards=("A", "B", "C"), sessions=(transfer.SESSION_ONE, transfer.SESSION_TWO), **options)
     per_session = dataset.taps // 2
     early = np.arange(dataset.taps) % 4 < 2
     session_two = np.arange(dataset.taps) >= per_session
@@ -860,3 +990,48 @@ def test_skipped_calibration_point_only_excludes_the_affected_boards(transfer, t
     assert unit["model"] == "cnn" and unit["boards"] == "ABC"
     assert unit["n_test"] == unit["initial"]["n_test"] == 256
     assert unit["other_points"]["n_test"] == 240
+
+
+# --------------------------------------------------------------------------- per-tap normalisation of the cnn
+
+
+def test_the_cnn_time_inputs_follow_the_normalisation_with_the_standardisation(transfer):
+    for normalisation, count in (("per-tap", 3), ("both", 5)):
+        experiment = transfer.build_experiment(
+            cnn_dataset(transfer, missing_time=0.1), with_windows=True, normalisation=normalisation
+        )
+        source, target = experiment.domains["session1"], experiment.domains["session2"]
+        raw = transfer.model_inputs(experiment, "cnn", "none", source, target)
+        assert raw["time"].shape == (len(experiment.y), count)
+        standardised = transfer.model_inputs(experiment, "cnn", "standardise", source, target)
+        assert standardised["time"].shape == (len(experiment.y), count) and standardised["time"].dtype == np.float32
+        assert np.isfinite(standardised["time"]).all()
+        for rows in (source, target):
+            values = experiment.time[rows]
+            observed = np.isfinite(values)
+            expected = np.nan_to_num((values - np.nanmean(values, axis=0)) / np.nanstd(values, axis=0))
+            np.testing.assert_allclose(standardised["time"][rows], expected, atol=1e-5)
+            assert observed.any()
+        # The online path has one time channel per column: it equals the running statistics of the batch path.
+        taps = transfer.cnn_taps(experiment, target)
+        assert taps.count.shape[1] == taps.mean.shape[1]
+        orders = [np.arange(len(target))]
+        expected = transfer.cnn_inputs(experiment, "standardise", experiment.ordered(source), target[orders[0]], "all")
+        statistics = transfer.RunningStatistics.empty(1, taps.count.shape[1])
+        for position in range(len(target)):
+            batch = taps.inputs(np.array([position]), *statistics.mean_scale())
+            assert batch["time"].shape == (1, count)
+            if position:
+                np.testing.assert_allclose(batch["time"][0], expected["time"][target[position]], rtol=1e-5, atol=1e-5)
+            statistics.update(taps.count[[position]], taps.mean[[position]], taps.m2[[position]], np.ones(1))
+
+
+def test_a_small_cnn_run_trains_with_the_per_tap_time_inputs(transfer, tmp_path):
+    pytest.importorskip("torch")
+    experiment = transfer.build_experiment(cnn_dataset(transfer), with_windows=True, normalisation="per-tap")
+    source, target = experiment.domains["session1"], experiment.domains["session2"]
+    settings = transfer.Settings(S.Plan(cnn_epochs=1), (), (), (), cnn_width=1.0, cnn_learning_rate=0.01)
+    inputs = transfer.model_inputs(experiment, "cnn", "standardise", source, target)
+    fitted = transfer.fit_cnn(experiment, settings, inputs, source, seed=1)
+    scores, classes = transfer.predict(fitted, inputs, target)
+    assert scores.shape == (len(target), 8) and classes.tolist() == list(range(8))

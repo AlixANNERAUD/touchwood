@@ -371,6 +371,14 @@ Directions:
 
 A direction needs taps in both domains. Session 1 has no board D, so a board set with D has only the directions inside session 2.
 
+Time differences (`--time-difference-normalisation`, default `none`): the option sets the time columns of all models, as in the sweep (`sweep.py --time-difference-normalisation`).
+
+- `none`: the raw differences in milliseconds, `len(boards) - 1` columns;
+- `per-tap`: the arrival times of each tap standardised across its boards, `len(boards)` columns, because the zero of the first board is part of the vector. These columns replace the raw differences;
+- `both`: the raw differences, then the per-tap columns.
+
+The value is a property of the inputs. Use one `--output` folder for each value. The script writes the value to `setup.json` and the report, and stops if `--output` holds units of a run with another value. A `setup.json` without the value comes from a run with `none`. Compare the values with `standardise` to see what the per-tap normalisation adds to the standardisation per domain. With `per-tap`, the methods `time_offset` and `time_offset_level` have no raw difference to centre: the default `--transforms` leaves them out, and the script refuses them if you select them. With `both`, they centre the raw columns only. All other methods work on all time columns.
+
 Methods (`--transforms`), each with and without few-shot calibration:
 
 | Method | Change to the model inputs | Models |

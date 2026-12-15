@@ -22,6 +22,18 @@ guided takes at the eight calibration points of NAME. Score only the later taps 
 A direction needs taps in both domains. Session 1 has no board D, so a board set with D can use
 directions inside session 2 and from session 2 to session 3.
 
+The option `--time-difference-normalisation` (`none`, `per-tap` or `both`, default `none`) sets the time
+columns of all models, as in the sweep (`touchwood.features.time_inputs`). `none`: the `len(boards) - 1` raw
+differences in milliseconds. `per-tap`: the arrival times of each tap standardised across its boards
+(`normalise_per_tap`), which gives `len(boards)` columns instead, because the zero of the first board is part of
+the vector. `both`: the raw differences, then the per-tap columns. The value is a property of the inputs, so one
+output folder holds one value. The script stops if `--output` holds units of a run with another value. With
+`per-tap`, the transforms `time_offset` and `time_offset_level` have no raw differences to centre: the script
+leaves them out of the default `--transforms` and refuses them if you select them. With `both`, they centre the
+raw columns only. The other methods work on all time columns, so `standardise` also standardises the per-tap
+columns of each domain. Compare the values with `standardise` to see what the per-tap normalisation adds to the
+standardisation per domain.
+
 The methods change the model inputs, then optionally calibrate with labelled taps of the target domain
 (few-shot calibration, see `draw_calibration`). For `rf` and `logreg`, see `transform_matrix`. `cnn` has the
 methods `none` and `standardise`. Without adaptation, `cnn` gets the inputs of the sweep (`cnn_inputs`),
@@ -118,7 +130,13 @@ from types import SimpleNamespace
 import numpy as np
 
 from touchwood import sweep as S
-from touchwood.features import AUDIO_BANDS, AUDIO_FEATURES, IMU_AXES, IMU_FEATURES
+from touchwood.features import (
+    AUDIO_BANDS,
+    AUDIO_FEATURES,
+    IMU_AXES,
+    IMU_FEATURES,
+    TIME_DIFFERENCE_NORMALISATIONS,
+)
 
 HOST = Path(__file__).resolve().parents[1]
 BOARDS = ("A", "B", "C")
@@ -126,6 +144,7 @@ ZONES = (4, 2)
 MODELS = ("rf", "logreg", "cnn")
 TASK_ORDER = ("cnn", "rf", "logreg")  # the longest tasks first
 CNN_TRANSFORMS = ("none", "standardise")
+OFFSET_TRANSFORMS = ("time_offset", "time_offset_level")  # these need raw time differences in ms
 POINT_SPACING_CM = 10.0  # the tap points are the centres of the 10 cm squares (host/DATASET.md)
 BORDERS_X_CM = (40.0, 80.0, 120.0)  # internal borders of the 4 x 2 grid on the 160 x 80 cm table
 BORDERS_Y_CM = (40.0,)
@@ -141,6 +160,7 @@ ONLINE_METHODS = {
     "confident": "confident",
     "confident_weighted": "confident, weighted",
 }
+OLDER_DEFAULTS = {"time_difference_normalisation": "none"}  # options that older `setup.json` files lack
 RUNNING_FIRST = 8  # the running statistics are scored after this many taps
 METRICS = ("single", "double", "band_single", "band_double")
 METRIC_TITLES = {
@@ -187,19 +207,43 @@ PASS_LABEL = re.compile(r"sequence_pass(\d+)_.*")
 
 @dataclass(frozen=True)
 class Layout:
-    """Columns of the feature matrix: level columns of each board and time-difference columns."""
+    """Columns of the feature matrix: level columns of each board and time-difference columns.
+
+    `time` holds all time columns. `differences` holds the columns that are raw time differences in
+    milliseconds (`None`: all time columns). The per-tap columns are not raw differences.
+    """
 
     level: tuple[int, ...]
     time: tuple[int, ...]
     width: int
+    differences: tuple[int, ...] | None = None
+
+    @property
+    def raw_time(self) -> tuple[int, ...]:
+        """The time columns that are raw differences in milliseconds."""
+        return self.time if self.differences is None else self.differences
 
 
-def feature_layout(boards: tuple[str, ...] = BOARDS) -> Layout:
+def time_column_counts(boards: tuple[str, ...], normalisation: str = "none") -> tuple[int, int]:
+    """The number of raw difference columns and the number of time columns of a normalisation.
+
+    `none`: `len(boards) - 1` raw columns. `per-tap`: no raw column and `len(boards)` columns, because
+    the zero of the first board is part of the vector. `both`: the raw columns, then the per-tap columns.
+    """
+    if normalisation not in TIME_DIFFERENCE_NORMALISATIONS:
+        raise ValueError(f"unknown time-difference normalisation: {normalisation}")
+    raw = 0 if normalisation == "per-tap" else len(boards) - 1
+    per_tap = len(boards) if normalisation in ("per-tap", "both") else 0
+    return raw, raw + per_tap
+
+
+def feature_layout(boards: tuple[str, ...] = BOARDS, normalisation: str = "none") -> Layout:
     """Column layout of `ConfigurationData.matrix` for both sensors and time differences.
 
     Each board has its microphone block (`AUDIO_FEATURES` columns), then its IMU block
-    (`IMU_FEATURES` columns). The time differences follow the last board. The level columns are the
-    log10 peak and log10 RMS of the microphone, and the log10 RMS and log10 peak of each accelerometer axis.
+    (`IMU_FEATURES` columns). The time columns follow the last board (`time_column_counts`). The level
+    columns are the log10 peak and log10 RMS of the microphone, and the log10 RMS and log10 peak of each
+    accelerometer axis.
     """
     per_axis = IMU_FEATURES // IMU_AXES
     level, offset = [], 0
@@ -208,8 +252,10 @@ def feature_layout(boards: tuple[str, ...] = BOARDS) -> Layout:
         offset += AUDIO_FEATURES
         level += [offset + axis * per_axis + j for axis in ACCELEROMETER_AXES for j in (0, 1)]
         offset += IMU_FEATURES
-    time_columns = tuple(range(offset, offset + len(boards) - 1))
-    return Layout(tuple(level), time_columns, offset + len(boards) - 1)
+    raw, count = time_column_counts(boards, normalisation)
+    return Layout(
+        tuple(level), tuple(range(offset, offset + count)), offset + count, tuple(range(offset, offset + raw))
+    )
 
 
 @dataclass
@@ -300,13 +346,21 @@ def pass_groups(
 
 
 def build_experiment(
-    dataset: S.Dataset, include_guided: bool = True, boards: tuple[str, ...] = BOARDS, with_windows: bool = False
+    dataset: S.Dataset,
+    include_guided: bool = True,
+    boards: tuple[str, ...] = BOARDS,
+    with_windows: bool = False,
+    normalisation: str = "none",
 ) -> Experiment:
-    """The taps with windows of every board of `boards`. A domain can be empty (no taps of a board)."""
-    configuration = S.Configuration(boards, "both", True, ZONES, "rf")
+    """The taps with windows of every board of `boards`. A domain can be empty (no taps of a board).
+
+    `normalisation` is the normalisation of the time differences (`features.time_inputs`). It sets the
+    time columns of the feature matrix and the time inputs of `cnn`.
+    """
+    configuration = S.Configuration(boards, "both", True, ZONES, "rf", time_difference_normalisation=normalisation)
     data = dataset.for_configuration(configuration)
     rows = data.rows
-    layout = feature_layout(boards)
+    layout = feature_layout(boards, normalisation)
     if data.matrix.shape[1] != layout.width:
         raise ValueError(f"unexpected feature matrix width {data.matrix.shape[1]}, expected {layout.width}")
     index = np.full(dataset.taps, -1)
@@ -462,23 +516,29 @@ def transform_matrix(matrix: np.ndarray, transform: str, layout: Layout, domains
 
     - `none`: unchanged;
     - `without_time`: the time-difference columns removed;
-    - `time_offset`: each time difference minus its median in its domain (a constant clock offset per board);
+    - `time_offset`: each raw time difference minus its median in its domain (a constant clock offset per
+      board). It changes only the raw difference columns (`Layout.raw_time`). A per-tap column is a
+      standardised value without unit, so an offset in milliseconds has no meaning for it, and the
+      transform leaves it unchanged. A layout without a raw difference column (normalisation `per-tap`)
+      raises a `ValueError`;
     - `standardise`: every column standardised with the statistics of its domain;
     - `level`: each level column minus its median in its domain (a coupling gain per board and sensor);
     - `time_offset_level`: `time_offset`, then `level`.
     """
+    if transform in ("time_offset", "time_offset_level") and not layout.raw_time:
+        raise ValueError(f"the transform {transform!r} needs raw time differences, but the layout has none")
     if transform == "none":
         return matrix
     if transform == "without_time":
         return np.delete(matrix, layout.time, axis=1)
     if transform == "time_offset":
-        return centre_per_domain(matrix, layout.time, domains)
+        return centre_per_domain(matrix, layout.raw_time, domains)
     if transform == "standardise":
         return standardise_per_domain(matrix, domains)
     if transform == "level":
         return centre_per_domain(matrix, layout.level, domains)
     if transform == "time_offset_level":
-        return centre_per_domain(centre_per_domain(matrix, layout.time, domains), layout.level, domains)
+        return centre_per_domain(centre_per_domain(matrix, layout.raw_time, domains), layout.level, domains)
     raise ValueError(f"unknown transform {transform!r}")
 
 
@@ -1473,6 +1533,8 @@ def report_introduction(setup: dict, models: list[str]) -> list[str]:
             f"knuckle taps (`finger=knuckle` for session 1). Models: {', '.join(models)}.{cnn}"
         ),
         "",
+        f"Normalisation of the time differences: `{setup.get('time_difference_normalisation', 'none')}`.",
+        "",
         (
             f"Each transfer value is the mean ± standard deviation over {setup['draws']} draws (the model seed and the "
             "calibration taps). The in-session reference is the cross-validation of the sweep on the target domain "
@@ -1688,7 +1750,8 @@ def session_three_report(output: Path, setup: dict, units: list[dict]) -> Path:
     lines = [
         f"# Transfer to `{setup['session_three']}`",
         "",
-        f"Calibration weight {setup['weights'][0]:g}. Accuracy in percent. A dash means no observations.",
+        f"Calibration weight {setup['weights'][0]:g}. Accuracy in percent. A dash means no observations. "
+        f"Normalisation of the time differences: `{setup.get('time_difference_normalisation', 'none')}`.",
         "Initial uses only the calibration taps. Running also uses every preceding test tap.",
         "The `other_points` rows exclude later taps at calibration points. These taps still update running statistics.",
         f"Inside means at most {BAND_CM:g} cm from an internal border. A double tap needs a complete pair.",
@@ -1860,7 +1923,18 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--cnn-width", type=float, default=1.0, help="width of the cnn (default 1)")
     parser.add_argument("--cnn-learning-rate", type=float, default=0.01, help="learning rate of the cnn")
     parser.add_argument("--cnn-epochs", type=int, help="most epochs of the cnn (default 100, quick 30)")
-    parser.add_argument("--transforms", type=names(TRANSFORMS), help=", ".join(TRANSFORMS))
+    parser.add_argument(
+        "--time-difference-normalisation",
+        choices=TIME_DIFFERENCE_NORMALISATIONS,
+        default="none",
+        help="time columns of the models: raw differences (none), per-tap normalisation, or both. "
+        "Use one --output for each value",
+    )
+    parser.add_argument(
+        "--transforms",
+        type=names(TRANSFORMS),
+        help=f"{', '.join(TRANSFORMS)} (default: all that the normalisation allows)",
+    )
     parser.add_argument("--directions", type=names(tuple(DIRECTIONS)))
     parser.add_argument("--session-three", help="target folder name for the guided calibration experiment")
     parser.add_argument(
@@ -1896,7 +1970,6 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         if arguments.last_calibration_stamp:
             parser.error("--last-calibration-stamp requires --session-three")
         arguments.models = arguments.models or MODELS
-        arguments.transforms = arguments.transforms or TRANSFORMS
         arguments.causal_taps = arguments.causal_taps or CAUSAL_TAPS
         arguments.directions = arguments.directions or ORIGINAL_DIRECTIONS
         if set(arguments.directions) & SESSION_THREE_DIRECTIONS.keys():
@@ -1906,6 +1979,13 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
             setattr(arguments, name, value)
     if arguments.cnn_epochs is None:
         arguments.cnn_epochs = (S.Plan.quick_plan() if arguments.quick else S.Plan()).cnn_epochs
+    offsets = [t for t in TRANSFORMS if t in OFFSET_TRANSFORMS]
+    if arguments.transforms is None:
+        # A time offset in ms has no meaning without raw differences: leave it out of the default.
+        per_tap = arguments.time_difference_normalisation == "per-tap"
+        arguments.transforms = tuple(t for t in TRANSFORMS if not (per_tap and t in OFFSET_TRANSFORMS))
+    elif arguments.time_difference_normalisation == "per-tap" and set(arguments.transforms) & set(OFFSET_TRANSFORMS):
+        parser.error(f"--time-difference-normalisation per-tap has no raw time differences for: {', '.join(offsets)}")
     if arguments.draws < 1 or arguments.reference_seeds < 0 or arguments.cnn_epochs < 1:
         parser.error("--draws and --cnn-epochs must be 1 or more and --reference-seeds 0 or more")
     if "cnn" in arguments.models and any(w != int(w) for w in arguments.weights):
@@ -1933,6 +2013,7 @@ def check_setup(output: Path, setup: dict) -> None:
             "cnn_learning_rate",
             "cnn_epochs",
             "exclude_guided",
+            "time_difference_normalisation",
             "online_taps",
             "online_thresholds",
             "inner_folds",
@@ -1940,7 +2021,8 @@ def check_setup(output: Path, setup: dict) -> None:
         )
         if "session_three" in setup:
             keys += ("domain_taps", "calibration_stamps")
-        changed = [k for k in keys if previous.get(k) != setup.get(k)]
+        # A file of an older run has no value for the options that came later: they had their default.
+        changed = [k for k in keys if previous.get(k, OLDER_DEFAULTS.get(k)) != setup.get(k, OLDER_DEFAULTS.get(k))]
         if changed:
             raise ValueError(f"{output} holds units with other options ({', '.join(changed)}): use a new --output")
     output.mkdir(parents=True, exist_ok=True)
@@ -1974,7 +2056,11 @@ def main(argv: list[str] | None = None) -> int:
     for boards in arguments.boards:
         try:
             experiment = build_experiment(
-                dataset, not arguments.exclude_guided, tuple(boards), with_windows="cnn" in arguments.models
+                dataset,
+                not arguments.exclude_guided,
+                tuple(boards),
+                with_windows="cnn" in arguments.models,
+                normalisation=arguments.time_difference_normalisation,
             )
             if arguments.session_three:
                 add_session_three(experiment, arguments.session_three, arguments.last_calibration_stamp)
@@ -2017,6 +2103,7 @@ def main(argv: list[str] | None = None) -> int:
         "cnn_learning_rate": arguments.cnn_learning_rate,
         "cnn_epochs": arguments.cnn_epochs,
         "exclude_guided": arguments.exclude_guided,
+        "time_difference_normalisation": arguments.time_difference_normalisation,
         "inner_folds": plan.inner_folds,
         "outer_folds": plan.outer_folds,
         "domain_taps": {b: {name: len(rows) for name, rows in e.domains.items()} for b, e in experiments.items()},
