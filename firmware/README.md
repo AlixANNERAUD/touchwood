@@ -6,22 +6,22 @@ Rust firmware for the Arduino Nano 33 BLE Sense (nRF52840). No Arduino IDE (inte
 |---|---|---|
 | `board` | lib | Board support: pins, sensor power-up, USB serial, bootloader entry, IMU (inertial measurement unit) detection |
 | `acquisition` | bin | Streams the microphone and the IMU (Rev1 only) continuously over USB serial, for dataset collection |
-| `inference` | bin | Microphone window → int8 CNN (convolutional neural network) ([nanoglia](https://github.com/AlixANNERAUD/nanoglia)) → zone identifier over USB serial |
+| `inference` | bin | One board detects a tap, runs the int8 CNN (convolutional neural network) on its microphone and IMU windows with [nanoglia](https://github.com/AlixANNERAUD/nanoglia), and prints the zone over USB serial (Rev1 only), see [inference](#inference-one-board-finds-the-zone-of-a-tap) |
 | `gesture` | bin | TP 5 (practical work session 5 of the course): IMU gestures (idle, side, forward, up_down) with nanoglia, see [`gesture/README.md`](gesture/README.md) |
 | `benchmark` | bin | Time and memory of the three int8 parts of the tap CNN (audio encoder, IMU encoder, head) at width 1 and width 2, see [benchmark](#benchmark-time-and-memory-of-the-cnn-parts) |
 
-**Status:** everything builds. `acquisition` is tested on a Rev1 board: audio streams in real time with no dropped blocks, and taps are visible. `gesture` runs on a Rev1 board and matches the TensorFlow Lite outputs exactly (see [`gesture/README.md`](gesture/README.md#on-the-board)). `inference` and `benchmark` are not tested on a board yet.
+**Status:** everything builds. `acquisition` is tested on a Rev1 board: audio streams in real time with no dropped blocks, and taps are visible. `gesture` runs on a Rev1 board and matches the TensorFlow Lite outputs exactly (see [`gesture/README.md`](gesture/README.md#on-the-board)). `inference` builds, and its pipeline is tested on the PC with recorded taps. `inference` and `benchmark` are not tested on a board yet.
 
 Size at the latest build (release; flash is text + data, static RAM is data + bss, 1 KB = 1024 bytes):
 
 | Crate | Flash | Static RAM |
 |---|---|---|
 | `acquisition` | ~27 KB | ~12 KB |
-| `inference` | ~117 KB | ~12 KB (8 KB of it is the nanoglia arena) |
+| `inference` | ~160 KB (31 KB of it is the model) | ~98 KB (32 KB of it is the nanoglia arena) |
 | `gesture` | ~211 KB (80 KB of it is the model) | ~26 KB (18 KB of it is the nanoglia arena) |
 | `benchmark` | ~190 KB (87 KB of it are the six models) | ~68 KB (64 KB of it is the nanoglia arena) |
 
-The application has 960 KB of flash and 256 KB of RAM available. All four crates fit in these limits.
+The application has 960 KB of flash and 256 KB of RAM available. All four crates fit in these limits. The sizes are those of `cargo build --release -p <crate>`. A build of the whole workspace (`cargo build --release`) links the nanoglia features of all crates into each binary, and its flash size is then larger: build `inference` alone.
 
 ## benchmark: time and memory of the CNN parts
 
@@ -224,15 +224,98 @@ Limits:
 
 TODO: BMI270 support (Rev2 boards), and a check of the audio/IMU alignment with a sharp event (a tap on a board glued under the table).
 
-## inference: nanoglia
+## inference: one board finds the zone of a tap
 
-- [`inference/models/tap.tflite`](inference/models/tap.tflite) is a **placeholder** (random weights) exported by `host/scripts/export_tflite.py`.
-- `host/notebooks/02_training.ipynb` exports the real pipeline as three models into `inference/models/`: `audio_encoder.tflite`, `imu_encoder.tflite` and `head.tflite`. They are not wired into `inference` yet.
-- The model is embedded with `include_bytes!` and **loaded at run time** by nanoglia (`Graph::load_in`): the weights are read in place from flash, and the graph and activations live in a static 8 KB `Arena` (no heap). The placeholder needs about 4.6 KB of it; grow the arena for the real models. Re-exporting the model rebuilds the firmware.
-- Because loading happens at run time, a model could later come over BLE or serial instead of being built in.
-- On connection, the firmware prints `nanoglia: arena <used>/<capacity> B` (use it to shrink the arena), or `model load failed: <reason>` if the model is rejected.
-- Flash: about 117 KB with nanoglia 0.3.0 and CMSIS-NN at `-O2` (about 249 KB with 0.2.0, about 34 KB with MicroFlow). The workspace builds CMSIS-NN at `-O2` and everything else at `-Os`. At `-Os` the TP 5 gesture model is 41 % slower (see [`gesture/README.md`](gesture/README.md#on-the-board)). Since 0.3.0 each crate enables only the `op-*` features of its model's operators (in its `Cargo.toml`); every other kernel is left out. A model with another operator fails to load with `UnsupportedOp`: add the operators of a new model there (`host/scripts/export_tflite.py` prints the features).
-- The operator-set constraints are listed in §7 of the README at the repository root. The export script checks them.
-- Output: one line per window, `zone=<z> conf=<p>% t=<latency>us`.
+One Rev1 board under the table detects a tap, classifies it into one zone of the 4 x 2 grid, and prints the zone over USB serial. The board uses no other board and no PC: with a USB power supply only, the RGB LED shows the zone.
 
-TODO: tap onset detection on-device (the same energy trigger as `host/src/touchwood/taps.py`), the real front-end normalisation, and the IMU branch and fusion head.
+The model is the single-board `cnn` of the sweep (board B, microphone and IMU, no time differences, width 1), trained on the knuckle taps of session 2 by `host/scripts/train_single_board.py`. See "Single-board firmware" in [`host/RESULTS.md`](../host/RESULTS.md) for the accuracy and the comparison with the host.
+
+### Pipeline
+
+All the signal processing is in [`inference/src/pipeline/`](inference/src/pipeline/). These files use no hardware. `host/inference-check` compiles the same files on the PC, to replay recorded takes (`host/scripts/inference_parity.py`).
+
+1. **Capture.** The microphone (PDM, 16 kHz, two DMA buffers of 256 samples) and the IMU FIFO (read every 10 ms) run continuously, with the settings of `acquisition`. The capture task runs in an interrupt executor (software interrupt `EGU1_SWI1`, priority 6). It preempts the inference, which runs in thread mode. Two channels hold the blocks (0.5 s of microphone, about 0.6 s of IMU) until the pipeline reads them. Thus the microphone and the IMU continue during an inference, and the second tap of a double tap is not lost.
+2. **Detection** (`detect.rs`). A 300 Hz high-pass filter, then the energy of frames of 2 ms. A tap starts at the first frame that is 40 dB above the noise floor. No other tap starts in the next 0.25 s (refractory period). The noise floor is a running estimate of the median frame level. The host uses the median of the whole take, which a device does not have. The 40 dB gate applies before the refractory period, so a low-frequency event does not start the refractory period. There is no detection in the first second.
+3. **Onset** (`detect.rs`). The sample-level picker of the host (`touchwood.taps.pick_onset`) on the high-pass signal, 15 ms on each side of the detection frame.
+4. **Windows** (`capture.rs`). The microphone window is 800 samples from 80 samples before the onset. The IMU window is 100 samples from 4 samples before the IMU sample at the onset time. The board timestamps of the microphone blocks and of the IMU reads give this sample: the mean offset of the latest 16 blocks and 32 reads, the nominal microphone rate, and the IMU rate measured since the start.
+5. **Inputs** (`inputs.rs`). The microphone window minus its mean, divided by its peak. The log-energy `log10(peak + 1) / 4.5`. The IMU window in raw LSB. The IMU axes and the log-energy are standardised with running statistics (count, mean and sum of squared deviations for each of the 7 channels). The statistics start from those of the training taps, with the weight of 16 taps (`PRIOR_TAPS`). Each tap is classified with the statistics of the taps before it, then it updates them. A reset of the board restores the training statistics.
+6. **Model** (`model.rs`). Three int8 parts: `audio_encoder` (32 outputs), `imu_encoder` (16 outputs) and `head` (49 inputs: microphone embedding, log-energy, IMU embedding; 8 probabilities).
+7. **Decision** (`decision.rs`). A tap less than 0.6 s after the previous tap is the second tap of a double tap. Its zone comes from the mean of the probabilities of the two taps. A third tap starts a new decision.
+
+### Output
+
+One line per event over USB serial, when a program has the port open. The values in this example are not measured:
+
+```text
+tap zone=5 col=1 row=1 p=93% level=52dB t=12.34s infer=143ms
+double zone=5 col=1 row=1 p=96% level=50dB t=12.71s infer=142ms
+dropped ImuTooLate
+status floor=-12.3dB imu=955.5Hz taps=12 lost_audio=0 lost_imu=0 arena=21504/32768
+```
+
+- `tap`: a single tap, or the first tap of a double tap. `double`: the second tap, with the fused zone and probability.
+- `zone` is `row * 4 + col`. Column 0 (tap points `p00` to `p03`) is at the end of boards A and C. Row 0 (tap points `_00` to `_03`) is on the side of boards C and D.
+- `level` is the high-pass level above the noise floor. `t` is the onset time since the start. `infer` is the time of the three model parts and of the input computation.
+- `dropped`: a detected tap without a complete IMU window.
+- `status` comes every 5 s: noise floor, measured IMU rate, classified taps, lost blocks, and arena use. `model load failed: <reason>` or `IMU ... not supported` comes with it when the firmware cannot classify.
+
+RGB LED: the colour is the column (red, green, blue, white for columns 0 to 3). The LED is steady for row 0 and blinks for row 1. Green for 1 s at the start means that the model and the IMU are ready. Steady red means a fault.
+
+### Memory
+
+- The three `.tflite` files in [`inference/models/`](inference/models/) are embedded with `include_bytes!` (32136 B) and loaded at run time by nanoglia: the weights stay in flash.
+- The graphs and their execution contexts need 21357 B on the PC (portable C kernels): 16511 B for the microphone encoder, 3695 B for the IMU encoder and 1151 B for the head. The firmware reserves 32 KB, because the Arm kernels of CMSIS-NN can need other scratch buffers. The `status` line gives the use on the board: decrease `ARENA_BYTES` from it.
+- Other static RAM: 27.7 KB for the capture (microphone, high-pass and IMU rings, and the windows of one tap), 16.3 KB and 10.0 KB for the two channels, 5.8 KB for the float inputs.
+
+### Lab procedure
+
+Board B is the board with the chip identifier `13623e9c24daa05e`, at (140, 60) cm under the table as in session 2. The model was trained for this board and this position.
+
+```sh
+cd firmware
+scripts/flash.sh --list                              # find the board
+BOARD=13623e9c cargo run --release -p inference      # build, flash, reset
+PORT=/dev/ttyACM0 mise run monitor                   # serial console, Ctrl+] quits
+```
+
+1. Wait for the green LED (1 s), then for a `status` line. Check `imu=` (about 955 Hz for board B), `lost_audio=0`, `lost_imu=0` and `arena=<used>/32768`.
+2. Tap a knuckle in the middle of each zone, with single taps then double taps. Write down `infer=` (inference time) and the zones.
+3. If the taps give no line, read `floor=` in the `status` line: the tap must be 40 dB above it (`threshold_db` in `pipeline/detect.rs`).
+4. Reset the board to restore the training statistics.
+
+The model does not transfer to a new session without new taps (see `host/RESULTS.md`). If the zones are wrong, record a new session with board B and train again. This takes about 20 minutes, of which about 15 minutes are the recording:
+
+```sh
+# 1. Record the 32 points of session 2 (every second column and row), 8 taps each.
+BOARD=13623e9c cargo run --release -p acquisition
+cd ../host
+uv run python scripts/record.py --session 20261216_table1_s3 --operator alix \
+    --ports B=/dev/serial/by-id/usb-touchwood_touchwood_acquisition_13623e9c24daa05e-if00 \
+    --points 16x8 --step 2 --taps 8 --condition knuckle
+
+# 2. Train on the new session and on session 2, with 5 folds for the accuracy (about 2 minutes).
+fit="$HOME/.cache/touchwood-scratch/single-board/fit"
+uv run --extra cpu python scripts/train_single_board.py --data data/raw \
+    --session 20261216_table1_s3 --extra-training-sessions 20261208_table1_s2 \
+    --folds 5 --workers 6 --output "$fit" \
+    --firmware-statistics ../firmware/inference/src/pipeline/trained.rs
+
+# 3. Export the final fit to int8, into the firmware.
+PYTHONPATH=src uv run --project firmware-export --group export python scripts/export_torch_cnn.py \
+    "$fit/final" ../firmware/inference/models
+
+# 4. Flash.
+cd ../firmware
+BOARD=13623e9c cargo run --release -p inference
+```
+
+`train_single_board.py` prints the cross-validation accuracy on the new session. Without `--extra-training-sessions`, the model trains on the new session only.
+
+### Limits
+
+- Not tested on a board. The inference time is not measured. From the cycle counts of the TP 5 model (about 4.4 cycles per multiply-accumulate operation for a convolution with 16 input channels, about 34 for 1 input channel), the estimate is 100 to 150 ms.
+- An inference that takes more than about 0.5 s fills the microphone channel. The firmware then loses blocks, counts them in `lost_audio`, and forgets the pending tap.
+- The detector needs a tap 40 dB above the noise floor. In a loud room the floor rises and weak taps are lost.
+- The LSM9DS1 (Rev1) is required. A Rev2 board (BMI270) shows the red LED and classifies nothing.
+- The firmware has no rejection: every detected event gets a zone, also an object that is put down on the table.
+- The models are built in. A new model needs a new build.

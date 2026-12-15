@@ -636,6 +636,77 @@ The wait for the data of the windows is 112 ms (median). The IMU window needs 10
 
 Noise takes of session 2: the silence takes and the speech take give no tap. The take with objects that are put down and moved gives 18 taps in 60 s.
 
+## Single-board firmware
+
+`firmware/inference` runs on one board: it detects a tap, cuts the windows, and runs the int8 CNN (see `firmware/README.md`). Its model is the `cnn` for board B with both sensors, without time differences, at width 1 and learning rate 0.01, on the 4 x 2 grid. `scripts/train_single_board.py` trains it on the 1665 knuckle taps of board B in session 2. One point differs from the sweep: the IMU axes and the log-energy are standardised with the statistics of the training taps (see "Session transfer"), because the firmware continues these statistics with its own taps. Nothing of this section is measured on a board.
+
+### Accuracy in one session
+
+One cross-validation of 5 folds grouped by tap point, seed 0, with the folds of the sweep. Each fold has its own fit and its own int8 export. Float model:
+
+| Width | Single | Double | Band single | Band double |
+|---|---|---|---|---|
+| 1 | 74.3 | 79.0 | 87.5 | 89.9 |
+| 2 | 74.0 | 77.4 | 88.7 | 93.2 |
+
+These values agree with the single-board values of the sweep (see "Board count with the dead band"). The firmware uses width 1: the audio encoder at width 2 needs about 3.6 times the operations, and the inference time on the board is not measured yet. One seed does not show a clear difference between the widths.
+
+The final fit uses all 1665 taps: 1370 to fit and 295 to stop the training. It has no held-out tap. Its int8 export agrees with the float model on 1617 of the 1665 training taps.
+
+### Firmware code against the host
+
+`scripts/inference_parity.py` runs the pipeline source of the firmware on the PC (`host/inference-check`), with the portable C kernels of CMSIS-NN. The board uses the Arm kernels.
+
+Same windows. The firmware code gets the raw windows of the host loader, for the final fit and the 5 folds (3330 taps):
+
+- The int8 inputs of the microphone encoder and of the IMU encoder are equal on all values. The standardised log-energy differs by 2.5e-6 at most.
+- The zone probabilities are equal to those of the int8 model on the builtin kernels of LiteRT on 3328 taps. On 2 taps one probability differs by one int8 step. The zone is equal on all taps.
+
+Replayed takes. The firmware code gets each take of board B of session 2 as the board receives it (microphone blocks and IMU reads with their board timestamps), detects the taps and cuts its own windows. The labelled taps are the 1665 taps of the host loader, matched within 30 ms:
+
+| Measure | Value |
+|---|---|
+| Labelled taps found | 1608 of 1665 |
+| Missed in the first second of a take, where the detector does not run | 33 |
+| Missed later | 24 |
+| Detections without a label in the labelled takes | 20 |
+| Detections in the 5 noise takes (one of them contains taps) | 21 |
+| Onset difference to the label, 95 % of the taps | 0.31 samples or less |
+| Same microphone window as the host | 1535 of 1608 (1589 within 1 sample) |
+| Same IMU window as the host | 1576 of 1608 (1607 within 1 sample) |
+| Same zone as the host int8 model, final fit | 1599 of 1608 |
+| Same zone on the taps with the two host windows, final fit | 1509 of 1509 |
+
+A recording starts in the first second of some guided takes, so the 33 taps are not a fault of the detector on a board that runs continuously. A threshold of 35 dB finds 20 more taps and gives 6 more detections without a label and 7 more in the noise takes. The firmware keeps 40 dB.
+
+Held-out taps. Each fold classifies its own test taps from the replayed takes, so no tap is scored by a fit that trained on it. Mean of the 5 folds:
+
+| Pipeline | Single | Double | Band single | Band double |
+|---|---|---|---|---|
+| Host int8 model, host windows, all test taps | 73.7 | 78.6 | 86.1 | 89.5 |
+| Firmware code, statistics of the training taps | 74.0 | 78.7 | 86.3 | 89.7 |
+| Firmware code, running statistics | 74.3 | 79.6 | 86.1 | 89.1 |
+
+The firmware code loses no accuracy against the host. The firmware values use the taps that the detector found (1608 of 1665). The running statistics start from the training statistics with the weight of 16 taps and continue over the takes in recording order. In one session they change the zone of 87 of the 1509 taps with the host windows, and the accuracy stays the same.
+
+### Another session
+
+The final fit, trained on session 2, on the replayed take of board B of session 1 (251 of the 256 labelled taps found). Board B is the same board at the same nominal position.
+
+| Statistics | Single | Double | Band single | Band double |
+|---|---|---|---|---|
+| Training statistics | 39.4 | 39.0 | 50.4 | 50.8 |
+| Running, prior weight of 16 taps (firmware) | 44.2 | 43.9 | 55.5 | 54.2 |
+| Running, prior weight of 4 taps | 45.8 | 45.5 | 56.3 | 57.6 |
+| Running, prior weight of 64 taps | 44.2 | 43.1 | 55.5 | 55.9 |
+
+- One board loses much more between the sessions than three boards (see "Session transfer"). The running statistics give about 5 points. The prior weight has little effect.
+- Session 1 alone is too small for one board: its cross-validation (256 taps, 5 folds by tap point) gives 46.7 single, 51.4 double, 52.1 band single and 55.8 band double.
+- With session 2 added to the training taps of each fold, the same folds of session 1 give 67.7 single, 71.2 double, 86.8 band single and 88.5 band double (float model, `--extra-training-sessions`). The test points of a fold are not in its session 1 training taps, but session 2 has taps on the same points.
+- Thus a board on a new day needs labelled taps of that day in the training set. With about 200 such taps and session 2, the accuracy outside the band is near the accuracy in one session. `firmware/README.md` gives the procedure.
+
+Limits: one seed. Session 1 has 59 pairs outside the band. The cross-validation with session 2 is not replayed through the firmware code.
+
 ## Conclusions
 
 - Use the 4 x 2 grid with double taps, three boards and time differences. Two boards (for example AB) are possible, with about 2 points less.
@@ -650,4 +721,5 @@ Noise takes of session 2: the silence takes and the speech take give no tap. The
 - A model that estimates the position, to reject taps in the dead band on the device.
 - A measurement of the per-tap normalisation on top of the per-domain standardisation, on a held-out session.
 - A tap detector that ignores the low-frequency ringing, or applies the gate before the refractory period, to recover the missed taps.
-- The CNN in the firmware: a larger arena, the operator features, the running standardisation, and the rejection of taps in the dead band or with low confidence.
+- The single-board firmware on a board: the inference time, the arena use, the outputs of the Arm kernels against the PC, and the accuracy on new taps.
+- In the firmware: the rejection of taps in the dead band or with low confidence, and the fusion of several boards.

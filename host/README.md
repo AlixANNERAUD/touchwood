@@ -28,6 +28,8 @@ Use `--extra cuda` or `--extra mps` in place of `--extra cpu` to get another PyT
 | `scripts/board_layout.py` | Geometric score and search of the board positions under the table |
 | `scripts/export_tflite.py` | Keras → int8 `.tflite` checked against nanoglia's operators, written to `firmware/inference/models/` |
 | `scripts/export_sweep_fits.py` | Int8 accuracy of every CNN fit that a sweep saved (`sweep.py --save-fits`) |
+| `scripts/train_single_board.py` | Trains the CNN of the single-board firmware (`firmware/inference`) and writes the statistics of its standardisation |
+| `scripts/inference_parity.py`, `inference-check/` | Check that the pipeline source of the firmware gives the host inputs and zones on recorded taps (see below) |
 | `scripts/nanoglia_parity.py`, `nanoglia-check/` | Check that the nanoglia runtime matches LiteRT on an exported fit, part by part (see below) |
 | `scripts/board_benchmark.py` | Lab benchmark of the int8 CNN parts on the board (width 1 and 2): expected output checksums from LiteRT (`prepare`), serial reading, checksum check and report (`run`), see `firmware/README.md` |
 | `scripts/tp5_gesture.py` | TP 5 (practical work session 5 of the course): retrains the TP 2 gesture model from `data/tp2/` (or takes the TP 2 files) + test windows for `firmware/gesture`, with the reference probabilities |
@@ -316,11 +318,11 @@ compare `op-00-*` with the first operator output of a LiteRT interpreter that us
 `experimental_op_resolver_type=OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES`. Without
 this resolver, the interpreter applies XNNPACK and shows a one-step difference.
 
-The firmware reserves 8 KiB for the graph and one context (`MEMORY` in
-`firmware/inference/src/main.rs`). The width-2 four-board audio encoder alone needs 30591
-bytes on the PC kernels. The reservation must grow before you flash this fit. The sizes
-above come from the portable C kernels of CMSIS-NN on the PC. The firmware prints its own
-arena use on the serial line at boot.
+The firmware reserves 32 KiB for the three graphs and their contexts (`MEMORY` in
+`firmware/inference/src/main.rs`). Its single-board model of width 1 needs 21357 bytes on the
+PC kernels. The width-2 four-board audio encoder alone needs 30591 bytes: the reservation
+must grow before you flash such a fit. The sizes above come from the portable C kernels of
+CMSIS-NN on the PC. The firmware prints its own arena use in its `status` line.
 
 The test runs without the cluster. It skips when cargo is absent.
 
@@ -334,6 +336,49 @@ Run the trainer and export tests from `host/`.
 ```sh
 uv run --extra cpu pytest tests/test_torch_cnn.py
 PYTHONPATH=src uv run --project firmware-export --group test pytest tests/test_torch_export.py
+```
+
+## Single-board firmware: model and parity check
+
+`firmware/inference` classifies the taps of one board. Train its model, export it, and check the
+firmware pipeline on recorded taps, from `host/`:
+
+```sh
+work="$HOME/.cache/touchwood-scratch/single-board"
+uv run --extra cpu python scripts/train_single_board.py --data data/raw --output "$work/fit" \
+    --folds 5 --workers 6 --firmware-statistics ../firmware/inference/src/pipeline/trained.rs
+for fit in "$work"/fit/*/; do
+    PYTHONPATH=src uv run --project firmware-export --group export python scripts/export_torch_cnn.py \
+        "$fit" "$work/export/$(basename "$fit")"
+done
+cp "$work"/export/final/*.tflite ../firmware/inference/models/
+PYTHONPATH=src uv run --project firmware-export --group export python scripts/inference_parity.py \
+    --fits "$work/fit" --exports "$work/export" --data data/raw --work "$work/parity" \
+    --cross-session 20261201_table1_s1
+```
+
+- `train_single_board.py` trains the `cnn` of board B (both sensors, no time differences, 4 x 2, width 1)
+  on the knuckle taps of session 2. `final` uses all the taps and goes into the firmware. `fold0` to
+  `fold4` are one cross-validation for the accuracy. The 6 fits take about 2 minutes on a laptop, and
+  the same options give the same `.tflite` files again. `--session` selects another session, and
+  `--extra-training-sessions` adds the taps of other sessions to the training taps.
+- `trained.rs` holds the mean and the variance of the 6 IMU axes and of the log-energy over the training
+  taps. The firmware starts its running standardisation from them. Write it and the three `.tflite`
+  files from the same fit.
+- `host/inference-check` is a std Rust binary, outside the `firmware` workspace. It compiles the files of
+  `firmware/inference/src/pipeline/` with `#[path]`, so it runs the code of the firmware and not a copy.
+  `inference_parity.py` gives it the raw windows of the host loader, then whole takes as the board
+  receives them, and compares the inputs, the windows and the zones with the host. Its docstring
+  describes the report. `RESULTS.md` ("Single-board firmware") has the results.
+- The replay of the 44 takes of session 2 for 6 fits takes about 10 minutes. The first run writes the
+  stream files (about 80 MB) into `--work`.
+
+Tests. The first command needs cargo. It runs the unit tests of the firmware pipeline on the PC:
+
+```sh
+cargo test --release --manifest-path inference-check/Cargo.toml
+uv run --extra cpu pytest tests/test_train_single_board.py
+PYTHONPATH=src uv run --project firmware-export --group test pytest tests/test_inference_parity.py
 ```
 
 ## TensorFlow notes

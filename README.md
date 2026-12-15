@@ -290,8 +290,8 @@ The current student was designed for the smaller operator set of MicroFlow (no C
 | Item | Gain | Why it matters here |
 |---|---|---|
 | Time the real models on the board | **latency** | The CMSIS-NN DSP path gives the TensorFlow Lite outputs exactly on a Rev1 board (TP 5 gesture model, [`firmware/gesture/README.md`](firmware/gesture/README.md#on-the-board); [nanoglia issue #2](https://github.com/AlixANNERAUD/nanoglia/issues/2) tracks the validation on boards). Its speed depends on the layer shape. With CMSIS-NN at `-O2`, a convolution with 16 input channels takes about 4.4 cycles per MAC (multiply-accumulate operation), and a convolution with 1 input channel takes about 34 cycles per MAC. The audio encoder costs about 0.77 M MAC per tap (IMU 0.1 M, head 3.7 k, per the TFLite converter). Its first convolution has 1 input channel: time it with random weights |
-| Size the arena for the real models | RAM | 8 KB reserved; the placeholder needs ~4.6 KB (graph 1.3 KB + context 3.3 KB). Grow it when the three exported models are wired in |
-| Flash size | flash | ~117 KB with nanoglia 0.3.0 and CMSIS-NN at `-O2` (~249 KB with 0.2.0, ~34 KB with MicroFlow): only the kernels of the operators enabled with `op-*` features are linked; a new operator in the model means a new feature in `firmware/inference/Cargo.toml`. Still far below the 960 KB available |
+| Size the arena for the real models | RAM | 32 KB reserved for the three parts of the single-board CNN, which need 20.9 KB on the PC (portable C kernels). Read the use on the board in the `status` line and decrease the reservation |
+| Flash size | flash | ~160 KB for `inference` with the single-board CNN (nanoglia 0.3.0, CMSIS-NN at `-O2`): only the kernels of the operators enabled with `op-*` features are linked; a new operator in the model means a new feature in `firmware/inference/Cargo.toml`. Still far below the 960 KB available |
 
 We found and fixed one bug in MicroFlow (an all-zero Dense bias made the macro panic): [PR #19](https://github.com/matteocarnelos/microflow-rs/pull/19), approved upstream. It no longer affects this project.
 
@@ -318,8 +318,8 @@ mise.toml                tools, system packages and tasks: `mise run setup`, `mi
 firmware/                Rust, runs on the Nano 33 BLE Sense (Cargo workspace)
   board/                 pins, power-up, USB serial, bootloader entry, IMU detection
   acquisition/           streams the microphone over USB for dataset collection
-  inference/             nanoglia model → zone id over USB
-    models/tap.tflite    exported by host/scripts/export_tflite.py
+  inference/             one board: tap detection, int8 CNN with nanoglia, zone over USB
+    models/*.tflite      exported by host/scripts/export_torch_cnn.py
   gesture/               TP 5: IMU gestures with nanoglia (side test of the stack)
   scripts/flash.sh       cargo runner: objcopy + 1200 baud touch + bossac
 host/                    Python, runs on the PC (uv project)
