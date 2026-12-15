@@ -1750,8 +1750,10 @@ def session_three_report(output: Path, setup: dict, units: list[dict]) -> Path:
     lines = [
         f"# Transfer to `{setup['session_three']}`",
         "",
-        f"Calibration weight {setup['weights'][0]:g}. Accuracy in percent. A dash means no observations. "
-        f"Normalisation of the time differences: `{setup.get('time_difference_normalisation', 'none')}`.",
+        (
+            f"Calibration weight {setup['weights'][0]:g}. Accuracy in percent. A dash means no observations. "
+            f"Normalisation of the time differences: `{setup.get('time_difference_normalisation', 'none')}`."
+        ),
         "Initial uses only the calibration taps. Running also uses every preceding test tap.",
         "The `other_points` rows exclude later taps at calibration points. These taps still update running statistics.",
         f"Inside means at most {BAND_CM:g} cm from an internal border. A double tap needs a complete pair.",
@@ -1985,7 +1987,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         per_tap = arguments.time_difference_normalisation == "per-tap"
         arguments.transforms = tuple(t for t in TRANSFORMS if not (per_tap and t in OFFSET_TRANSFORMS))
     elif arguments.time_difference_normalisation == "per-tap" and set(arguments.transforms) & set(OFFSET_TRANSFORMS):
-        parser.error(f"--time-difference-normalisation per-tap has no raw time differences for: {', '.join(offsets)}")
+        selected = [t for t in offsets if t in arguments.transforms]
+        parser.error(f"--time-difference-normalisation per-tap has no raw time differences for: {', '.join(selected)}")
     if arguments.draws < 1 or arguments.reference_seeds < 0 or arguments.cnn_epochs < 1:
         parser.error("--draws and --cnn-epochs must be 1 or more and --reference-seeds 0 or more")
     if "cnn" in arguments.models and any(w != int(w) for w in arguments.weights):

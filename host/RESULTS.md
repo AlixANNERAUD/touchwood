@@ -284,8 +284,31 @@ Double tap outside a dead band of 10 cm (see "Dead band between the zones"):
 
 - Within a session, the normalisation gives no useful gain. rf with `per-tap` loses 1.5 points with double taps, in all 6 configurations. All other differences are between -0.6 and +0.9 points.
 - On a held-out session, most differences are gains of about +1 to +5 points. With double taps, they go from -1.8 (`cnn`, `both`) to +8.3 points (`logreg`, `both`). Each cell has only 2 configuration pairs, and the spread of the CNN is large. Thus these gains are not well established.
-- The held-out runs use no standardisation per domain. This standardisation alone gives +7 to +24 points with double taps (rf, logreg and cnn, see "Session transfer"). No experiment measures whether the per-tap normalisation adds to it.
+- The held-out runs use no standardisation per domain. This standardisation alone gives +7 to +24 points with double taps (rf, logreg and cnn, see "Session transfer"). The next section measures the per-tap normalisation together with it.
 - A variant without the reference zero, which ran on the cluster only and is not in the code, normalises the time differences alone. With three boards, its `per-tap` values keep only the sign of one difference. With double taps, rf `per-tap` then loses 7.2 points within a session and about 19 to 21 points on a held-out session. Its `both` differs from `none` by -0.3 to +0.5 points within a session and by -1.2 to +9.1 points on a held-out session.
+
+### Per-tap normalisation with the standardisation per domain
+
+Experiment `scripts/session_transfer.py` with `--time-difference-normalisation none`, `per-tap` and `both` (runs `run4-none`, `run4-per-tap` and `run4-both`): boards ABC, both sensors, 4 x 2, knuckle taps, rf, logreg and the PyTorch `cnn` (width 1, learning rate 0.01), 10 draws. The values come from `transfer.csv`, the results without calibration taps. With `per-tap`, the time-offset methods are left out, because they need the raw differences. The table gives the double-tap accuracy with the standardisation per domain (`standardise`). Each value in parentheses is the difference to `none`: mean +/- standard error over the 10 draws.
+
+| Direction | Model | none | per-tap | both |
+|---|---|---|---|---|
+| Session 2 to session 1 | rf | 83.0 | 76.0 (-7.0 +/- 0.9) | 81.0 (-2.0 +/- 0.5) |
+| Session 2 to session 1 | logreg | 58.8 | 64.9 (+6.2 +/- 0.1) | 65.5 (+6.7 +/- 0.3) |
+| Session 2 to session 1 | cnn | 77.5 | 78.1 (+0.6 +/- 2.2) | 74.8 (-2.7 +/- 2.6) |
+| Session 1 to session 2 | rf | 71.2 | 65.5 (-5.7 +/- 0.7) | 71.1 (-0.1 +/- 0.7) |
+| Session 1 to session 2 | logreg | 51.0 | 51.6 (+0.7 +/- 0.6) | 55.3 (+4.4 +/- 0.5) |
+| Session 1 to session 2 | cnn | 55.5 | 57.7 (+2.2 +/- 0.9) | 62.4 (+6.9 +/- 2.4) |
+| Early to late passes | rf | 89.6 | 87.4 (-2.2 +/- 0.3) | 90.3 (+0.7 +/- 0.3) |
+| Late to early passes | rf | 95.3 | 94.4 (-0.8 +/- 0.3) | 95.5 (+0.3 +/- 0.3) |
+
+Outside the dead band of 10 cm, with double taps and `standardise`, rf gives 99.2 / 95.2 / 97.7 (session 2 to session 1) and 86.0 / 80.1 / 86.6 (session 1 to session 2) for `none` / `per-tap` / `both`.
+
+- With the standardisation, the per-tap normalisation does not improve rf, the best model between the sessions. `per-tap` loses 5.7 to 7.0 points. `both` is equal to `none` from session 1 to session 2 and loses 2.0 points from session 2 to session 1.
+- logreg gains 4 to 7 points with `both`, but it stays 16 to 18 points below rf with `none`.
+- The cnn changes in both directions: -2.7 and +6.9 points with `both`, with a standard error of about 2.5 points. One direction trains on the 256 taps of session 1 only.
+- Without the standardisation, `both` still gives +5 to +11 points from session 1 to session 2 (rf, logreg and cnn), as in the section above. The standardisation alone gives more: rf goes from 51.8 to 71.2 % with double taps. With it, the normalisation adds nothing to rf.
+- For rf with the standardisation per domain, the model of the session transfer, keep the raw time differences (`none`).
 
 ## Double tap
 
@@ -719,7 +742,6 @@ Limits: one seed. Session 1 has 59 pairs outside the band. The cross-validation 
 
 - A new session to test the design: boards mounted again, natural double taps, calibration taps at the start.
 - A model that estimates the position, to reject taps in the dead band on the device.
-- A measurement of the per-tap normalisation on top of the per-domain standardisation, on a held-out session.
 - A tap detector that ignores the low-frequency ringing, or applies the gate before the refractory period, to recover the missed taps.
 - The single-board firmware on a board: the inference time, the arena use, the outputs of the Arm kernels against the PC, and the accuracy on new taps.
 - In the firmware: the rejection of taps in the dead band or with low confidence, and the fusion of several boards.
