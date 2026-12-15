@@ -4,7 +4,7 @@
 //! int8 output, with the arithmetic of `touchwood.export.TFLiteModel`: float32, and rounding of ties
 //! to even.
 
-use super::capture::Tap;
+use super::capture::{ImuSample, Tap};
 use super::inputs::{audio_input, Statistics};
 use super::{AUDIO_LEN, IMU_AXES, IMU_LEN, ZONES};
 use nanoglia::{Allocator, ExecutionContext};
@@ -37,6 +37,15 @@ impl core::fmt::Display for Error {
             Self::Shape(part) => write!(formatter, "{part}: unexpected tensor size"),
         }
     }
+}
+
+/// Bytes of the stored windows of the self-test: the microphone window, then the IMU window, as
+/// little-endian `i16`.
+pub const SELF_TEST_BYTES: usize = 2 * (AUDIO_LEN + IMU_LEN * IMU_AXES);
+
+/// Int8 value of a probability of the head, whose output has the scale 1/256 and the zero point -128.
+pub fn probability_step(probability: f32) -> i8 {
+    (libm::rintf(probability * 256.0) - 128.0).clamp(-128.0, 127.0) as i8
 }
 
 /// Run one part on float values.
@@ -96,6 +105,38 @@ impl Classifier {
     #[allow(dead_code)]
     pub fn inputs(&self) -> (&[f32], &[f32], &[f32]) {
         (&self.audio, &self.imu, &self.head)
+    }
+
+    /// Classify the stored tap of `windows` and compare the int8 output of the head with `expected`,
+    /// the output of the LiteRT builtin kernels on the PC (`scripts/inference_parity.py` writes both).
+    ///
+    /// The test uses the statistics of the training taps and does not change the running statistics.
+    /// It checks the three parts, the kernels of the target and the input computation. `tap` is working
+    /// memory for the windows.
+    pub fn self_test<A: Allocator, B: Allocator>(
+        &mut self,
+        tap: &mut Tap,
+        windows: &[u8; SELF_TEST_BYTES],
+        expected: &[i8; ZONES],
+        audio_encoder: &mut ExecutionContext<'_, '_, A, B>,
+        imu_encoder: &mut ExecutionContext<'_, '_, A, B>,
+        head: &mut ExecutionContext<'_, '_, A, B>,
+    ) -> Result<bool, Error> {
+        let value = |index: usize| i16::from_le_bytes([windows[2 * index], windows[2 * index + 1]]);
+        for (index, sample) in tap.audio.iter_mut().enumerate() {
+            *sample = value(index);
+        }
+        for (index, sample) in tap.imu.iter_mut().enumerate() {
+            let row: ImuSample = core::array::from_fn(|axis| value(AUDIO_LEN + index * IMU_AXES + axis));
+            *sample = row;
+        }
+        let running = self.statistics;
+        // Any weight gives the mean and the scale of the training taps.
+        self.statistics = Statistics::from_training(1.0);
+        let result = self.classify(tap, audio_encoder, imu_encoder, head, false);
+        self.statistics = running;
+        let probabilities = result?;
+        Ok(probabilities.iter().zip(expected).all(|(&probability, &step)| probability_step(probability) == step))
     }
 
     /// Zone probabilities of one tap. The tap then updates the statistics, if `adapt` is true.

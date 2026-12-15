@@ -170,14 +170,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
         }
         let file = std::fs::File::create(&positional[3]).map_err(|error| error.to_string())?;
         let mut output = std::io::BufWriter::new(file);
-        let mut tap = Box::new(Tap {
-            onset: 0.0,
-            picked: true,
-            level_db: 0.0,
-            imu_start: 0,
-            audio: [0; AUDIO_LEN],
-            imu: [[0; IMU_AXES]; IMU_LEN],
-        });
+        let mut tap = Box::new(Tap::empty());
         for chunk in bytes.chunks(record) {
             for (index, sample) in tap.audio.iter_mut().enumerate() {
                 *sample = i16_at(chunk, index);
@@ -282,5 +275,41 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pipeline::model::SELF_TEST_BYTES;
+    use pipeline::ZONES;
+
+    /// The self-test of the firmware, with its models and its stored tap, passes on the PC kernels.
+    #[test]
+    fn the_self_test_of_the_firmware_passes() {
+        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../firmware/inference/models");
+        let read = |name: &str| std::fs::read(models.join(name)).unwrap();
+        let (audio_bytes, imu_bytes, head_bytes) =
+            (read("audio_encoder.tflite"), read("imu_encoder.tflite"), read("head.tflite"));
+        let load = |bytes| Graph::load_in(&[bytes], Encoding::Autodetect, Target::Auto, Global).unwrap();
+        let (audio_graph, imu_graph, head_graph) = (load(&audio_bytes), load(&imu_bytes), load(&head_bytes));
+        let mut audio_encoder = audio_graph.init_execution_context_in(Global).unwrap();
+        let mut imu_encoder = imu_graph.init_execution_context_in(Global).unwrap();
+        let mut head = head_graph.init_execution_context_in(Global).unwrap();
+        let windows: [u8; SELF_TEST_BYTES] = read("self_test_windows.bin").try_into().unwrap();
+        let expected: [u8; ZONES] = read("self_test_expected.bin").try_into().unwrap();
+        let mut expected = expected.map(|byte| byte as i8);
+        let mut classifier = Box::new(Classifier::new(Statistics::from_training(PRIOR_TAPS)));
+        let mut tap = Box::new(Tap::empty());
+        let mut run = |expected: &[i8; ZONES]| {
+            classifier
+                .self_test(&mut tap, &windows, expected, &mut audio_encoder, &mut imu_encoder, &mut head)
+                .unwrap()
+        };
+        assert!(run(&expected));
+        // The stored tap has one clear zone, so the test is not trivial. A wrong output fails.
+        assert!(expected.iter().any(|&step| step > 0));
+        expected[0] = expected[0].wrapping_add(1);
+        assert!(!run(&expected));
     }
 }

@@ -159,6 +159,21 @@ def test_accuracies_fuse_the_two_taps_of_a_pair(parity):
     assert (result["band_single"], result["band_double"], result["band_n_test"]) == (0.5, 1.0, 2)
 
 
+def test_self_test_files_hold_the_first_tap_and_the_int8_head_output(parity, tmp_path):
+    rng = np.random.default_rng(5)
+    audio = rng.integers(-3000, 3000, (2, 800)).astype(np.int16)
+    imu = rng.integers(-9000, 9000, (2, 100, 6)).astype(np.int16)
+    np.savez(tmp_path / "windows.npz", audio=audio, imu=imu)
+    scores = np.array([[0.0, 3 / 256, 250 / 256, 3 / 256, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0, 0, 0]], dtype=np.float32)
+    parity.write_self_test(tmp_path, scores, tmp_path / "models")
+    record = np.fromfile(tmp_path / "models" / "self_test_windows.bin", dtype="<i2")
+    assert record.tolist() == [*audio[0].tolist(), *imu[0].ravel().tolist()]
+    expected = np.fromfile(tmp_path / "models" / "self_test_expected.bin", dtype=np.int8)
+    assert expected.tolist() == [-128, -125, 122, -125, -128, -128, -128, -128]
+    with pytest.raises(ValueError, match="scale"):
+        parity.write_self_test(tmp_path, scores + 0.001, tmp_path / "models")
+
+
 def test_firmware_inputs_and_probabilities_equal_the_host_on_the_same_windows(parity, binary, tiny_fit, tmp_path):
     fit, export = tiny_fit
     report, reference = parity.window_parity(binary, fit, export, tmp_path)

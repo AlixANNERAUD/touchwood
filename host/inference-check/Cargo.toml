@@ -13,7 +13,8 @@ publish = false
 # Rust `kernels` backend the rest (RESHAPE).
 [dependencies]
 libm = "0.2"
-nanoglia = { version = "0.3", default-features = false, features = [
+# The exact version of the firmware (`firmware/Cargo.lock`), so that the parity uses its runtime.
+nanoglia = { version = "=0.3.0", default-features = false, features = [
     "alloc",
     "cmsis-nn",
     "kernels",

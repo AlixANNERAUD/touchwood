@@ -30,6 +30,12 @@ The accuracy of the `final` fit is not a result: its test taps are its training 
 `--cross-session NAME` also replays the labelled takes of another session with the `final` fit, which
 did not train on that session.
 
+`--firmware-self-test DIRECTORY` writes the stored tap of the self-test of the firmware from the
+`final` fit: `self_test_windows.bin` (the raw windows of its first test tap, in the record format of
+`inference-check windows`) and `self_test_expected.bin` (the 8 int8 outputs of the head for this tap on
+the builtin kernels of LiteRT). Give `firmware/inference/models`. `--skip-streams` leaves out the replay.
+`--only NAME` uses one fit of `--fits`.
+
 The report goes to `--work/report.json`, and a summary to stdout.
 """
 
@@ -80,6 +86,19 @@ def outside_band(label: str) -> bool:
     column, row = (int(part) for part in label[1:].split("_"))
     x, y = 10.0 * (column + 0.5), 10.0 * (row + 0.5)
     return min(abs(x - 40.0), abs(x - 80.0), abs(x - 120.0), abs(y - 40.0)) > BAND_CM
+
+
+def write_self_test(fit: Path, reference_scores: np.ndarray, directory: Path) -> None:
+    """Write the first test tap of a fit and the int8 head output of LiteRT for it, for the firmware."""
+    with np.load(fit / "windows.npz") as windows:
+        record = np.concatenate([windows["audio"][0].ravel(), windows["imu"][0].ravel()]).astype("<i2")
+    # The head ends in a softmax: its int8 output has the scale 1/256 and the zero point -128.
+    expected = np.rint(reference_scores[0].astype(np.float64) * 256.0) - 128.0
+    if not np.allclose((expected + 128.0) / 256.0, reference_scores[0], atol=1e-6):
+        raise ValueError("the head output does not have the scale 1/256 and the zero point -128")
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "self_test_windows.bin").write_bytes(record.tobytes())
+    (directory / "self_test_expected.bin").write_bytes(expected.astype(np.int8).tobytes())
 
 
 def statistics_options(statistics: dict) -> list[str]:
@@ -469,11 +488,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--binary", type=Path, help="inference-check binary (default: build it with cargo)")
     parser.add_argument("--cross-session", help="also replay the labelled takes of this session with the final fit")
     parser.add_argument("--threshold-db", type=float, help="threshold of the detector (default: as the firmware)")
+    parser.add_argument("--firmware-self-test", type=Path, help="write the self-test files of the firmware here")
+    parser.add_argument("--only", help="use only the fit with this name (for example final)")
+    parser.add_argument("--skip-streams", action="store_true", help="compare the windows only")
     arguments = parser.parse_args(argv)
 
     binary = resolve_binary(arguments.binary)
     detector = [] if arguments.threshold_db is None else ["--threshold-db", str(arguments.threshold_db)]
     fits = sorted(path.parent for path in arguments.fits.glob("*/taps.json"))
+    if arguments.only:
+        fits = [fit for fit in fits if fit.name == arguments.only]
     if not fits:
         parser.error(f"no fit under {arguments.fits}")
     report: dict = {"fits": {}}
@@ -483,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
         export = arguments.exports / fit.name
         statistics = statistics_options(json.loads((fit / "statistics.json").read_text()))
         labels = fit_labels(fit)
-        if takes is None:
+        if takes is None and not arguments.skip_streams:
             takes = Takes(arguments.data, labels["session"], labels["board"], arguments.work / "streams")
         windows, reference = window_parity(binary, fit, export, arguments.work / fit.name)
         entry = {"windows": windows, "streams": {}}
@@ -496,13 +520,15 @@ def main(argv: list[str] | None = None) -> int:
             f"{windows['imu_int8_inputs_different']} of {windows['imu_int8_inputs']} (IMU); equal probabilities on "
             f"{windows['taps_with_equal_probabilities']} taps, equal zone on {windows['taps_with_equal_zone']}"
         )
-        for name, options in (("static", ["--no-adapt"]), ("running", [])):
+        if arguments.firmware_self_test and fit.name == "final":
+            write_self_test(fit, reference, arguments.firmware_self_test)
+        for name, options in () if arguments.skip_streams else (("static", ["--no-adapt"]), ("running", [])):
             events = takes.replay(binary, export, statistics + options + detector)
             entry["streams"][name] = stream_parity(takes, events, labels, reference)
             print_stream(f"{name} statistics", entry["streams"][name])
             if fit.name != "final":
                 held_out[name].append(entry["streams"][name]["firmware"])
-        if fit.name != "final":
+        if fit.name != "final" and not arguments.skip_streams:
             held_out["host"].append(entry["streams"]["static"]["host_int8_all_taps"])
         report["fits"][fit.name] = entry
     if held_out["host"]:
@@ -519,7 +545,7 @@ def main(argv: list[str] | None = None) -> int:
         ):
             values = report["held_out_mean"][name]
             print(f"  {title}: " + ", ".join(f"{key} {percent(values[key])}" for key in keys))
-    if arguments.cross_session:
+    if arguments.cross_session and not arguments.skip_streams:
         final = arguments.fits / "final"
         board = json.loads((final / "taps.json").read_text())["board"]
         other = Takes(arguments.data, arguments.cross_session, board, arguments.work / "streams-cross-session")

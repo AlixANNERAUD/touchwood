@@ -20,15 +20,17 @@
 //! tap zone=5 col=1 row=1 p=93% level=52dB t=12.34s infer=143ms
 //! double zone=5 col=1 row=1 p=96% level=50dB t=12.71s infer=142ms
 //! dropped ImuTooLate
-//! status floor=-12.3dB imu=975.6Hz taps=12 lost_audio=0 lost_imu=0 arena=21504/32768
+//! status selftest=ok cache=on adapt=on floor=-12.3dB imu=955.5Hz taps=12 lost_audio=0 lost_imu=0 arena=21504/32768
 //! ```
 //!
 //! `double` is the second tap of a double tap: its zone comes from the mean of the probabilities of
-//! the two taps. `status` comes every 5 s.
+//! the two taps. `status` comes every 5 s. `selftest` is the result of one stored tap at the start:
+//! `ok` if the int8 output of the head equals the output of the LiteRT builtin kernels on the PC.
+//! `adapt` tells if the taps still update the statistics of the standardisation (see `ADAPTATION`).
 //!
 //! LED: the colour is the column of the zone (red, green, blue, white from column 0 to column 3). The
-//! LED is steady for row 0 and blinks for row 1. Green for 1 s at the start means that the model and
-//! the IMU are ready. Steady red means a fault: the status line gives the cause.
+//! LED is steady for row 0 and blinks for row 1. Green for 1 s at the start means that the self-test
+//! passed and the IMU is ready. Steady red means a fault: the status line gives the cause.
 #![no_std]
 #![no_main]
 
@@ -52,12 +54,12 @@ use embassy_time::{with_timeout, Duration, Instant, Ticker, Timer};
 use embassy_usb::UsbDevice;
 use nanoglia::{Arena, Encoding, Graph, Target};
 use panic_halt as _;
-use pipeline::capture::{Capture, Event, ImuSample};
+use pipeline::capture::{Capture, Event, ImuSample, Tap};
 use pipeline::decision::Fusion;
 use pipeline::detect::DetectorOptions;
 use pipeline::inputs::{Statistics, PRIOR_TAPS};
-use pipeline::model::Classifier;
-use pipeline::{AUDIO_RATE, ZONE_COLUMNS};
+use pipeline::model::{Classifier, SELF_TEST_BYTES};
+use pipeline::{AUDIO_RATE, ZONES, ZONE_COLUMNS};
 use static_cell::StaticCell;
 
 /// The model bytes, 16-byte aligned like the TFLite converter expects.
@@ -72,6 +74,40 @@ static HEAD: &Aligned<[u8]> = &Aligned(*include_bytes!("../models/head.tflite"))
 /// of the models on the PC (21.5 KB at width 1). The status line gives the use on the board.
 const ARENA_BYTES: usize = 32 * 1024;
 static mut MEMORY: [u8; ARENA_BYTES] = [0; ARENA_BYTES];
+
+/// One training tap and the int8 output of the head for it on the LiteRT builtin kernels
+/// (`host/scripts/inference_parity.py --firmware-self-test` writes the two files).
+static SELF_TEST_WINDOWS: &[u8; SELF_TEST_BYTES] = include_bytes!("../models/self_test_windows.bin");
+static SELF_TEST_EXPECTED: &[u8; ZONES] = include_bytes!("../models/self_test_expected.bin");
+
+/// Which taps update the running statistics of the standardisation.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+enum Adaptation {
+    /// No tap: the statistics of the training taps stay.
+    Never,
+    /// The first taps after a reset, then the statistics stay.
+    FirstTaps(u32),
+    /// Every tap.
+    Always,
+}
+
+/// The firmware has no rejection, so a false detection and many taps in one zone also move the
+/// statistics. The default limits this: the first 64 classified taps adapt, then the statistics stay
+/// until the next reset. Spread these taps over all the zones. Change this constant and build again
+/// for another behaviour.
+const ADAPTATION: Adaptation = Adaptation::FirstTaps(64);
+
+fn adapts(taps: u32) -> bool {
+    match ADAPTATION {
+        Adaptation::Never => false,
+        Adaptation::FirstTaps(limit) => taps < limit,
+        Adaptation::Always => true,
+    }
+}
+
+/// Microphone block period in microseconds.
+const BLOCK_US: u32 = 16_000;
 
 /// Samples per microphone block (16 ms at 16 kHz), as in the acquisition firmware.
 const BLOCK: usize = 256;
@@ -207,11 +243,23 @@ async fn capture_task(mut pdm: Pdm<'static>, mut i2c: Twim<'static>, imu_ok: boo
     let capture_audio = async {
         let mut buffers = [[0i16; BLOCK]; 2];
         let mut sequence: u32 = 0;
+        let mut previous: Option<u32> = None;
         let _ = pdm
             .run_task_sampler(&mut buffers, |buffer| {
+                let timestamp = now_us();
+                // A callback that comes more than half a block late means that the PDM overwrote
+                // buffers: count them, and skip their sequence numbers so that `main` sees the gap.
+                if let Some(previous) = previous {
+                    let missed = (timestamp.wrapping_sub(previous) + BLOCK_US / 2) / BLOCK_US;
+                    if missed > 1 {
+                        AUDIO_LOST.fetch_add(missed - 1, Ordering::Relaxed);
+                        sequence = sequence.wrapping_add(missed - 1);
+                    }
+                }
+                previous = Some(timestamp);
                 let block = AudioBlock {
                     sequence,
-                    timestamp: now_us(),
+                    timestamp,
                     samples: *buffer,
                 };
                 if AUDIO.try_send(block).is_err() {
@@ -280,6 +328,12 @@ async fn capture_task(mut pdm: Pdm<'static>, mut i2c: Twim<'static>, imu_ok: boo
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = board::init();
+    // Flash instruction cache (`NVMC.ICACHECNF.CACHEEN`): off after a reset. `firmware/benchmark`
+    // measures the inference with and without it.
+    embassy_nrf::pac::NVMC.icachecnf().modify(|w| w.set_cacheen(true));
+    // Complete the register write before the next instruction fetch.
+    cortex_m::asm::dsb();
+    cortex_m::asm::isb();
     let _power = board::power_up_sensors(p.P0_22, p.P1_00, p.P0_17).await;
 
     let (device, serial) = board::usb_serial(p.USBD, "touchwood inference");
@@ -318,6 +372,18 @@ async fn main(spawner: Spawner) {
     let classifier = CLASSIFIER.init_with(|| Classifier::new(Statistics::from_training(PRIOR_TAPS)));
     let mut fusion = Fusion::new();
 
+    // One stored tap through the three parts, before the capture starts.
+    let self_test = match &mut contexts {
+        Ok((audio_encoder, imu_encoder, head)) => {
+            static TAP: StaticCell<Tap> = StaticCell::new();
+            let expected = SELF_TEST_EXPECTED.map(|byte| byte as i8);
+            classifier
+                .self_test(TAP.init_with(Tap::empty), SELF_TEST_WINDOWS, &expected, audio_encoder, imu_encoder, head)
+                .unwrap_or(false)
+        }
+        Err(_) => false,
+    };
+
     let config = pdm::Config {
         frequency: Frequency::_1280k, // 1.28 MHz / 80 = 16 kHz
         ratio: Ratio::Ratio80,
@@ -330,7 +396,7 @@ async fn main(spawner: Spawner) {
     let capture_spawner = CAPTURE_EXECUTOR.start(interrupt::EGU1_SWI1);
     capture_spawner.spawn(capture_task(pdm, i2c, imu_ok).unwrap());
 
-    LED.signal(if contexts.is_ok() && imu_ok {
+    LED.signal(if self_test && imu_ok {
         Indication::Ready
     } else {
         Indication::Fault
@@ -347,11 +413,19 @@ async fn main(spawner: Spawner) {
         let event = if let Ok(block) = IMU.try_receive() {
             push_imu(capture, &block)
         } else if let Some(block) = held.take() {
-            if next_sequence.is_some_and(|expected| expected != block.sequence) {
-                capture.audio_gap();
-            }
+            let gap = if next_sequence.is_some_and(|expected| expected != block.sequence) {
+                capture.audio_gap()
+            } else {
+                Event::None
+            };
             next_sequence = Some(block.sequence.wrapping_add(1));
-            capture.push_audio(&block.samples, block.timestamp)
+            // A gap forgets the pending tap, so the block itself cannot complete one.
+            let event = capture.push_audio(&block.samples, block.timestamp);
+            if gap == Event::None {
+                event
+            } else {
+                gap
+            }
         } else {
             match select3(AUDIO.receive(), IMU.receive(), status.next()).await {
                 Either3::First(block) => {
@@ -370,7 +444,10 @@ async fn main(spawner: Spawner) {
                         Ok(_) => {}
                     }
                     say!(
-                        "status floor={:.1}dB imu={:.1}Hz taps={taps} lost_audio={} lost_imu={} arena={}/{}\r\n",
+                        "status selftest={} cache={} adapt={} floor={:.1}dB imu={:.1}Hz taps={taps} lost_audio={} lost_imu={} arena={}/{}\r\n",
+                        if self_test { "ok" } else { "fail" },
+                        if embassy_nrf::pac::NVMC.icachecnf().read().cacheen() { "on" } else { "off" },
+                        if adapts(taps) { "on" } else { "frozen" },
                         capture.floor_db(),
                         capture.imu_rate(),
                         AUDIO_LOST.load(Ordering::Relaxed),
@@ -393,7 +470,7 @@ async fn main(spawner: Spawner) {
                 };
                 let tap = capture.tap();
                 let start = Instant::now();
-                let result = classifier.classify(tap, audio_encoder, imu_encoder, head, true);
+                let result = classifier.classify(tap, audio_encoder, imu_encoder, head, adapts(taps));
                 let milliseconds = start.elapsed().as_millis();
                 match result {
                     Ok(probabilities) => {
@@ -421,8 +498,12 @@ async fn main(spawner: Spawner) {
 }
 
 fn push_imu(capture: &mut Capture, block: &ImuBlock) -> Event {
-    if block.gap {
-        capture.imu_gap();
+    // A gap forgets the pending tap, so the samples of the block cannot complete one.
+    let gap = if block.gap { capture.imu_gap() } else { Event::None };
+    let event = capture.push_imu(&block.samples[..block.len], block.timestamp);
+    if gap == Event::None {
+        event
+    } else {
+        gap
     }
-    capture.push_imu(&block.samples[..block.len], block.timestamp)
 }

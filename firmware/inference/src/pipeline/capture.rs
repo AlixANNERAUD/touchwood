@@ -57,6 +57,10 @@ pub enum Dropped {
     ImuTooOld,
     /// The IMU window was not complete in time.
     ImuTooLate,
+    /// The microphone stream lost samples while the tap was pending.
+    AudioGap,
+    /// The IMU stream lost samples while the tap was pending.
+    ImuGap,
 }
 
 /// Result of a call that adds samples.
@@ -144,6 +148,20 @@ pub struct Capture {
     tap: Tap,
 }
 
+impl Tap {
+    /// A tap with empty windows.
+    pub const fn empty() -> Self {
+        Self {
+            onset: 0.0,
+            picked: false,
+            level_db: 0.0,
+            imu_start: 0,
+            audio: [0; AUDIO_LEN],
+            imu: [[0; IMU_AXES]; IMU_LEN],
+        }
+    }
+}
+
 impl Capture {
     pub const fn new(options: DetectorOptions) -> Self {
         Self {
@@ -162,14 +180,7 @@ impl Capture {
             last_timestamp: None,
             time: 0,
             stage: Stage::Idle,
-            tap: Tap {
-                onset: 0.0,
-                picked: false,
-                level_db: 0.0,
-                imu_start: 0,
-                audio: [0; AUDIO_LEN],
-                imu: [[0; IMU_AXES]; IMU_LEN],
-            },
+            tap: Tap::empty(),
         }
     }
 
@@ -208,17 +219,28 @@ impl Capture {
         time as f64
     }
 
-    /// The microphone stream lost samples: forget the pending tap and the timestamps of the stream.
-    pub fn audio_gap(&mut self) {
+    /// Forget the pending tap. Returns the event that reports it, if a tap was pending.
+    fn drop_pending(&mut self, reason: Dropped) -> Event {
+        let pending = !matches!(self.stage, Stage::Idle);
         self.stage = Stage::Idle;
+        if pending {
+            Event::Dropped(reason)
+        } else {
+            Event::None
+        }
+    }
+
+    /// The microphone stream lost samples: forget the pending tap and the timestamps of the stream.
+    pub fn audio_gap(&mut self) -> Event {
         self.audio_clock.clear();
+        self.drop_pending(Dropped::AudioGap)
     }
 
     /// The IMU stream lost samples: forget the pending tap, the timestamps and the measured rate.
-    pub fn imu_gap(&mut self) {
-        self.stage = Stage::Idle;
+    pub fn imu_gap(&mut self) -> Event {
         self.imu_clock.clear();
         self.imu_first = None;
+        self.drop_pending(Dropped::ImuGap)
     }
 
     /// Add IMU samples in stream order. `timestamp` is the board time in microseconds when the newest
@@ -429,6 +451,18 @@ mod tests {
         assert_eq!(i64::from(tap.imu[0][0]), tap.imu_start);
         assert_eq!(i64::from(tap.imu[IMU_LEN - 1][0]), tap.imu_start + IMU_LEN as i64 - 1);
         assert!((capture.imu_rate() - 1000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_gap_reports_a_pending_tap_only() {
+        let mut capture = Capture::new(DetectorOptions::DEFAULT);
+        assert_eq!(capture.imu_gap(), Event::None);
+        assert_eq!(capture.audio_gap(), Event::None);
+        capture.stage = Stage::Imu { deadline: 0 };
+        assert_eq!(capture.imu_gap(), Event::Dropped(Dropped::ImuGap));
+        assert_eq!(capture.imu_gap(), Event::None);
+        capture.stage = Stage::Audio { start: 0 };
+        assert_eq!(capture.audio_gap(), Event::Dropped(Dropped::AudioGap));
     }
 
     #[test]
