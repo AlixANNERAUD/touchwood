@@ -10,7 +10,7 @@ target/
 
 # Data and artefacts (large files: keep out of git or use LFS)
 data/raw/
-data/live/
+host/data/live/
 *.h5
 *.keras
 *.zip

@@ -26,8 +26,10 @@ Data flow of `LiveEngine.ingest`:
 Clocks. `fit_clock` and `align` fit the shared USB frame clock on the newest 12 s of each board (the
 offline pipeline fits a whole take). The origin of the shared clock changes at every fit, so a
 shared time is valid only inside the fit that produced it. The engine therefore computes the centre,
-the onsets and the times of one tap with one fit. A board without sync frames, or a fit that
-`sync.usable` rejects, puts all boards on the host arrival times (`time_source` `host_arrival_time`).
+the onsets and the times of one tap with one fit. A board is ready only after 2 s of audio and 8 sync
+frames, so a board without sync frames never takes part. If every ready board has sync frames but the fits
+are not reliable or the boards do not align (`sync.usable`), all boards use the host arrival times
+(`time_source` `host_arrival_time`). The accuracy of the time differences is then much lower.
 
 Limits:
 
@@ -136,7 +138,17 @@ class Ring:
         self.start, self.n = int(start), 0
 
     def append(self, values: np.ndarray) -> None:
+        """Add samples at the end. The ring keeps the newest `keep` samples, or more until the next drop.
+
+        An input of more than `keep` samples replaces the content: the ring then holds only its newest
+        samples, and `start` stays a multiple of `align`.
+        """
         values = np.asarray(values)
+        if len(values) > self.keep:
+            first = -(-(self.end + len(values) - self.keep) // self.align) * self.align  # first stored sample
+            self.start, self.n = self.end, 0
+            values = values[first - self.start :]
+            self.start = first
         if self.n + len(values) > len(self.data):
             drop = (self.n + len(values) - self.keep) // self.align * self.align
             drop = max(0, min(drop, self.n))
@@ -655,7 +667,7 @@ class LiveEngine:
                     self.counts["refractory"] += 1
                     self._drop(event)
                     continue
-                self.last_tap_host = event.first_host  # the refractory period starts at the judgement
+                self.last_tap_host = event.first_host  # the refractory period counts from the first edge of this event
             tap = self._finish(event, now)
             if isinstance(tap, str):
                 continue

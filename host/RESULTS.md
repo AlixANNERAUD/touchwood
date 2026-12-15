@@ -585,13 +585,14 @@ Limits: the labeller accepts a tap only at microphone levels of at least 25 to 4
 
 ## Live demonstration
 
-`scripts/live_demo.py` and `src/touchwood/live.py` run the detection, the features and the classification on the stream of the boards (procedure in `README.md`). The measurements below use a replay of recorded takes of session 2 through the same code, with boards A, B and C. No real board ran the program.
+`scripts/live_demonstration.py` and `src/touchwood/live.py` run the detection, the features and the classification on the stream of the boards (procedure in `README.md`). The measurements below use a replay of recorded takes of session 2 through the same code, with boards A, B and C. No real board ran the program.
 
 Differences to the offline pipeline:
 
 - The detector is the energy detector of "Tap detection", with the 40 dB microphone gate. The gate applies before the refractory period of 0.25 s, and the median floors come from the last 10 s instead of the whole take. The offline measurement applies the gate after the refractory period.
 - The onset of each board is the sample-level pick of `taps.pick_onset`, in a window of 6 ms around the centre of the event on the shared clock, as `scripts/label_sequence.py` does. The centre comes from the live detection, not from the labeller.
 - The clocks are fitted on the newest 12 s of each board. The offline loader fits the whole take.
+- A board takes part after 2 s of audio and 8 sync frames. The detector skips the taps of the first 2 s of a stream.
 
 Live path against offline path on the same takes (the whole of pass 3 and of pass 5, boards ABC). The offline taps are the labelled taps that `load_recordings` returns. Each live tap belongs to the labelled tap with the nearest onset on board A, if it is less than 30 ms away:
 
@@ -612,16 +613,16 @@ Live path against offline path on the same takes (the whole of pass 3 and of pas
 - The live taps without a label are real impacts that the labeller leaves out: the setup taps before the tapping period and the slips of the operator.
 - All live taps used the shared clock (`sync_frames`) and the three boards.
 
-Accuracy of the replay against the accuracy of the offline taps. The model is the rf of session 2 without pass 3 (`--no-selection`, boards ABC). Both start from the statistics of 64 taps of pass 5 (8 in each zone, random order) and continue with the running statistics. The offline reference runs the same classifier code on the offline features of the same 116 labelled taps (20 s to 120 s of pass 3):
+Accuracy of the replay against the accuracy of the offline taps. The model is the rf of session 2 without pass 3 (`--no-selection`, boards ABC). Both start from the fixed statistics of 64 taps of pass 5 (8 in each zone, random order), as after a calibration. The offline reference runs the same classifier code on the offline features of the same 116 labelled taps (20 s to 120 s of pass 3):
 
 | Path | Single | Double |
 |---|---|---|
-| Offline taps | 62.4 % | not measured |
-| Replay | 63.8 % (116 taps) | 64.9 % |
+| Offline taps | 88.9 % | not measured |
+| Replay | 87.1 % (116 taps) | 89.5 % |
 
-- The replay finds 99.1 % of the labelled taps of this part. The difference to the offline path is +1.4 points, within the noise of 116 taps.
-- The accuracy is low for both paths. The takes of a pass visit the table row by row, so the running statistics follow the row of the table (see "Online update of the statistics"). This is not the order of a demonstration.
-- Guided takes in random order of the points, with the model that was trained without them (`--exclude-take '^p\d+_\d+$'`, `--no-selection`), statistics from the first 64 taps (`--warmup-taps 64`): 76.4 % single-tap accuracy on 165 taps. The engine starts again at each take and needs 2 s of audio, so it uses the part of each take after this time. These takes are about 1 s apart, so they give almost no double tap.
+- The replay finds 99.1 % of the labelled taps of this part. The difference to the offline path is -1.8 points, within the noise of 116 taps.
+- The same test with statistics that start from the same 64 taps and keep updating with every tap (`--running-statistics`) gave 62.4 % offline and 63.8 % for the replay. The takes of a pass visit the table row by row, so the running statistics follow the row of the table (see "Online update of the statistics"). The statistics are therefore fixed after a calibration by default.
+- Guided takes in random order of the points, 103 taps after the first 64 (`--warmup-taps 64`), model without these takes (`--exclude-take '^p\d+_\d+$'`, `--no-selection`), offline features through the same classifier: 93.2 % single-tap accuracy with the statistics fixed after 64 taps (the default without calibration), and 94.2 % with running statistics. In random order the two do not differ in this test. The replay of the guided takes is not a good test: each take is a separate stream, and most of its taps come in the first 2 s, which the detector skips.
 - With boards ABCD the replay of 60 s of pass 7 runs without error. The model of this check was trained on pass 7 and its accuracy is not a result.
 
 Latency of a tap, from the host arrival of the block that holds the onset to the end of the classification:

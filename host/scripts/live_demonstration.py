@@ -7,16 +7,16 @@ the adaptation. Lab procedure: `host/README.md`, section "Live demonstration".
 
 Train once, on the knuckle taps of session 2 (`20261208_table1_s2`), before the session:
 
-    uv run python scripts/live_demo.py --train --data data/raw --boards ABC
+    uv run python scripts/live_demonstration.py --train --data data/raw --boards ABC
 
 Run, with the by-id port of each board (`ls -l /dev/serial/by-id/`), with the calibration:
 
-    uv run python scripts/live_demo.py --boards ABC --calibration 8 \\
+    uv run python scripts/live_demonstration.py --boards ABC --calibration 8 \\
         --ports A=/dev/serial/by-id/...,B=...,C=...
 
 Rehearse without boards, from recorded takes, at real-time speed (or with `--replay-fast`):
 
-    uv run python scripts/live_demo.py --boards ABC --replay data/raw/20261208_table1_s2/*sequence_pass7*.npz
+    uv run python scripts/live_demonstration.py --boards ABC --replay data/raw/20261208_table1_s2/*sequence_pass7*.npz
 
 Model. The rf of the sweep (`--conditions knuckle`, `finger=knuckle`, 4 x 2 zones, both sensors, time
 differences) is fitted on session 2. The features are standardised with the mean and the standard
@@ -30,9 +30,16 @@ Adaptation to the new mounting (see "Online update of the statistics" in `RESULT
 1. The first N taps (`--warmup-taps`, default 8) give the statistics of the new domain. They are not
    classified. With `--calibration K`, the operator taps each of the 8 zones K times in random order
    and these 8 K taps are the first taps. With `--refit`, they also join the training taps with weight
-   10 (as the "calibration taps" of `session_transfer.py`) and the models are fitted again.
-2. Then each tap is standardised with the statistics of the taps before it, classified, and then added to
-   the statistics (Welford update, no label and no confidence gate).
+   10 (as the "calibration taps" of `session_transfer.py`) and the models are fitted again. The fit runs
+   in a thread. The window shows "refitting" and the taps made during the fit are discarded.
+2. After a calibration, the statistics stay fixed. The update of the statistics with every tap drifts
+   towards the zones that the visitors tap, and a measurement with fixed statistics gave 6 to 7 points more.
+   Without a calibration, each tap is standardised with the statistics of the taps before it, classified, and
+   then added to the statistics (Welford update, no label, no confidence gate) until the statistics hold
+   64 taps. `--running-statistics` updates the statistics with every tap and never stops.
+3. The terminal command `r` brings back the statistics of the calibration. The command `f` ends a
+   calibration with the taps that it has. The calibration asks for the largest set of boards that
+   deliver data, so a board that is missing or has dropped does not block it.
 
 Double tap. A tap less than 0.6 s after another tap that is not yet paired makes a pair with it. The
 pair gets the mean of the class probabilities of its two taps. The single result of each tap shows at
@@ -81,6 +88,7 @@ TABLE_CM = (160.0, 80.0)
 BOARD_POSITIONS = {"A": (30.0, 70.0), "B": (140.0, 60.0), "C": (50.0, 10.0), "D": (110.0, 10.0)}
 DOUBLE_TAP_S = 0.6  # two taps closer than this are a double tap
 WARMUP_TAPS = 8
+STATISTICS_TAPS = 64  # without calibration, the statistics stop at this many taps (see Classifier)
 CALIBRATION_WEIGHT = 10.0  # weight of a calibration tap among the training taps
 MODEL_FORMAT = 1
 DEFAULT_MODEL_DIRECTORY = HOST / "data" / "live"
@@ -177,7 +185,7 @@ def load_source(root: Path, boards: tuple[str, ...], exclude_takes: tuple[str, .
     # The columns of the live features must be those of the sweep.
     matrix = feature_vector(boards, source["audio"], source["imu"], source["times"])
     if not np.allclose(matrix, data.matrix[rows], equal_nan=True):
-        raise RuntimeError("the feature columns of live_demo.feature_vector differ from the sweep matrix")
+        raise RuntimeError("the feature columns of live_demonstration.feature_vector differ from the sweep matrix")
     return source
 
 
@@ -286,37 +294,50 @@ class Double:
 
 
 class Classifier:
-    """The adapting classifier: standardisation with running statistics, then the rf of the board subset.
+    """The adapting classifier: standardisation with the statistics of the new mounting, then the rf.
 
-    One running statistic (count, mean and sum of squared deviations of each feature) belongs to each board
-    subset. Every tap that has the boards of a subset updates the statistics of that subset, after the
-    tap is classified. A tap is classified by the largest subset whose statistics have the first N taps.
+    One statistic (count, mean and sum of squared deviations of each feature, Welford update) belongs to
+    each board subset. Every tap that has the boards of a subset is classified with the statistics of the
+    taps before it, and then it may update them. A tap is classified by the largest subset whose statistics
+    have the first N taps (`warmup`).
+
+    When the statistics stop. The running update drifts towards the zones that the visitors tap, and a
+    measurement with fixed statistics gave 6 to 7 points more. So after a calibration the statistics are
+    fixed (`frozen`), unless `running` is true. Without a calibration, the statistics update until they hold
+    `limit` taps. A subset that has fewer than `warmup` taps always updates.
     """
 
-    def __init__(self, model: dict, warmup: int = WARMUP_TAPS):
+    def __init__(self, model: dict, warmup: int = WARMUP_TAPS, running: bool = False, limit: int = STATISTICS_TAPS):
         self.transfer = load_script("session_transfer")
         self.model = model
         self.boards = tuple(model["boards"])
         self.warmup = warmup
+        self.running = running
+        self.limit = limit
+        self.frozen = False  # true after a calibration
         self.estimators = dict(model["estimators"])
         self.subsets = {"".join(s): s for s in subsets_of(self.boards, model.get("minimum_boards", 2))}
         self.statistics = {key: None for key in self.subsets}
         self.counts = {key: 0 for key in self.subsets}
         self.pending: Result | None = None
+        self.calibrated: tuple[dict, dict] | None = None  # statistics and counts at the end of the calibration
         self._source_cache: dict[str, np.ndarray] = {}
+
+    def _snapshot(self) -> tuple[dict, dict]:
+        statistics = {
+            key: None
+            if value is None
+            else self.transfer.RunningStatistics(value.count.copy(), value.mean.copy(), value.m2.copy())
+            for key, value in self.statistics.items()
+        }
+        return statistics, dict(self.counts)
 
     def clone(self) -> Classifier:
         """An independent copy: the statistics and the pending tap are copied, the fitted models are shared."""
         other = Classifier.__new__(Classifier)
         other.__dict__.update(self.__dict__)
         other.estimators = dict(self.estimators)
-        other.counts = dict(self.counts)
-        other.statistics = {
-            key: None
-            if value is None
-            else self.transfer.RunningStatistics(value.count.copy(), value.mean.copy(), value.m2.copy())
-            for key, value in self.statistics.items()
-        }
+        other.statistics, other.counts = self._snapshot()
         other.pending = None
         return other
 
@@ -324,6 +345,16 @@ class Classifier:
         self.statistics = {key: None for key in self.subsets}
         self.counts = {key: 0 for key in self.subsets}
         self.pending = None
+
+    def restart_statistics(self) -> str:
+        """The statistics of the calibration come back. Without a calibration, they start from nothing."""
+        self.pending = None
+        if self.calibrated is None:
+            self.reset_statistics()
+            return "the statistics start again, the next taps are not classified"
+        self.statistics, self.counts = self.calibrated
+        self.calibrated = self._snapshot()  # the stored copy stays unchanged
+        return "the statistics of the calibration are back"
 
     @property
     def taps_in_statistics(self) -> int:
@@ -337,6 +368,11 @@ class Classifier:
             if arrays is not None:
                 out[key] = feature_vector(subset, *arrays)[0]
         return out
+
+    def _may_update(self, key: str) -> bool:
+        if self.running or self.counts[key] < self.warmup:
+            return True
+        return not self.frozen and self.counts[key] < self.limit
 
     def _update(self, key: str, vector: np.ndarray) -> None:
         if self.statistics[key] is None:
@@ -382,7 +418,8 @@ class Classifier:
         else:
             result.state = "warm-up"
         for key, vector in vectors.items():
-            self._update(key, vector)
+            if self._may_update(key):
+                self._update(key, vector)
         result.classify_s = time.perf_counter() - started
         return result
 
@@ -406,22 +443,34 @@ class Classifier:
         self.pending = result
         return None
 
-    def calibrate(self, entries: list[tuple[int, dict[str, np.ndarray]]], refit: bool, log=print) -> None:
-        """Start the statistics from the calibration taps. Optionally fit the models again with these taps.
+    def calibrate_statistics(self, entries: list[tuple[int, dict[str, np.ndarray]]]) -> None:
+        """Start the statistics from the calibration taps, and keep a copy for `restart_statistics`.
 
-        `entries` holds the zone and the feature vectors (for each subset) of each calibration tap.
-        With `refit`, the calibration taps, standardised with their own statistics, join the training taps
-        with weight `CALIBRATION_WEIGHT`.
+        `entries` holds the zone and the feature vectors (for each subset) of each calibration tap. A subset
+        that no calibration tap has starts from nothing.
         """
         self.reset_statistics()
+        for key in self.subsets:
+            for _, vectors in entries:
+                if key in vectors:
+                    self._update(key, vectors[key])
+        self.frozen = not self.running
+        self.calibrated = self._snapshot()
+
+    def refit(self, entries: list[tuple[int, dict[str, np.ndarray]]], log=print) -> dict:
+        """Fit the models again with the calibration taps. Returns the new models and changes nothing.
+
+        Each calibration tap, standardised with the statistics of the calibration, joins the training taps
+        with weight `CALIBRATION_WEIGHT`. The call takes 40 s to 2 min, so a thread can run it.
+        """
+        statistics, _ = self.calibrated
+        models = {}
         for key, subset in self.subsets.items():
             rows = [(zone, vectors[key]) for zone, vectors in entries if key in vectors]
-            for _, vector in rows:
-                self._update(key, vector)
-            if not (refit and rows):
+            if not rows:
                 continue
             started = time.perf_counter()
-            mean, scale = self.statistics[key].mean_scale()
+            mean, scale = statistics[key].mean_scale()
             calibration = (np.array([v for _, v in rows]) - mean[0]) / scale[0]
             zones = np.array([z for z, _ in rows])
             if key not in self._source_cache:
@@ -429,10 +478,17 @@ class Classifier:
             matrix = np.vstack([self._source_cache[key], calibration])
             y = np.concatenate([self.model["source"]["y"], zones])
             weights = np.concatenate([np.ones(len(self._source_cache[key])), np.full(len(rows), CALIBRATION_WEIGHT)])
-            self.estimators[key] = self.transfer.fit_sklearn(
+            models[key] = self.transfer.fit_sklearn(
                 matrix, y, "rf", self.model["parameters"], np.arange(len(y)), self.model["seed"], weights
             )
             log(f"fitted {key} again with {len(rows)} calibration taps in {time.perf_counter() - started:.1f} s")
+        return models
+
+    def calibrate(self, entries: list[tuple[int, dict[str, np.ndarray]]], refit: bool, log=print) -> None:
+        """`calibrate_statistics`, and with `refit` the new models, in the calling thread."""
+        self.calibrate_statistics(entries)
+        if refit:
+            self.estimators.update(self.refit(entries, log))
 
 
 class Calibration:
@@ -458,12 +514,20 @@ class Calibration:
         if self.entries:
             self.entries.pop()
 
+    def finish(self) -> None:
+        """End the calibration with the taps that it has."""
+        self.targets = self.targets[: len(self.entries)]
+
 
 class Session:
     """The state of the demonstration: classifier, calibration, results and the log.
 
     `on_tap` takes a tap from the engine and returns its result and the double tap that it completes.
     The display and the terminal log get their text from `report`.
+
+    The fit after a calibration (`refit`) runs in a thread. The loop goes on with the boards and the window.
+    The taps that the operator makes during the fit are discarded. `poll` installs the new models when the
+    thread ends.
     """
 
     def __init__(self, classifier: Classifier, calibration: Calibration | None = None, refit: bool = False, log=print):
@@ -475,7 +539,11 @@ class Session:
         self.take_starts: list[int] = []  # index in `results` of the first result of each replayed take
         self.last_single: Result | None = None
         self.last_double: Double | None = None
-        self.event: str = ""  # a line for the display: prompt or notice
+        self.live_boards: tuple[str, ...] | None = None  # boards that deliver data now (None: all of the model)
+        self.fitting = False
+        self.discarded = 0  # taps that came during the fit
+        self._thread: threading.Thread | None = None
+        self._fit_result: tuple[dict | None, Exception | None] = (None, None)
 
     @property
     def calibrating(self) -> bool:
@@ -486,7 +554,14 @@ class Session:
         self.take_starts.append(len(self.results))
         self.classifier.pending = None
 
+    def required_key(self) -> str | None:
+        """The largest board subset with a model whose boards all deliver data now."""
+        live_boards = set(self.classifier.boards if self.live_boards is None else self.live_boards)
+        return next((key for key, subset in self.classifier.subsets.items() if set(subset) <= live_boards), None)
+
     def prompt(self) -> str:
+        if self.fitting:
+            return "Fitting the models with the calibration taps (taps are ignored until the fit ends)"
         if self.calibrating:
             zone = self.calibration.target
             x, y = zone_centre_cm(zone)
@@ -504,7 +579,24 @@ class Session:
             self.calibration.undo()
             self.log("calibration: last tap removed")
 
+    def finish_calibration(self) -> None:
+        """End the calibration with the taps that it has (terminal command `f`)."""
+        if not self.calibrating:
+            return
+        taps = len(self.calibration.entries)
+        self.calibration.finish()
+        if taps == 0:
+            self.log("calibration skipped: the statistics start from the first taps")
+            return
+        self._end_calibration(f"calibration finished early with {taps} of its taps")
+
     def on_tap(self, tap: live.Tap) -> tuple[Result, Double | None]:
+        if self.fitting:
+            self.discarded += 1
+            result = Result(tap.number, "discarded", tap.host_time, level_db=tap.level_db, tap=tap)
+            result.message = "the models are being fitted"
+            self.log(f"tap {tap.number:4d} discarded: {result.message}")
+            return result, None
         if self.calibrating:
             result = self._calibration_tap(tap)
             return result, None
@@ -521,10 +613,14 @@ class Session:
     def _calibration_tap(self, tap: live.Tap) -> Result:
         vectors = self.classifier.vectors(tap)
         result = Result(tap.number, "calibration", tap.host_time, level_db=tap.level_db, tap=tap)
-        full = "".join(self.classifier.boards)
-        if full not in vectors:
+        key = self.required_key()
+        if key is None or key not in vectors:
             result.state = "ignored"
-            result.message = f"heard by {''.join(sorted(tap.boards))} only: tap again, all boards must hear the tap"
+            needed = "none of the models" if key is None else f"the boards {key}"
+            result.message = (
+                f"heard by {''.join(sorted(tap.boards))}, the calibration needs {needed}: tap again "
+                f"(type f and Enter to finish the calibration with the taps that it has)"
+            )
             self.log(f"calibration: {result.message}")
             return result
         zone = self.calibration.target
@@ -534,11 +630,37 @@ class Session:
         result.zone = zone
         self.log(f"calibration {done}/{total}: zone {zone_name(zone)} recorded, level {tap.level_db:.0f} dB")
         if self.calibration.done:
-            self.event = "fitting"
-            self.classifier.calibrate(self.calibration.entries, self.refit, self.log)
-            self.event = ""
-            self.log(f"calibration done: the statistics start from {done} taps")
+            self._end_calibration(f"calibration done with {done} taps")
         return result
+
+    def _end_calibration(self, message: str) -> None:
+        entries = self.calibration.entries
+        self.classifier.calibrate_statistics(entries)
+        self.log(f"{message}: the statistics are {'running' if self.classifier.running else 'fixed'} from now on")
+        if self.refit:
+            self.fitting = True
+            self._fit_result = (None, None)
+            self._thread = threading.Thread(target=self._fit, args=(list(entries),), daemon=True)
+            self._thread.start()
+
+    def _fit(self, entries: list) -> None:
+        try:
+            self._fit_result = (self.classifier.refit(entries, self.log), None)
+        except Exception as error:  # noqa: BLE001 - the demonstration goes on with the models that it has
+            self._fit_result = (None, error)
+
+    def poll(self) -> None:
+        """Install the models of the fit when the thread has ended."""
+        if not self.fitting or self._thread is None or self._thread.is_alive():
+            return
+        models, error = self._fit_result
+        self.fitting = False
+        if error is not None:
+            self.log(f"the fit failed ({type(error).__name__}: {error}): the models of session 2 stay")
+        else:
+            self.classifier.estimators.update(models)
+            self.log(f"the models are fitted again, {self.discarded} taps were discarded during the fit")
+        self.discarded = 0
 
     def report(self, result: Result, double: Double | None) -> None:
         stamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
@@ -670,7 +792,11 @@ class SerialSource:
                             self.log(f"board {name}: back on {self.ports[name]}")
                             restarted += (name,)
                     continue
-                chunk = self._drain(name, reader)
+                try:
+                    chunk = self._drain(name, reader)
+                except Exception as error:  # noqa: BLE001 - a bad frame must not stop the other boards
+                    self.log(f"board {name}: {type(error).__name__}: {error}")
+                    continue
                 if chunk is not None:
                     chunks[name] = chunk
             yield Step(now, chunks, restarted=restarted, lost=dict(self.failed))
@@ -1001,7 +1127,7 @@ class Display:
 
 
 def command_thread(commands: queue.Queue) -> None:
-    """Terminal commands: `q` quit, `u` undo the last calibration tap, `r` restart the statistics, `s` status."""
+    """Terminal commands, see `run`."""
     if not sys.stdin or not sys.stdin.isatty():
         return
 
@@ -1012,112 +1138,170 @@ def command_thread(commands: queue.Queue) -> None:
     threading.Thread(target=read, daemon=True).start()
 
 
+DISPLAY_FAILURES = 5  # the window is switched off after this many failures in a row
+ERROR_REPEAT_S = 5.0  # an error message that repeats is logged once in this time
+
+CSV_COLUMNS = (
+    "time",
+    "tap",
+    "state",
+    "boards",
+    "zone",
+    "confidence",
+    "double_zone",
+    "double_confidence",
+    "latency_ms",
+    "level_db",
+)
+
+
 def run(
     source, engine: live.LiveEngine, session: Session, display: Display | None, log=print, csv_path: Path | None = None
 ):
-    """The main loop. Returns when the source ends, the window closes or the operator types `q`."""
+    """The main loop. Returns when the source ends, the window closes or the operator types `q`.
+
+    Terminal commands: `q` stop, `u` remove the last calibration tap, `f` finish the calibration with the taps
+    that it has, `r` bring back the statistics of the calibration (without calibration: start them again),
+    `s` print the counters of the detector and the state of the boards.
+
+    Every step is protected. An error in the engine or in the handling of a tap is logged (the same message
+    once in 5 s), empties the buffers of the engine (`reset_all`) and the loop goes on. An error in the window is
+    logged. After 5 failures in a row the window is switched off and the log goes on.
+    """
     commands: queue.Queue = queue.Queue()
     command_thread(commands)
-    writer = None
+    writer = handle = None
     if csv_path is not None:
         csv_path.parent.mkdir(parents=True, exist_ok=True)
         handle = csv_path.open("w", newline="")
         writer = csv.writer(handle)
-        writer.writerow(
-            [
-                "time",
-                "tap",
-                "state",
-                "boards",
-                "zone",
-                "confidence",
-                "double_zone",
-                "double_confidence",
-                "latency_ms",
-                "level_db",
+        writer.writerow(CSV_COLUMNS)
+    errors: dict[str, float] = {}
+    state = {"display": display, "failures": 0, "warned": False, "notes": 0, "next_refresh": 0.0, "prompt": ""}
+
+    def fail(label: str, error: Exception, reset: bool) -> None:
+        message = f"{label}: {type(error).__name__}: {error}"
+        now = time.monotonic()
+        if now - errors.get(message, -np.inf) > ERROR_REPEAT_S:
+            errors[message] = now
+            log(message + (" (the buffers of the detector are emptied)" if reset else ""))
+        if reset:
+            engine.reset_all()
+            session.classifier.pending = None
+
+    def handle_tap(tap: live.Tap) -> None:
+        result, double = session.on_tap(tap)
+        if tap.source != "sync_frames" and not state["warned"]:
+            log("warning: no shared clock from the sync frames, the time differences use the host arrival time")
+            state["warned"] = True
+        if writer is not None:
+            row = [
+                f"{tap.host_time:.3f}",
+                result.number,
+                result.state,
+                result.boards,
+                "" if result.zone is None else result.zone,
+                "" if result.confidence is None else f"{result.confidence:.3f}",
+                "" if double is None else double.zone,
+                "" if double is None else f"{double.confidence:.3f}",
+                f"{result.latency_s * 1000:.0f}",
+                f"{result.level_db:.1f}",
             ]
-        )
-    last_prompt = ""
-    warned_host_clock = False
-    next_refresh = 0.0
-    last_notes = 0
+            writer.writerow(row)
+            handle.flush()
+        window = state["display"]
+        if window is not None:
+            if result.state == "ok":
+                window.show_single(result)
+            if double is not None:
+                window.show_double(double, result)
+            if result.state == "ignored":
+                window.show_text("tap not used", result.message)
+            if result.state == "discarded":
+                window.show_text("refitting", "this tap was discarded")
+
+    def refresh(step: Step) -> bool:
+        """Update the window or the prompt. Returns false when the window was closed."""
+        window = state["display"]
+        if window is None:
+            prompt = session.prompt()
+            if prompt and prompt != state["prompt"]:
+                log(prompt)
+            state["prompt"] = prompt
+            return True
+        if step.now < state["next_refresh"]:
+            return True
+        state["next_refresh"] = step.now + 0.04
+        if not window.open:
+            return False
+        status = engine.status(step.now)
+        for name in step.lost:
+            status[name] = "lost"
+        window.show_prompt(session.prompt(), session.calibration.target if session.calibrating else None)
+        if session.fitting:
+            window.show_text("refitting", "the taps are discarded until the fit ends")
+        line = "boards " + "   ".join(f"{n}: {s}" for n, s in status.items())
+        line += f"    statistics: {session.classifier.taps_in_statistics} taps    taps found: {engine.counts['taps']}"
+        window.refresh(status, line)
+        state["failures"] = 0  # only a refresh that worked ends a series of failures
+        return True
+
     try:
         for step in source.steps():
-            if step.new_take is not None:
-                engine.reset_all()
-                session.start_take()
-                log(f"take {step.new_take}")
-            for name in step.restarted:
-                engine.restart_board(name)
-            taps = engine.ingest(step.chunks, step.now) if step.chunks else engine.poll(step.now)
-            for note in engine.notes[last_notes:]:
-                log(note)
-            last_notes = len(engine.notes)
+            try:
+                if step.new_take is not None:
+                    engine.reset_all()
+                    session.start_take()
+                    log(f"take {step.new_take}")
+                for name in step.restarted:
+                    engine.restart_board(name)
+                session.live_boards = engine.usable_boards(step.now)
+                taps = engine.ingest(step.chunks, step.now) if step.chunks else engine.poll(step.now)
+                for note in engine.notes[state["notes"] :]:
+                    log(note)
+                state["notes"] = len(engine.notes)
+            except Exception as error:  # noqa: BLE001 - the demonstration goes on
+                fail("detector", error, True)
+                state["notes"] = len(engine.notes)
+                taps = []
             for tap in taps:
                 try:
-                    result, double = session.on_tap(tap)
-                except Exception as error:  # noqa: BLE001 - one bad tap must not stop the demonstration
-                    log(f"tap {tap.number}: error {type(error).__name__}: {error}")
-                    continue
-                if tap.source != "sync_frames" and not warned_host_clock:
-                    log("warning: no shared clock from the sync frames, the time differences use the host arrival time")
-                    warned_host_clock = True
-                if writer is not None:
-                    writer.writerow(
-                        [
-                            f"{tap.host_time:.3f}",
-                            result.number,
-                            result.state,
-                            result.boards,
-                            "" if result.zone is None else result.zone,
-                            "" if result.confidence is None else f"{result.confidence:.3f}",
-                            "" if double is None else double.zone,
-                            "" if double is None else f"{double.confidence:.3f}",
-                            f"{result.latency_s * 1000:.0f}",
-                            f"{result.level_db:.1f}",
-                        ]
-                    )
-                    handle.flush()
-                if display is not None:
-                    if result.state == "ok":
-                        display.show_single(result)
-                    if double is not None:
-                        display.show_double(double, result)
-                    if result.state == "ignored":
-                        display.show_text("tap not used", result.message)
-            if display is not None and step.now >= next_refresh:
-                next_refresh = step.now + 0.04
-                if not display.open:
+                    handle_tap(tap)
+                except Exception as error:  # noqa: BLE001
+                    fail(f"tap {tap.number}", error, True)
+            try:
+                session.poll()
+            except Exception as error:  # noqa: BLE001
+                fail("fit", error, False)
+            try:
+                if not refresh(step):
                     break
-                status = engine.status(step.now)
-                for name in step.lost:
-                    status[name] = "lost"
-                prompt = session.prompt()
-                display.show_prompt(prompt, session.calibration.target if session.calibrating else None)
-                line = "boards " + "   ".join(f"{n}: {s}" for n, s in status.items())
-                line += f"    statistics: {session.classifier.taps_in_statistics} taps    taps found: {engine.counts['taps']}"
-                display.refresh(status, line)
-            elif display is None:
-                prompt = session.prompt()
-                if prompt and prompt != last_prompt:
-                    log(prompt)
-                last_prompt = prompt
+            except Exception as error:  # noqa: BLE001
+                state["failures"] += 1
+                fail("window", error, False)
+                if state["failures"] >= DISPLAY_FAILURES:
+                    state["display"] = None
+                    log("the window is switched off, the log goes on")
             while not commands.empty():
                 command = commands.get()
                 if command == "q":
                     return
-                if command == "u":
-                    session.undo()
-                if command == "r":
-                    session.classifier.reset_statistics()
-                    log("statistics restarted")
-                if command == "s":
-                    log(f"engine {engine.counts}  boards {engine.status(step.now)}")
+                try:
+                    if command == "u":
+                        session.undo()
+                    elif command == "f":
+                        session.finish_calibration()
+                    elif command == "r":
+                        log(session.classifier.restart_statistics())
+                    elif command == "s":
+                        log(f"engine {engine.counts}  boards {engine.status(step.now)}")
+                except Exception as error:  # noqa: BLE001
+                    fail(f"command {command}", error, False)
     except KeyboardInterrupt:
         log("stopped")
     finally:
         source.close()
-        if writer is not None:
+        if handle is not None:
             handle.close()
 
 
@@ -1167,6 +1351,12 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--warmup-taps", type=int, default=WARMUP_TAPS, help="taps for the first statistics (default 8)"
     )
+    parser.add_argument(
+        "--running-statistics",
+        action="store_true",
+        help="every tap updates the statistics, with no end (default: fixed after a calibration, "
+        f"or after {STATISTICS_TAPS} taps without calibration)",
+    )
     parser.add_argument("--no-display", action="store_true", help="terminal only")
     parser.add_argument("--csv", type=Path, help="write one line for each tap to this file")
     parser.add_argument("--replay-fast", action="store_true", help="--replay: no wait between the blocks")
@@ -1213,7 +1403,7 @@ def main(argv: list[str] | None = None) -> int:
         source = SerialSource(ports)
         source.open_all()
     engine = live.LiveEngine(boards)
-    classifier = Classifier(model, args.warmup_taps)
+    classifier = Classifier(model, args.warmup_taps, running=args.running_statistics)
     calibration = Calibration(args.calibration, random.Random(args.seed)) if args.calibration else None
     session = Session(classifier, calibration, args.refit)
     display = None if args.no_display else Display(boards)
