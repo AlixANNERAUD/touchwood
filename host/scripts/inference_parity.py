@@ -88,14 +88,25 @@ def outside_band(label: str) -> bool:
     return min(abs(x - 40.0), abs(x - 80.0), abs(x - 120.0), abs(y - 40.0)) > BAND_CM
 
 
-def write_self_test(fit: Path, reference_scores: np.ndarray, directory: Path) -> None:
-    """Write the first test tap of a fit and the int8 head output of LiteRT for it, for the firmware."""
-    with np.load(fit / "windows.npz") as windows:
-        record = np.concatenate([windows["audio"][0].ravel(), windows["imu"][0].ravel()]).astype("<i2")
+def write_self_test(fit: Path, reference_scores: np.ndarray, directory: Path, usable: np.ndarray | None = None) -> None:
+    """Write one tap of a fit and the int8 head output of LiteRT for it, for the firmware self-test.
+
+    `usable` marks the taps whose firmware output on the PC equals the LiteRT output. Among them, the tap
+    with the most outputs above the zero point is stored: it makes the comparison more sensitive. A tap
+    where the firmware and LiteRT differ by one step would make the self-test fail.
+    """
     # The head ends in a softmax: its int8 output has the scale 1/256 and the zero point -128.
-    expected = np.rint(reference_scores[0].astype(np.float64) * 256.0) - 128.0
-    if not np.allclose((expected + 128.0) / 256.0, reference_scores[0], atol=1e-6):
+    expected_all = np.rint(reference_scores.astype(np.float64) * 256.0) - 128.0
+    if not np.allclose((expected_all + 128.0) / 256.0, reference_scores, atol=1e-6):
         raise ValueError("the head output does not have the scale 1/256 and the zero point -128")
+    usable = np.ones(len(reference_scores), dtype=bool) if usable is None else np.asarray(usable, dtype=bool)
+    if not usable.any():
+        raise ValueError("no tap has the same firmware and LiteRT output")
+    active = np.where(usable, (expected_all > -128).sum(axis=1), -1)
+    tap = int(np.argmax(active))
+    expected = expected_all[tap]
+    with np.load(fit / "windows.npz") as windows:
+        record = np.concatenate([windows["audio"][tap].ravel(), windows["imu"][tap].ravel()]).astype("<i2")
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "self_test_windows.bin").write_bytes(record.tobytes())
     (directory / "self_test_expected.bin").write_bytes(expected.astype(np.int8).tobytes())
@@ -168,7 +179,7 @@ def window_parity(binary: Path, fit: Path, export: Path, work: Path) -> tuple[di
         "probability_max_difference": float(np.abs(firmware_scores - reference_scores).max()),
         "taps_with_equal_zone": int((firmware_scores.argmax(axis=1) == reference_scores.argmax(axis=1)).sum()),
     }
-    return report, reference_scores
+    return report, reference_scores, same_scores
 
 
 # --------------------------------------------------------------------------- streams
@@ -509,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
         labels = fit_labels(fit)
         if takes is None and not arguments.skip_streams:
             takes = Takes(arguments.data, labels["session"], labels["board"], arguments.work / "streams")
-        windows, reference = window_parity(binary, fit, export, arguments.work / fit.name)
+        windows, reference, same = window_parity(binary, fit, export, arguments.work / fit.name)
         entry = {"windows": windows, "streams": {}}
         print(f"{fit.name}:")
         print(
@@ -521,7 +532,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{windows['taps_with_equal_probabilities']} taps, equal zone on {windows['taps_with_equal_zone']}"
         )
         if arguments.firmware_self_test and fit.name == "final":
-            write_self_test(fit, reference, arguments.firmware_self_test)
+            write_self_test(fit, reference, arguments.firmware_self_test, usable=same)
         for name, options in () if arguments.skip_streams else (("static", ["--no-adapt"]), ("running", [])):
             events = takes.replay(binary, export, statistics + options + detector)
             entry["streams"][name] = stream_parity(takes, events, labels, reference)

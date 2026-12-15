@@ -159,7 +159,7 @@ def test_accuracies_fuse_the_two_taps_of_a_pair(parity):
     assert (result["band_single"], result["band_double"], result["band_n_test"]) == (0.5, 1.0, 2)
 
 
-def test_self_test_files_hold_the_first_tap_and_the_int8_head_output(parity, tmp_path):
+def test_self_test_files_hold_a_tap_and_its_int8_head_output(parity, tmp_path):
     rng = np.random.default_rng(5)
     audio = rng.integers(-3000, 3000, (2, 800)).astype(np.int16)
     imu = rng.integers(-9000, 9000, (2, 100, 6)).astype(np.int16)
@@ -174,9 +174,27 @@ def test_self_test_files_hold_the_first_tap_and_the_int8_head_output(parity, tmp
         parity.write_self_test(tmp_path, scores + 0.001, tmp_path / "models")
 
 
+def test_self_test_keeps_a_tap_where_the_firmware_equals_litert(parity, tmp_path):
+    rng = np.random.default_rng(6)
+    audio = rng.integers(-3000, 3000, (3, 800)).astype(np.int16)
+    imu = rng.integers(-9000, 9000, (3, 100, 6)).astype(np.int16)
+    np.savez(tmp_path / "windows.npz", audio=audio, imu=imu)
+    scores = np.zeros((3, 8), dtype=np.float32)
+    scores[0, :4] = [64 / 256, 64 / 256, 64 / 256, 64 / 256]
+    scores[1, :2] = [128 / 256, 128 / 256]
+    scores[2, :3] = [100 / 256, 100 / 256, 56 / 256]
+    # Tap 0 has the most outputs above the zero point, but the firmware differs from LiteRT on it.
+    parity.write_self_test(tmp_path, scores, tmp_path / "models", usable=np.array([False, True, True]))
+    record = np.fromfile(tmp_path / "models" / "self_test_windows.bin", dtype="<i2")
+    assert record.tolist() == [*audio[2].tolist(), *imu[2].ravel().tolist()]
+    with pytest.raises(ValueError, match="no tap"):
+        parity.write_self_test(tmp_path, scores, tmp_path / "models", usable=np.zeros(3, dtype=bool))
+
+
 def test_firmware_inputs_and_probabilities_equal_the_host_on_the_same_windows(parity, binary, tiny_fit, tmp_path):
     fit, export = tiny_fit
-    report, reference = parity.window_parity(binary, fit, export, tmp_path)
+    report, reference, same = parity.window_parity(binary, fit, export, tmp_path)
+    assert same.shape == (24,)
     assert report["taps"] == 24
     assert reference.shape == (24, 8)
     assert report["audio_int8_inputs_different"] == 0

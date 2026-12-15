@@ -37,20 +37,20 @@ Size of the image (`cargo build --release -p benchmark`): 194576 B (190.0 KB) of
 
 ### Lab procedure
 
-Everything that needs the PC is done and committed: the models, and `benchmark/models/expected.json`, which holds the output checksums that LiteRT gives on the fixed inputs. In the lab:
+Everything that needs the PC is done and committed: the models, and `benchmark/models/expected.json`, which holds the output checksums that LiteRT gives on the fixed inputs. In the lab, the first command works with one board plugged in: it builds, flashes, measures and writes the report. With several boards plugged in, the second command chooses one board by its chip identifier:
 
 ```sh
-mise run benchmark          # plug one board, then: build, flash, measure, write the report
-BOARD=13623e9c mise run benchmark   # with several boards plugged in: choose one by chip identifier
+mise run benchmark
+BOARD=13623e9c mise run benchmark
 ```
 
 Use `BOARD` and not `PORT`. After the flash, the board reboots and gets a new port number, and `BOARD` finds the board again by its chip identifier. The list of the chip identifiers is the output of `(cd firmware && scripts/flash.sh --list)`. The script `scripts/flash.sh` works from the directory `firmware/` only. `PORT` is possible: the script waits until the port exists (within `--wait`, 20 s) before it opens it.
 
-The task runs two commands. You can run them by hand:
+The task runs two commands. You can run them by hand: the first builds and flashes, as for the other crates, and the second reads the board, checks the checksums and writes the report:
 
 ```sh
-(cd firmware && cargo run --release -p benchmark)                   # build and flash, as for the other crates
-(cd host && uv run python scripts/board_benchmark.py run)           # read the board, check, write the report
+(cd firmware && cargo run --release -p benchmark)
+(cd host && uv run python scripts/board_benchmark.py run)
 ```
 
 `board_benchmark.py run` finds the board by its USB product name (`touchwood benchmark`) and waits up to 20 s for it to enumerate after the flash. It opens the port, which starts one measurement pass on the board, and stops at the `end` line. A pass runs 106 inferences of each of the 6 parts in each of the 2 cache states (5 for the checksums, 100 timed, 1 for the operators). The script waits up to 300 s for the `end` line (`--timeout`). It prints the report and writes three files to `host/results/board-benchmark/`, named `<date>-<time>-<chip identifier>`: `.md` (the report), `.csv` (one row for each part and cache state) and `.log` (the lines of the board, as received). The script writes the `.log` file line by line while the bytes arrive, so an interruption (Ctrl+C) or a read error keeps the lines that arrived. While the pass runs, the `.log` file has the name `<date>-<time>.log` and the script renames it at the end. The exit code is 1 if one checksum is wrong, one part is missing or the `end` line is missing. Options: `--board` (recommended) and `--port` (the environment variables `BOARD` and `PORT` are the defaults), `--boards N` (boards in the estimate of one tap, default 3), `--echo` (print the lines of the board while they arrive) and `--input FILE` (parse a saved `.log` instead of reading the port).
@@ -86,9 +86,13 @@ The report also gives the time of one tap on one board for each width: 3 audio e
 
 You need this only after a change of the models or of the input generator.
 
+Notes on the commands below:
+
+- `cargo build --release --manifest-path nanoglia-check/Cargo.toml`: for the nanoglia reference on the PC (optional)
+
 ```sh
 cd host
-cargo build --release --manifest-path nanoglia-check/Cargo.toml   # for the nanoglia reference on the PC (optional)
+cargo build --release --manifest-path nanoglia-check/Cargo.toml
 PYTHONPATH=src uv run --project firmware-export --group export python scripts/board_benchmark.py prepare
 PYTHONPATH=src uv run --project firmware-export --group test --with pyserial pytest tests/test_board_benchmark.py
 ```
@@ -106,27 +110,38 @@ To use other models, export a fit with `scripts/export_torch_cnn.py`, copy the t
 
 With [mise](https://mise.jdx.dev) (`mise.toml` at the repository root), from anywhere in the repository:
 
+Notes on the commands below:
+
+- `mise trust && mise run setup`: Rust + target, mbx build cache, rust-objcopy, Arduino's bossac, uv, then gcc-arm-none-eabi + newlib through apt (sudo), then the Python env
+- `mise run doctor`: what is still missing to build and flash
+- `mise run flash gesture`: build, flash, reset (gesture, inference, acquisition or benchmark)
+- `mise run monitor`: serial console (PORT=/dev/ttyACM1 to choose the port)
+
 ```sh
-mise trust && mise run setup   # Rust + target, mbx build cache, rust-objcopy, Arduino's bossac, uv,
-                               # then gcc-arm-none-eabi + newlib through apt (sudo), then the Python env
-mise run doctor                # what is still missing to build and flash
-mise run flash gesture         # build, flash, reset (gesture, inference, acquisition or benchmark)
-mise run monitor               # serial console (PORT=/dev/ttyACM1 to choose the port)
+mise trust && mise run setup
+mise run doctor
+mise run flash gesture
+mise run monitor
 ```
 
 What it installs, to do it by hand instead:
 
-```sh
-rustup target add thumbv7em-none-eabihf      # also pinned in rust-toolchain.toml
+Notes on the commands below:
 
-# C cross toolchain: nanoglia compiles CMSIS-NN with it (only the headers of newlib are used)
+- `rustup target add thumbv7em-none-eabihf`: also pinned in rust-toolchain.toml
+- C cross toolchain: nanoglia compiles CMSIS-NN with it (only the headers of newlib are used).
+- Arduino's fork of bossac (the mainline one cannot flash this board), no IDE needed.
+- `curl -LO https://downloads.arduino.cc/tools/bossac-1.9.1-arduino2-linuxaarch64.tar.gz`: or ...-linux64 / -osx
+- `tar xf bossac-*.tar.gz && install -D bin/bossac ~/.local/bin/bossac`: or set BOSSAC=/path/to/bossac
+- objcopy: any of rust-objcopy (cargo install cargo-binutils), llvm-objcopy, arm-none-eabi-objcopy.
+
+```sh
+rustup target add thumbv7em-none-eabihf
+
 sudo apt install gcc-arm-none-eabi libnewlib-arm-none-eabi
 
-# Arduino's fork of bossac (the mainline one cannot flash this board), no IDE needed:
-curl -LO https://downloads.arduino.cc/tools/bossac-1.9.1-arduino2-linuxaarch64.tar.gz   # or ...-linux64 / -osx
-tar xf bossac-*.tar.gz && install -D bin/bossac ~/.local/bin/bossac   # or set BOSSAC=/path/to/bossac
-
-# objcopy: any of rust-objcopy (cargo install cargo-binutils), llvm-objcopy, arm-none-eabi-objcopy
+curl -LO https://downloads.arduino.cc/tools/bossac-1.9.1-arduino2-linuxaarch64.tar.gz
+tar xf bossac-*.tar.gz && install -D bin/bossac ~/.local/bin/bossac
 ```
 
 On Linux, your user needs access to `/dev/ttyACM*` (the `dialout` group on Debian): `sudo usermod -aG dialout $USER`,
@@ -134,12 +149,19 @@ then log in again. `mise run doctor` checks it.
 
 ## Build and flash
 
+Notes on the commands below:
+
+- `cargo build --release`: all crates
+- `cargo run --release -p acquisition`: build + flash (the only board plugged in)
+- `BOARD=13623e9c cargo run --release -p acquisition`: choose a board by its chip identifier
+- `scripts/flash.sh --list`: list the boards: port, USB identifier, chip identifier
+
 ```sh
-cargo build --release                       # all crates
-cargo run --release -p acquisition          # build + flash (the only board plugged in)
-BOARD=13623e9c cargo run --release -p acquisition   # choose a board by its chip identifier
+cargo build --release
+cargo run --release -p acquisition
+BOARD=13623e9c cargo run --release -p acquisition
 cargo run --release -p inference
-scripts/flash.sh --list                     # list the boards: port, USB identifier, chip identifier
+scripts/flash.sh --list
 ```
 
 `cargo run` calls [`scripts/flash.sh`](scripts/flash.sh), which:
@@ -266,7 +288,7 @@ status selftest=ok cache=on adapt=on floor=-12.3dB imu=955.5Hz taps=12 lost_audi
   - `arena`: used and reserved bytes of the nanoglia memory.
 - `model load failed: REASON` or `IMU ... not supported` comes with the status line when the firmware cannot classify.
 
-RGB LED: the colour is the column (red, green, blue, white for columns 0 to 3). The LED is steady for row 0 and blinks for row 1. Green for 1 s at the start means that the self-test passed and the IMU is ready. Steady red means a fault: the status line gives the cause.
+RGB LED: the colour is the column (red, green, blue, white for columns 0 to 3). The LED is steady for row 0 and blinks for row 1. Green for 1 s at the start means that the self-test passed and the IMU is ready. Steady red means a fault: the status line gives the cause. After a failed self-test the firmware still classifies taps, so the first tap replaces the red with a zone colour; the status line keeps `selftest=fail`.
 
 ### Memory
 
