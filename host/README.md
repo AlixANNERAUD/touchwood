@@ -63,14 +63,18 @@ Record the calibration points first with
 `--points 16x8 --step 4 --offset 1,1 --taps 8` (see section 4.3 of `DATASET.md`).
 Keep the take stamps and conditions in `takes.csv`. The analysis treats
 `finger` as `knuckle`. It includes repeated calibration takes. It stops before
-the first take at another point, with a complete pair, or with at most
-three loaded taps. Check the printed stamps and the reason for the cutoff.
+the first take at another point. It also stops, with a warning, before a
+take at a calibration point that holds a complete pair or at most two loaded
+taps: such a take is a natural double tap, not a calibration take. Check the
+printed stamps.
 
 To set the cutoff manually, use `--last-calibration-stamp HHMMSS` and a new
 output directory. This includes all eligible takes up to and including that
 time, even if a board set has no tap at the specified time. Each board set
 must have taps at all eight calibration points and no other points before
-or at the cutoff. The analysis skips board sets that fail these checks.
+or at the cutoff. The manual cutoff does not check the tap count of the
+takes: a double-tap take before the cutoff becomes calibration. The analysis
+skips board sets that fail these checks.
 
 The command fits `rf` and `cnn` with time differences. Both board sets use
 session 2 for training. ABC also uses sessions 1 and 2 together. Session 1

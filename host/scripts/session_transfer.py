@@ -374,26 +374,28 @@ def add_session_three(experiment: Experiment, target: str, last_stamp: str | Non
             if label not in points:
                 raise ValueError(f"{target}: {label} at {stamp} is not a calibration point")
     else:
-        count = 0
+        count, early = 0, ""
         for (stamp, label), take in groupby(zip(stamps, labels)):
             size = len(list(take))
             if label not in points:
-                reason = f"{label} is not a calibration point"
-            elif np.isin(experiment.pairs, rows[count : count + size]).all(axis=1).any():
+                # The normal end of the calibration: the first test take.
+                break
+            # A take at a calibration point can also be the first natural double tap (2 taps, one pair).
+            # A calibration take has 8 taps and never forms a pair.
+            if np.isin(experiment.pairs, rows[count : count + size]).all(axis=1).any():
                 reason = "the take contains a complete pair"
-            elif size <= 3:
+            elif size <= 2:
                 reason = f"the take has only {size} loaded taps"
             else:
                 count += size
                 continue
-            print(
-                f"Warning for boards {''.join(experiment.boards)}: calibration ended before {stamp} because {reason}.",
-                file=sys.stderr,
-            )
+            early = f" Calibration ended before {stamp} at {label} because {reason}."
+            print(f"Warning for boards {''.join(experiment.boards)}:{early}", file=sys.stderr)
             break
     missing = points - set(labels[:count])
     if missing:
-        raise ValueError(f"{target}: missing guided calibration points {', '.join(sorted(missing))}")
+        hint = f"{early} Give --last-calibration-stamp to include it." if last_stamp is None and early else ""
+        raise ValueError(f"{target}: missing guided calibration points {', '.join(sorted(missing))}.{hint}")
     if count == len(rows):
         raise ValueError(f"{target}: no test taps after calibration")
     guided = np.array([bool(S.TAP_POINT.fullmatch(label)) for label in labels[count:]])

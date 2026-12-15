@@ -769,7 +769,7 @@ def test_double_tap_at_p13_01_ends_calibration_without_a_manual_cutoff(transfer,
     assert "Warning" in warning and "120000" in warning and "complete pair" in warning
 
 
-@pytest.mark.parametrize(("size", "paired", "reason"), [(3, False, "3 loaded taps"), (4, True, "complete pair")])
+@pytest.mark.parametrize(("size", "paired", "reason"), [(2, False, "2 loaded taps"), (4, True, "complete pair")])
 def test_either_a_short_take_or_a_pair_ends_calibration(transfer, capsys, size, paired, reason):
     experiment = guided_experiment(transfer, test_size=size, paired=paired)
     transfer.add_session_three(experiment, SESSION_THREE)
@@ -783,12 +783,13 @@ def test_interrupted_calibration_keeps_repeated_takes_until_the_first_other_poin
     transfer.add_session_three(experiment, SESSION_THREE)
     np.testing.assert_array_equal(experiment.domains["calibration"], np.arange(2, 90))
     np.testing.assert_array_equal(experiment.domains["session3"], [0, 1])
-    assert "p00_00 is not a calibration point" in capsys.readouterr().err
+    # The first test take is the normal end of the calibration: no warning.
+    assert "Warning" not in capsys.readouterr().err
     with pytest.raises(ValueError, match="p00_00 at 120000 is not a calibration point"):
         transfer.add_session_three(experiment, SESSION_THREE, last_stamp="120000")
 
 
-def test_manual_cutoff_allows_a_missing_final_repeat_on_board_d(transfer):
+def test_manual_cutoff_after_the_last_take_keeps_every_calibration_take(transfer):
     experiment = guided_experiment(transfer)
     experiment.boards = tuple("ABCD")
     transfer.add_session_three(experiment, SESSION_THREE, last_stamp="110008")
