@@ -71,7 +71,7 @@ def board_log(benchmark, expected, *, damage=None, skip=None, end=True):
 
 
 def test_input_and_checksum_match_the_firmware_functions(benchmark):
-    # Values of `fill_input` and `fnv1a` in firmware/benchmark/src/main.rs, compiled for the PC.
+    # Values of `fill_input` and `fnv1a` in firmware/benchmark/src/parts.rs, compiled for the PC.
     data = benchmark.fill_input(800, benchmark.SEEDS["audio_encoder"], 0, -1)
     assert list(data[:6]) == [252, 3, 255, 248, 3, 248]
     assert benchmark.fnv1a(data) == 0x03BEBD8C

@@ -26,6 +26,8 @@
 #![no_std]
 #![no_main]
 
+mod parts;
+
 use board::{Serial, UsbDriver};
 use core::fmt::{self, Write};
 use core::ops::ControlFlow;
@@ -35,6 +37,7 @@ use embassy_usb::driver::EndpointError;
 use embassy_usb::UsbDevice;
 use nanoglia::{Arena, Encoding, Graph, Observer, OpInfo, Target};
 use panic_halt as _;
+use parts::{fill_input, fnv1a, Part, INPUTS, PARTS};
 
 /// Clock of the CPU (the nRF52840 runs at a fixed 64 MHz), in hertz. The DWT cycle counter
 /// counts at this rate.
@@ -42,54 +45,13 @@ const CLOCK_HZ: u32 = 64_000_000;
 /// Timed inferences of each part in each cache state, on the first input. They follow the checksum
 /// inferences. The cycles of the very first inference are reported as `cycles_first`.
 const RUNS: u32 = 100;
-/// Inputs of each part for the checksums. `AMPLITUDES` gives the size of the noise of each one.
-const INPUTS: usize = 5;
-/// Noise of each input, in int8 steps around the zero point of the input tensor (128 is the full range).
-const AMPLITUDES: [i32; INPUTS] = [8, 16, 32, 64, 128];
+
 /// Largest input tensor of the parts, in bytes (the audio encoder: 800).
 const MAX_INPUT: usize = 1024;
 /// Output bytes printed in hexadecimal at most (the audio encoder: 32).
 const MAX_OUTPUT: usize = 64;
 /// Operators timed at most in one part.
 const MAX_OPERATORS: usize = 32;
-
-/// The model bytes, 16-byte aligned like the TFLite converter expects.
-#[repr(C, align(16))]
-struct Aligned<T: ?Sized>(T);
-
-/// One part of the CNN at one width.
-struct Part {
-    width: u8,
-    name: &'static str,
-    model: &'static Aligned<[u8]>,
-    /// Seed of the input generator, the same in the host script.
-    seed: u32,
-}
-
-macro_rules! part {
-    ($width:literal, $name:literal, $seed:expr) => {
-        Part {
-            width: $width,
-            name: $name,
-            model: &Aligned(*include_bytes!(concat!("../models/width-", $width, "/", $name, ".tflite"))),
-            seed: $seed,
-        }
-    };
-}
-
-/// The seeds are the ASCII codes of the names: "AUDI", "IMU ", "HEAD".
-const AUDIO_SEED: u32 = 0x4155_4449;
-const IMU_SEED: u32 = 0x494D_5520;
-const HEAD_SEED: u32 = 0x4845_4144;
-
-static PARTS: [Part; 6] = [
-    part!(1, "audio_encoder", AUDIO_SEED),
-    part!(1, "imu_encoder", IMU_SEED),
-    part!(1, "head", HEAD_SEED),
-    part!(2, "audio_encoder", AUDIO_SEED),
-    part!(2, "imu_encoder", IMU_SEED),
-    part!(2, "head", HEAD_SEED),
-];
 
 /// Working memory of nanoglia (graph and execution context of one part at a time). The largest
 /// part, the audio encoder at width 2, needs 30591 B on the PC. The line `part` gives the use on
@@ -413,33 +375,6 @@ async fn report(serial: &mut Serial, part: &Part, cache: bool, m: &Measurement) 
         )?;
     }
     Ok(())
-}
-
-/// Fill a tensor with input number `k` of a part.
-///
-/// The noise is xorshift32 (13, 17, 5). Its seed is `seed + k * 0x9E3779B9` (wrapping). The top
-/// byte of each state, as a signed value `r`, gives the int8 input `zero_point + (r * A) >> 7`,
-/// clamped to -128 ..= 127, with `A` = `AMPLITUDES[k]`. `host/scripts/board_benchmark.py` computes
-/// the same bytes.
-fn fill_input(bytes: &mut [u8], seed: u32, k: usize, zero_point: i32) {
-    let mut state = seed.wrapping_add((k as u32).wrapping_mul(0x9E37_79B9));
-    for byte in bytes {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        let noise = i32::from((state >> 24) as u8 as i8);
-        *byte = (zero_point + ((noise * AMPLITUDES[k]) >> 7)).clamp(-128, 127) as i8 as u8;
-    }
-}
-
-/// FNV-1a, 32 bits, over the raw output bytes.
-fn fnv1a(bytes: &[u8]) -> u32 {
-    let mut hash = 0x811C_9DC5u32;
-    for &byte in bytes {
-        hash ^= u32::from(byte);
-        hash = hash.wrapping_mul(0x0100_0193);
-    }
-    hash
 }
 
 /// A time given in hundredths of CPU cycles, printed in microseconds with two decimals. At 64 MHz,

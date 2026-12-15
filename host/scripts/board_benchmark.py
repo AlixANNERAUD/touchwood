@@ -19,7 +19,7 @@ checksums with `expected.json` and writes a Markdown table and a CSV file. It ne
 uv run python scripts/board_benchmark.py run
 ```
 
-The fixed inputs of each part are the byte sequences of `fill_input` in `firmware/benchmark/src/main.rs`.
+The fixed inputs of each part are the byte sequences of `fill_input` in `firmware/benchmark/src/parts.rs`.
 The board measures each part twice, with the flash instruction cache off and then on (`cache=off`, `cache=on`).
 """
 
@@ -48,7 +48,7 @@ DEFAULT_OUTPUT = HOST / "results" / "board-benchmark"
 
 WIDTHS = (1, 2)
 PARTS = ("audio_encoder", "imu_encoder", "head")
-# The seeds of `firmware/benchmark/src/main.rs`: the ASCII codes of "AUDI", "IMU " and "HEAD".
+# The seeds of `firmware/benchmark/src/parts.rs`: the ASCII codes of "AUDI", "IMU " and "HEAD".
 SEEDS = {"audio_encoder": 0x41554449, "imu_encoder": 0x494D5520, "head": 0x48454144}
 # Noise of each input in int8 steps around the zero point of the input tensor, as in the firmware.
 AMPLITUDES = (8, 16, 32, 64, 128)
