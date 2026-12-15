@@ -616,6 +616,7 @@ def test_the_fit_after_the_calibration_runs_in_a_thread_and_the_taps_during_it_a
         release.set()
     session.poll()
     assert not session.fitting and all(classifier.estimators[k] is not before[k] for k in before)
+    assert session.take_fit_ended() and not session.take_fit_ended()  # the flag is true once
     assert any("the models are fitted again, 1 taps were discarded" in line for line in lines)
     assert session.on_tap(fake_tap(51, 70.0, 1))[0].state == "ok"
 
@@ -661,6 +662,52 @@ def test_the_display_draws_the_grid_and_lights_a_zone(demonstration):
         assert display.boards["B"].get_facecolor()[:3] != display.boards["A"].get_facecolor()[:3]
     finally:
         display.close()
+
+
+def test_a_message_in_the_window_goes_away_after_its_time_and_after_a_fit(demonstration, monkeypatch):
+    pytest.importorskip("matplotlib")
+    clock = {"now": 100.0}
+    monkeypatch.setattr(demonstration.time, "monotonic", lambda: clock["now"])
+    display = demonstration.Display(("A", "B", "C"), backend="Agg")
+    try:
+        display.show_text("tap not used", "heard by AB")
+        display.refresh({}, "status")
+        assert display.big.get_text() == "tap not used"
+        clock["now"] += demonstration.RESULT_HOLD_S - 0.5
+        display.refresh({}, "status")
+        assert display.big.get_text() == "tap not used"  # the message stays for its time
+        clock["now"] += 1.0
+        display.refresh({}, "status")
+        assert display.big.get_text() == "" and display.small.get_text() == ""
+        display.show_text("refitting", "the taps are discarded", hold=60.0)
+        display.clear_result()  # the loop does this when the fit ends
+        assert display.big.get_text() == "" and display._lit_until == 0.0
+    finally:
+        display.close()
+
+
+def test_the_calibration_boards_are_the_boards_with_microphone_and_imu_features(demonstration, tmp_path):
+    files, _ = simulated_take(tmp_path, TAP_SECONDS[:3], TAP_CENTRES[:3])
+    engine = live.LiveEngine(("A", "B", "C"))
+    last = 0.0
+    for host, board, chunk in live.take_chunks(files)[0]:
+        if board == "C":  # board C streams audio and sync frames, but no IMU
+            chunk.imu = np.empty((0, 6), np.int16)
+            for name in ("imu_frame_seq", "imu_frame_len", "imu_frame_timestamp"):
+                setattr(chunk, name, np.empty(0, np.uint32))
+            chunk.imu_frame_overrun = np.empty(0, bool)
+        engine.ingest({board: chunk}, host)
+        last = host
+    assert engine.status(last) == {"A": "ok", "B": "ok", "C": "no IMU"}
+    assert engine.usable_boards(last) == ("A", "B", "C")  # the engine still hears board C
+    assert demonstration.live_boards(engine, last) == ("A", "B")
+    import random
+
+    session = demonstration.Session(
+        demonstration.Classifier(small_model(demonstration), warmup=4), demonstration.Calibration(1, random.Random(2))
+    )
+    session.live_boards = demonstration.live_boards(engine, last)
+    assert session.required_key() == "AB"
 
 
 # --------------------------------------------------------------------------- the serial source
@@ -779,7 +826,7 @@ class Pump:
         return host
 
 
-def run_serial(demonstration, files, events=(), prepare=None, display=None):
+def run_serial(demonstration, files, events=(), prepare=None, display=None, csv_path=None):
     """Run the main loop on fake serial ports. `prepare(engine, session)` may change them before the run."""
     lines = []
     pump = Pump(demonstration, files, events, lines.append)
@@ -790,7 +837,7 @@ def run_serial(demonstration, files, events=(), prepare=None, display=None):
     engine = live.LiveEngine(("A", "B", "C"))
     if prepare is not None:
         prepare(engine, session)
-    demonstration.run(pump.source, engine, session, display, log=lines.append)
+    demonstration.run(pump.source, engine, session, display, log=lines.append, csv_path=csv_path)
     return engine, session, lines
 
 
@@ -843,8 +890,35 @@ def test_an_error_in_the_engine_is_logged_the_buffers_are_emptied_and_the_loop_g
     assert session.results[-1][0].tap.host_time > session.results[0][0].tap.host_time
 
 
-def test_an_error_in_the_handling_of_a_tap_is_logged_and_the_next_tap_is_handled(demonstration, tmp_path):
+class RecordingWindow:
+    """A window that works and keeps the status lines and the calls that it gets."""
+
+    open = True
+
+    def __init__(self):
+        self.lines, self.cleared, self.closed = [], 0, False
+
+    def show_prompt(self, *args):
+        pass
+
+    def show_text(self, *args, **options):
+        pass
+
+    show_single = show_double = show_text
+
+    def clear_result(self):
+        self.cleared += 1
+
+    def refresh(self, status, line):
+        self.lines.append(line)
+
+    def close(self):
+        self.closed = True
+
+
+def test_an_error_in_the_handling_of_a_tap_does_not_empty_the_engine_and_shows_in_the_window(demonstration, tmp_path):
     files, _ = simulated_take(tmp_path, TAP_SECONDS, TAP_CENTRES)
+    resets = []
 
     def fail_on_third_tap(engine, session):
         original = session.on_tap
@@ -855,11 +929,51 @@ def test_an_error_in_the_handling_of_a_tap_is_logged_and_the_next_tap_is_handled
             return original(tap)
 
         session.on_tap = on_tap
+        reset = engine.reset_all
+        engine.reset_all = lambda: (resets.append(1), reset())
 
-    engine, session, lines = run_serial(demonstration, files, prepare=fail_on_third_tap)
+    window = RecordingWindow()
+    engine, session, lines = run_serial(demonstration, files, prepare=fail_on_third_tap, display=window)
     assert any("tap 3: ValueError: bad features" in line for line in lines)
-    # The error empties the buffers of the engine, so the taps of the next 2 s are lost. The others are handled.
-    assert engine.counts["taps"] >= len(TAP_SECONDS) - 3 and session.results[-1][0].number > 3
+    assert resets == [] and engine.counts["taps"] == len(TAP_SECONDS)  # no tap is lost
+    assert len(session.results) == len(TAP_SECONDS) - 1 and session.results[-1][0].number == len(TAP_SECONDS)
+    shown = [line for line in window.lines if "last error: tap 3: ValueError: bad features" in line]
+    assert shown and "last error" not in window.lines[0]
+
+
+def test_an_error_in_the_file_of_the_taps_does_not_empty_the_engine(demonstration, tmp_path, monkeypatch):
+    files, _ = simulated_take(tmp_path, TAP_SECONDS, TAP_CENTRES)
+    resets = []
+
+    def watch_resets(engine, session):
+        reset = engine.reset_all
+        engine.reset_all = lambda: (resets.append(1), reset())
+
+    class FullDisk:
+        """A writer that takes the header and then fails, as a full disk does."""
+
+        def __init__(self, handle):
+            self.rows = 0
+
+        def writerow(self, row):
+            self.rows += 1
+            if self.rows > 1:
+                raise OSError("no space left on device")
+
+    monkeypatch.setattr(demonstration.csv, "writer", FullDisk)
+    engine, _session, lines = run_serial(demonstration, files, prepare=watch_resets, csv_path=tmp_path / "taps.csv")
+    assert any("OSError: no space left on device" in line for line in lines)
+    assert resets == [] and engine.counts["taps"] == len(TAP_SECONDS)
+
+
+def test_the_file_of_the_taps_gets_new_lines_after_a_restart_and_one_header(demonstration, tmp_path):
+    files, _ = simulated_take(tmp_path, TAP_SECONDS, TAP_CENTRES)
+    csv_path = tmp_path / "live" / "session.csv"
+    for _ in range(2):
+        run_serial(demonstration, files, csv_path=csv_path)
+    rows = csv_path.read_text().splitlines()
+    assert rows[0].startswith("time,tap,state") and sum(row.startswith("time,tap") for row in rows) == 1
+    assert len(rows) == 1 + 2 * len(TAP_SECONDS)
 
 
 class BrokenWindow:
@@ -869,6 +983,7 @@ class BrokenWindow:
 
     def __init__(self):
         self.refreshes = 0
+        self.closed = False
 
     def show_prompt(self, *args):
         pass
@@ -882,8 +997,11 @@ class BrokenWindow:
         self.refreshes += 1
         raise RuntimeError("the window is gone")
 
-    def close(self):
+    def clear_result(self):
         pass
+
+    def close(self):
+        self.closed = True
 
 
 def test_a_window_that_fails_is_switched_off_and_the_log_goes_on(demonstration, tmp_path):
@@ -893,6 +1011,7 @@ def test_a_window_that_fails_is_switched_off_and_the_log_goes_on(demonstration, 
     assert window.refreshes == demonstration.DISPLAY_FAILURES
     assert sum("window: RuntimeError" in line for line in lines) == 1  # the same message is logged once
     assert any("the window is switched off" in line for line in lines)
+    assert window.closed
     assert engine.counts["taps"] == len(TAP_SECONDS) and len(session.results) == len(TAP_SECONDS)
 
 

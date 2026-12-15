@@ -3,11 +3,13 @@
 Tools that run on the PC (personal computer): recording, analysis, training and export. This is a [uv](https://docs.astral.sh/uv/) project on Python 3.13 (see §8 of the README at the repository root for why not 3.14+).
 
 ```sh
-uv sync --extra cpu          # or --extra cuda / --extra mps: PyTorch flavour, pick exactly one
-uv run jupyter lab           # notebooks use the .venv kernel
+uv sync --extra cpu
+uv run jupyter lab
 uv run ruff check .
-uv run pytest -q            # tests on simulated boards (no hardware)
+uv run pytest -q
 ```
+
+Use `--extra cuda` or `--extra mps` in place of `--extra cpu` to get another PyTorch flavour. Pick exactly one. The notebooks use the `.venv` kernel. The tests run on simulated boards, with no hardware.
 
 | Path | What |
 |---|---|
@@ -162,7 +164,7 @@ Terminal commands:
 | `r` | Bring back the statistics of the calibration. Without a calibration, start the statistics again: the next 8 taps are not classified |
 | `s` | Print the counters of the detector and the state of the boards |
 
-The log shows, for each tap, the zone, the confidence, the boards that the model used, and the latency in three parts: the wait for the data that the windows need (the IMU window is 100 ms long, so the wait is about 110 ms), the processing of the detector, and the classification. `--csv` writes the same values to a file. Keep the log and the file of the session.
+The log shows, for each tap, the zone, the confidence, the boards that the model used, and the latency in three parts: the wait for the data that the windows need (the IMU window is 100 ms long, so the wait is about 110 ms), the processing of the detector, and the classification. `--csv` adds the same values to a file. A restart of the program adds to the same file and does not write the header again. Keep the log and the file of the session.
 
 ### When a board drops
 

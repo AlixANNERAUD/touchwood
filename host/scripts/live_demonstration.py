@@ -541,6 +541,7 @@ class Session:
         self.last_double: Double | None = None
         self.live_boards: tuple[str, ...] | None = None  # boards that deliver data now (None: all of the model)
         self.fitting = False
+        self.fit_ended = False  # set when a fit ends, read by `take_fit_ended`
         self.discarded = 0  # taps that came during the fit
         self._thread: threading.Thread | None = None
         self._fit_result: tuple[dict | None, Exception | None] = (None, None)
@@ -649,12 +650,18 @@ class Session:
         except Exception as error:  # noqa: BLE001 - the demonstration goes on with the models that it has
             self._fit_result = (None, error)
 
+    def take_fit_ended(self) -> bool:
+        """True once after a fit has ended: the window then removes its "refitting" message."""
+        ended, self.fit_ended = self.fit_ended, False
+        return ended
+
     def poll(self) -> None:
         """Install the models of the fit when the thread has ended."""
         if not self.fitting or self._thread is None or self._thread.is_alive():
             return
         models, error = self._fit_result
         self.fitting = False
+        self.fit_ended = True
         if error is not None:
             self.log(f"the fit failed ({type(error).__name__}: {error}): the models of session 2 stay")
         else:
@@ -1086,10 +1093,21 @@ class Display:
             f"latency {result.latency_s * 1000:.0f} ms"
         )
 
-    def show_text(self, big: str, small: str = "") -> None:
+    def show_text(self, big: str, small: str = "", hold: float = RESULT_HOLD_S) -> None:
+        """Show a message. It goes away after `hold` seconds, unless the caller shows it again."""
         self.big.set_text(big)
         self.big.set_color("#ffd60a")
         self.small.set_text(small)
+        self._lit_until = time.monotonic() + hold
+
+    def clear_result(self) -> None:
+        """Remove the lit zone and the messages."""
+        for patch in self.glow:
+            patch.set_alpha(0.0)
+        self.outline.set_visible(False)
+        self.big.set_text("")
+        self.small.set_text("")
+        self._lit_until = 0.0
 
     def _light(self, probabilities: np.ndarray, outline: bool) -> None:
         for patch, p in zip(self.glow, probabilities):
@@ -1106,12 +1124,7 @@ class Display:
             disc.set_facecolor(self.COLOURS.get(status.get(name, "no data"), "#8e8e93"))
         self.status.set_text(line)
         if self._lit_until and time.monotonic() > self._lit_until:
-            for patch in self.glow:
-                patch.set_alpha(0.0)
-            self.outline.set_visible(False)
-            self.big.set_text("")
-            self.small.set_text("")
-            self._lit_until = 0.0
+            self.clear_result()
         self.fig.canvas.draw_idle()
         self.fig.canvas.flush_events()
 
@@ -1138,8 +1151,14 @@ def command_thread(commands: queue.Queue) -> None:
     threading.Thread(target=read, daemon=True).start()
 
 
+def live_boards(engine: live.LiveEngine, now: float) -> tuple[str, ...]:
+    """The boards that take part in the taps: ready, and with microphone and IMU features (status `ok`)."""
+    return tuple(name for name, state in engine.status(now).items() if state == "ok")
+
+
 DISPLAY_FAILURES = 5  # the window is switched off after this many failures in a row
 ERROR_REPEAT_S = 5.0  # an error message that repeats is logged once in this time
+ERROR_SHOW_S = 10.0  # the window shows the last error for this time
 
 CSV_COLUMNS = (
     "time",
@@ -1164,24 +1183,36 @@ def run(
     that it has, `r` bring back the statistics of the calibration (without calibration: start them again),
     `s` print the counters of the detector and the state of the boards.
 
-    Every step is protected. An error in the engine or in the handling of a tap is logged (the same message
-    once in 5 s), empties the buffers of the engine (`reset_all`) and the loop goes on. An error in the window is
-    logged. After 5 failures in a row the window is switched off and the log goes on.
+    Every step is protected, and the same error message is logged once in 5 s. An error in the engine empties
+    its buffers (`reset_all`). An error in the handling of a tap, in the file of the taps or in the window does
+    not. After 5 failures of the window in a row, the program closes the window and the log goes on. The last
+    error shows in the status line of the window for `ERROR_SHOW_S` seconds.
     """
     commands: queue.Queue = queue.Queue()
     command_thread(commands)
     writer = handle = None
     if csv_path is not None:
         csv_path.parent.mkdir(parents=True, exist_ok=True)
-        handle = csv_path.open("w", newline="")
+        new_file = not csv_path.exists() or csv_path.stat().st_size == 0
+        handle = csv_path.open("a", newline="")  # a restart adds to the file of the session
         writer = csv.writer(handle)
-        writer.writerow(CSV_COLUMNS)
+        if new_file:
+            writer.writerow(CSV_COLUMNS)
     errors: dict[str, float] = {}
-    state = {"display": display, "failures": 0, "warned": False, "notes": 0, "next_refresh": 0.0, "prompt": ""}
+    state = {
+        "display": display,
+        "failures": 0,
+        "warned": False,
+        "notes": 0,
+        "next_refresh": 0.0,
+        "prompt": "",
+        "error": ("", -np.inf),  # the last error and the time when it came
+    }
 
     def fail(label: str, error: Exception, reset: bool) -> None:
         message = f"{label}: {type(error).__name__}: {error}"
         now = time.monotonic()
+        state["error"] = (message, now)
         if now - errors.get(message, -np.inf) > ERROR_REPEAT_S:
             errors[message] = now
             log(message + (" (the buffers of the detector are emptied)" if reset else ""))
@@ -1237,11 +1268,16 @@ def run(
         status = engine.status(step.now)
         for name in step.lost:
             status[name] = "lost"
+        if session.take_fit_ended():
+            window.clear_result()
         window.show_prompt(session.prompt(), session.calibration.target if session.calibrating else None)
         if session.fitting:
             window.show_text("refitting", "the taps are discarded until the fit ends")
         line = "boards " + "   ".join(f"{n}: {s}" for n, s in status.items())
         line += f"    statistics: {session.classifier.taps_in_statistics} taps    taps found: {engine.counts['taps']}"
+        message, when = state["error"]
+        if time.monotonic() - when < ERROR_SHOW_S:
+            line += f"    last error: {message}"
         window.refresh(status, line)
         state["failures"] = 0  # only a refresh that worked ends a series of failures
         return True
@@ -1255,7 +1291,7 @@ def run(
                     log(f"take {step.new_take}")
                 for name in step.restarted:
                     engine.restart_board(name)
-                session.live_boards = engine.usable_boards(step.now)
+                session.live_boards = live_boards(engine, step.now)
                 taps = engine.ingest(step.chunks, step.now) if step.chunks else engine.poll(step.now)
                 for note in engine.notes[state["notes"] :]:
                     log(note)
@@ -1268,7 +1304,7 @@ def run(
                 try:
                     handle_tap(tap)
                 except Exception as error:  # noqa: BLE001
-                    fail(f"tap {tap.number}", error, True)
+                    fail(f"tap {tap.number}", error, False)
             try:
                 session.poll()
             except Exception as error:  # noqa: BLE001
@@ -1280,6 +1316,8 @@ def run(
                 state["failures"] += 1
                 fail("window", error, False)
                 if state["failures"] >= DISPLAY_FAILURES:
+                    with contextlib.suppress(Exception):
+                        state["display"].close()
                     state["display"] = None
                     log("the window is switched off, the log goes on")
             while not commands.empty():
@@ -1358,7 +1396,9 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         f"or after {STATISTICS_TAPS} taps without calibration)",
     )
     parser.add_argument("--no-display", action="store_true", help="terminal only")
-    parser.add_argument("--csv", type=Path, help="write one line for each tap to this file")
+    parser.add_argument(
+        "--csv", type=Path, help="add one line for each tap to this file (the header only for a new file)"
+    )
     parser.add_argument("--replay-fast", action="store_true", help="--replay: no wait between the blocks")
     parser.add_argument("--replay-start", type=float, default=0.0, help="--replay: start of each take, in seconds")
     parser.add_argument("--replay-seconds", type=float, help="--replay: length of the part of each take")
