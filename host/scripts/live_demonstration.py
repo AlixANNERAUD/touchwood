@@ -1052,11 +1052,15 @@ class Display:
             self.ax.add_patch(disc)
             self.ax.text(x, y, name, color="white", fontsize=13, fontweight="bold", ha="center", va="center", zorder=6)
             self.boards[name] = disc
-        self.title = self.fig.text(0.5, 0.94, "touchwood: where did you tap?", color="white", fontsize=24, ha="center")
-        self.big = self.fig.text(0.5, 0.115, "", color="#2ee6a6", fontsize=30, fontweight="bold", ha="center")
-        self.small = self.fig.text(0.5, 0.062, "", color="#d8dee4", fontsize=15, ha="center")
-        self.notice = self.fig.text(0.5, 0.875, "", color="#4fc3ff", fontsize=17, ha="center")
-        self.status = self.fig.text(0.5, 0.018, "", color="#8b98a5", fontsize=12, ha="center")
+        self.title = self.fig.text(
+            0.5, 0.94, "touchwood: where did you tap?", color="white", fontsize=24, ha="center", parse_math=False
+        )
+        self.big = self.fig.text(
+            0.5, 0.115, "", color="#2ee6a6", fontsize=30, fontweight="bold", ha="center", parse_math=False
+        )
+        self.small = self.fig.text(0.5, 0.062, "", color="#d8dee4", fontsize=15, ha="center", parse_math=False)
+        self.notice = self.fig.text(0.5, 0.875, "", color="#4fc3ff", fontsize=17, ha="center", parse_math=False)
+        self.status = self.fig.text(0.5, 0.018, "", color="#8b98a5", fontsize=12, ha="center", parse_math=False)
         self._lit_until = 0.0
         plt.ion()
         self.fig.show()
@@ -1159,6 +1163,7 @@ def live_boards(engine: live.LiveEngine, now: float) -> tuple[str, ...]:
 DISPLAY_FAILURES = 5  # the window is switched off after this many failures in a row
 ERROR_REPEAT_S = 5.0  # an error message that repeats is logged once in this time
 ERROR_SHOW_S = 10.0  # the window shows the last error for this time
+ERROR_TEXT = 100  # characters of the last error in the window
 
 CSV_COLUMNS = (
     "time",
@@ -1277,7 +1282,9 @@ def run(
         line += f"    statistics: {session.classifier.taps_in_statistics} taps    taps found: {engine.counts['taps']}"
         message, when = state["error"]
         if time.monotonic() - when < ERROR_SHOW_S:
-            line += f"    last error: {message}"
+            # One line, at most ERROR_TEXT characters: a long message would run off the window.
+            text = " ".join(str(message).split())
+            line += f"    last error: {text[:ERROR_TEXT]}"
         window.refresh(status, line)
         state["failures"] = 0  # only a refresh that worked ends a series of failures
         return True

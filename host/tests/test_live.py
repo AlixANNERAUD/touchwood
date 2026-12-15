@@ -686,6 +686,18 @@ def test_a_message_in_the_window_goes_away_after_its_time_and_after_a_fit(demons
         display.close()
 
 
+def test_window_texts_with_dollar_signs_draw_as_plain_text(demonstration):
+    pytest.importorskip("matplotlib")
+    display = demonstration.Display(("A", "B", "C"), backend="Agg")
+    try:
+        # An error message can hold "$...$", which matplotlib reads as math and cannot always draw.
+        display.show_text("error a $\\frac$ b", "b $\\frac$ c")
+        display.refresh({}, "last error: a $\\frac$ b")
+        display.fig.canvas.draw()
+    finally:
+        display.close()
+
+
 def test_the_calibration_boards_are_the_boards_with_microphone_and_imu_features(demonstration, tmp_path):
     files, _ = simulated_take(tmp_path, TAP_SECONDS[:3], TAP_CENTRES[:3])
     engine = live.LiveEngine(("A", "B", "C"))
