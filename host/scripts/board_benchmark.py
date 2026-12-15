@@ -20,6 +20,7 @@ uv run python scripts/board_benchmark.py run
 ```
 
 The fixed inputs of each part are the byte sequences of `fill_input` in `firmware/benchmark/src/main.rs`.
+The board measures each part twice, with the flash instruction cache off and then on (`cache=off`, `cache=on`).
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import TextIO
 
 HOST = Path(__file__).resolve().parents[1]
 REPOSITORY = HOST.parent
@@ -82,8 +84,17 @@ def fnv1a(data: bytes) -> int:
     return value
 
 
+# The states of the flash instruction cache (`NVMC.ICACHECNF.CACHEEN`) in which the board measures each part.
+CACHES = ("off", "on")
+
+
 def key(width: int, name: str) -> str:
     return f"width-{width}/{name}"
+
+
+def result_key(width: int, name: str, cache: str) -> str:
+    """Key of the board result of one part at one width in one cache state."""
+    return f"{key(width, name)}/{cache}"
 
 
 # Step 1: expected checksums.
@@ -188,10 +199,11 @@ def prepare(models: Path, binary: Path | None, work: Path) -> dict:
 
 @dataclass
 class Result:
-    """What the board printed for one part at one width."""
+    """What the board printed for one part at one width in one cache state."""
 
     width: int
     name: str
+    cache: str
     fields: dict[str, str] = field(default_factory=dict)
     operators: list[tuple[int, str, int]] = field(default_factory=list)
     error: str | None = None
@@ -203,6 +215,7 @@ class Session:
     runs: int = 0
     clock_hz: int = 0
     memory_bytes: int = 0
+    cache_at_start: str = ""
     results: dict[str, Result] = field(default_factory=dict)
     finished: bool = False
 
@@ -225,6 +238,7 @@ def parse_line(session: Session, line: str) -> None:
         session.runs = int(fields.get("runs", 0))
         session.clock_hz = int(fields.get("clock_hz", 0))
         session.memory_bytes = int(fields.get("memory_bytes", 0))
+        session.cache_at_start = fields.get("cache_at_start", "")
         return
     if kind not in ("part", "time", "output", "operator", "error"):
         return
@@ -235,17 +249,16 @@ def parse_line(session: Session, line: str) -> None:
     else:
         message = ""
         fields = dict(FIELD.findall(line))
-    if "width" not in fields or "name" not in fields:
+    if "width" not in fields or "name" not in fields or fields.get("cache") not in CACHES:
         return
-    result = session.results.setdefault(
-        key(int(fields["width"]), fields["name"]), Result(int(fields["width"]), fields["name"])
-    )
+    width, name, cache = int(fields["width"]), fields["name"], fields["cache"]
+    result = session.results.setdefault(result_key(width, name, cache), Result(width, name, cache))
     if kind == "error":
         result.error = message.strip()
     elif kind == "operator":
         result.operators.append((int(fields["index"]), fields["kernel"], int(fields["cycles"])))
     else:
-        result.fields.update({name: value for name, value in fields.items() if name not in ("width", "name")})
+        result.fields.update({name: value for name, value in fields.items() if name not in ("width", "name", "cache")})
 
 
 def parse_text(text: str) -> Session:
@@ -284,6 +297,7 @@ def first_difference(got_hex: str, expected_hex: str) -> str:
 COLUMNS = [
     "width",
     "part",
+    "cache",
     "tflite_bytes",
     "arena_used",
     "arena_capacity",
@@ -301,43 +315,47 @@ COLUMNS = [
 
 
 def rows(session: Session, expected: dict | None) -> list[dict]:
-    """One row for each part, in the order of the width and of the part."""
+    """One row for each part and cache state, in the order of the width, of the part and of the cache."""
     table = []
     for width in WIDTHS:
         for name in PARTS:
-            result = session.results.get(key(width, name))
-            row = {"width": width, "part": name}
-            if result is None:
-                row["checksum"] = "missing"
-            else:
-                reference = expected["parts"].get(key(width, name)) if expected else None
-                for column in COLUMNS[2:-1]:
-                    row[column] = result.fields.get(column, "")
-                row["checksum"] = checksum_status(result, reference)
-            table.append(row)
+            for cache in CACHES:
+                result = session.results.get(result_key(width, name, cache))
+                row = {"width": width, "part": name, "cache": cache}
+                if result is None:
+                    row["checksum"] = "missing"
+                else:
+                    reference = expected["parts"].get(key(width, name)) if expected else None
+                    for column in COLUMNS[3:-1]:
+                        row[column] = result.fields.get(column, "")
+                    row["checksum"] = checksum_status(result, reference)
+                table.append(row)
     return table
 
 
 def markdown(session: Session, table: list[dict], expected: dict | None, boards: int) -> str:
     """The report: header, one table of the time and memory, the checksum differences, the operators."""
     clock = session.clock_hz / 1e6 if session.clock_hz else 64.0
+    start = {"0": "off", "1": "on"}.get(session.cache_at_start, "unknown")
     summary = (
         f"Board `{session.board}`, CPU {clock:g} MHz, {session.runs} timed inferences per part, after the "
-        "inferences of the checksums. Times are microseconds of `compute` only, from the DWT cycle counter."
+        "inferences of the checksums. Times are microseconds of `compute` only, from the DWT cycle counter. "
+        "The board measured each part with the flash instruction cache off, then on. "
+        f"The cache was {start} at the start of the program."
     )
     lines = [
         "# CNN parts on the board",
         "",
         summary,
         "",
-        "| Width | Part | `.tflite` (B) | Arena used (B) | Arena capacity (B) | Mean (us) | Minimum (us) | Maximum (us) | Checksum |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---|",
+        "| Width | Part | Cache | `.tflite` (B) | Arena used (B) | Arena capacity (B) | Mean (us) | Minimum (us) | Maximum (us) | Checksum |",
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---|",
     ]
     for row in table:
         lines.append(
-            f"| {row['width']} | `{row['part']}` | {row.get('tflite_bytes', '')} | {row.get('arena_used', '')} "
-            f"| {row.get('arena_capacity', '')} | {row.get('us_mean', '')} | {row.get('us_min', '')} "
-            f"| {row.get('us_max', '')} | {row['checksum']} |"
+            f"| {row['width']} | `{row['part']}` | {row['cache']} | {row.get('tflite_bytes', '')} "
+            f"| {row.get('arena_used', '')} | {row.get('arena_capacity', '')} | {row.get('us_mean', '')} "
+            f"| {row.get('us_min', '')} | {row.get('us_max', '')} | {row['checksum']} |"
         )
     estimate = (
         f"A tap needs one audio encoder run and one IMU encoder run for each of the {boards} boards, and one head run. "
@@ -347,61 +365,65 @@ def markdown(session: Session, table: list[dict], expected: dict | None, boards:
     lines += [
         estimate,
         "",
-        "| Width | Audio encoders (us) | IMU encoders (us) | Head (us) | Total (us) |",
-        "|---|---:|---:|---:|---:|",
+        "| Width | Cache | Audio encoders (us) | IMU encoders (us) | Head (us) | Total (us) |",
+        "|---|---|---:|---:|---:|---:|",
     ]
     for width in WIDTHS:
-        by_name = {row["part"]: row for row in table if row["width"] == width}
-        try:
-            audio = float(by_name["audio_encoder"]["us_mean"]) * boards
-            imu = float(by_name["imu_encoder"]["us_mean"]) * boards
-            head = float(by_name["head"]["us_mean"])
-        except (KeyError, ValueError):
-            lines.append(f"| {width} | | | | |")
-            continue
-        lines.append(f"| {width} | {audio:.0f} | {imu:.0f} | {head:.0f} | {audio + imu + head:.0f} |")
+        for cache in CACHES:
+            by_name = {row["part"]: row for row in table if row["width"] == width and row["cache"] == cache}
+            try:
+                audio = float(by_name["audio_encoder"]["us_mean"]) * boards
+                imu = float(by_name["imu_encoder"]["us_mean"]) * boards
+                head = float(by_name["head"]["us_mean"])
+            except (KeyError, ValueError):
+                lines.append(f"| {width} | {cache} | | | | |")
+                continue
+            lines.append(f"| {width} | {cache} | {audio:.0f} | {imu:.0f} | {head:.0f} | {audio + imu + head:.0f} |")
     problems = []
     for width in WIDTHS:
         for name in PARTS:
-            result = session.results.get(key(width, name))
-            if result is None:
-                problems.append(f"- width {width}, `{name}`: the board printed nothing.")
-                continue
-            if result.error is not None:
-                problems.append(f"- width {width}, `{name}`: {result.error}")
-                continue
-            reference = expected["parts"].get(key(width, name)) if expected else None
-            status = checksum_status(result, reference)
-            if status == "unstable":
-                problems.append(f"- width {width}, `{name}`: the output changed between two inferences.")
-            elif status == "nanoglia-pc":
-                problems.append(
-                    f"- width {width}, `{name}`: the output equals the nanoglia output on the PC, "
-                    "not the LiteRT output. The two runtimes differ on this part by a rounding step."
-                )
-            elif status == "MISMATCH":
-                problems.append(
-                    f"- width {width}, `{name}`: the checksums {result.fields.get('fnv1a')} differ from the "
-                    f"expected {','.join(reference['fnv1a'])} "
-                    f"({first_difference(result.fields.get('hex', ''), reference['hex'])})."
-                )
+            for cache in CACHES:
+                where = f"width {width}, `{name}`, cache {cache}"
+                result = session.results.get(result_key(width, name, cache))
+                if result is None:
+                    problems.append(f"- {where}: the board printed nothing.")
+                    continue
+                if result.error is not None:
+                    problems.append(f"- {where}: {result.error}")
+                    continue
+                reference = expected["parts"].get(key(width, name)) if expected else None
+                status = checksum_status(result, reference)
+                if status == "unstable":
+                    problems.append(f"- {where}: the output changed between two inferences.")
+                elif status == "nanoglia-pc":
+                    problems.append(
+                        f"- {where}: the output equals the nanoglia output on the PC, "
+                        "not the LiteRT output. The two runtimes differ on this part by a rounding step."
+                    )
+                elif status == "MISMATCH":
+                    problems.append(
+                        f"- {where}: the checksums {result.fields.get('fnv1a')} differ from the "
+                        f"expected {','.join(reference['fnv1a'])} "
+                        f"({first_difference(result.fields.get('hex', ''), reference['hex'])})."
+                    )
     lines += ["", "## Checks", ""]
     lines += problems if problems else ["All checksums equal the LiteRT reference. All inferences were stable."]
     lines += ["", "## Operators", "", f"Cycles of each operator in one extra run ({clock:g} cycles are 1 us).", ""]
     for width in WIDTHS:
         for name in PARTS:
-            result = session.results.get(key(width, name))
-            if result is None or not result.operators:
-                continue
-            lines += [
-                f"Width {width}, `{name}`:",
-                "",
-                "| Operator | Kernel | Cycles | Microseconds |",
-                "|---:|---|---:|---:|",
-            ]
-            for index, kernel, cycles in sorted(result.operators):
-                lines.append(f"| {index} | `{kernel}` | {cycles} | {cycles / clock:.1f} |")
-            lines.append("")
+            for cache in CACHES:
+                result = session.results.get(result_key(width, name, cache))
+                if result is None or not result.operators:
+                    continue
+                lines += [
+                    f"Width {width}, `{name}`, cache {cache}:",
+                    "",
+                    "| Operator | Kernel | Cycles | Microseconds |",
+                    "|---:|---|---:|---:|",
+                ]
+                for index, kernel, cycles in sorted(result.operators):
+                    lines.append(f"| {index} | `{kernel}` | {cycles} | {cycles / clock:.1f} |")
+                lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -418,11 +440,16 @@ def find_port(wait: float, requested: str | None, board: str | None = None) -> s
 
     `board` is the chip identifier of the board, or a part of it, as in `scripts/flash.sh`.
     """
+    deadline = time.monotonic() + wait
     if requested:
+        # After the flash, the board reboots and its port does not exist for a moment.
+        while not Path(requested).exists():
+            if time.monotonic() >= deadline:
+                raise SystemExit(f"The port {requested} does not exist within {wait:g} s. Is the board plugged in?")
+            time.sleep(0.25)
         return requested
     from serial.tools import list_ports
 
-    deadline = time.monotonic() + wait
     while True:
         ports = [
             port
@@ -440,18 +467,28 @@ def find_port(wait: float, requested: str | None, board: str | None = None) -> s
         if time.monotonic() >= deadline:
             raise SystemExit(
                 f"No board with the product name '{PRODUCT}' within {wait:g} s. Flash it first "
-                "(`mise run benchmark`), or give the port with --port."
+                "(`mise run benchmark`), or choose the board with --board."
             )
         time.sleep(0.25)
 
 
-def read_session(port: str, timeout: float, echo: bool, silence: float = 5.0, attempts: int = 3) -> tuple[Session, str]:
+def read_session(
+    port: str,
+    timeout: float,
+    echo: bool,
+    silence: float = 5.0,
+    attempts: int = 3,
+    log: TextIO | None = None,
+) -> tuple[Session, str]:
     """Open the port (this sets DTR and starts the pass) and read until the `end` line or the timeout.
 
     The board starts a pass when DTR rises. If another program already holds the port open (for example
     ModemManager, which probes a new serial port for a few seconds), DTR does not rise when this script
-    opens it. After `silence` seconds without the first line, or after a pass that this script joined in the
+    opens it. After `silence` seconds without any byte, or after a pass that this script joined in the
     middle, the script lowers DTR for 0.5 s and raises it again, so that the board starts a new pass.
+
+    Each line goes to `log` (flushed) as soon as it arrives, so an interruption or an error keeps it.
+    A line that the parser cannot read is kept in the log and skipped.
     """
     import serial
 
@@ -459,28 +496,37 @@ def read_session(port: str, timeout: float, echo: bool, silence: float = 5.0, at
     session, text = Session(), []
     with serial.Serial(port, 115200, timeout=0.5) as handle:
         for attempt in range(attempts):
-            session, text, buffer = Session(), [], b""
+            session, text, buffer, received = Session(), [], b"", False
             handle.reset_input_buffer()
             last = time.monotonic()
             while time.monotonic() < deadline and not session.finished:
                 chunk = handle.read(256)
                 if not chunk:
-                    if not session.board and time.monotonic() - last > silence:
+                    if not received and time.monotonic() - last > silence:
                         break
                     continue
-                last = time.monotonic()
+                received = True
                 buffer += chunk
                 while b"\n" in buffer:
                     raw, buffer = buffer.split(b"\n", 1)
                     line = raw.decode("ascii", errors="replace").strip()
                     text.append(line)
+                    if log is not None:
+                        log.write(line + "\n")
+                        log.flush()
                     if echo:
                         print(line, flush=True)
-                    parse_line(session, line)
+                    try:
+                        parse_line(session, line)
+                    except ValueError:
+                        print(f"warning: unreadable line: {line[:80]!r}", file=sys.stderr)
             if session.board and session.finished:
                 break
             if attempt + 1 < attempts and time.monotonic() < deadline:
                 print("no complete pass: asking the board for a new one (DTR low, then high)", file=sys.stderr)
+                if log is not None:
+                    log.write("# DTR pulse: new pass requested\n")
+                    log.flush()
                 handle.dtr = False
                 time.sleep(0.5)
                 handle.dtr = True
@@ -520,28 +566,44 @@ def command_run(arguments: argparse.Namespace) -> int:
     expected = json.loads(arguments.expected.read_text()) if arguments.expected.exists() else None
     if expected is None:
         print(f"warning: no {arguments.expected}: the checksums are not checked", file=sys.stderr)
+    arguments.output.mkdir(parents=True, exist_ok=True)
+    stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
+    log_path = arguments.output / f"{stamp}.log"
     if arguments.input is not None:
-        session, text = parse_text(arguments.input.read_text()), arguments.input.read_text()
+        text = arguments.input.read_text()
+        session = Session()
+        for line in text.splitlines():
+            try:
+                parse_line(session, line.strip())
+            except ValueError:
+                print(f"warning: unreadable line: {line[:80]!r}", file=sys.stderr)
     else:
         port = find_port(arguments.wait, arguments.port, arguments.board)
         print(f"reading {port}", file=sys.stderr)
-        session, text = read_session(port, arguments.timeout, echo=arguments.echo)
+        # The log grows line by line while the bytes arrive: Ctrl+C or an error keeps what was received.
+        with log_path.open("w") as log:
+            session, text = read_session(port, arguments.timeout, echo=arguments.echo, log=log)
+    stem = f"{stamp}-{session.board or 'board'}"
+    if arguments.input is None:
+        log_path = log_path.rename(arguments.output / f"{stem}.log")
+    else:
+        log_path = arguments.output / f"{stem}.log"
+        log_path.write_text(text)
+    status = 0
     if not session.finished:
-        print("warning: the board did not print the end line: the results may be incomplete", file=sys.stderr)
+        print("error: the board did not print the end line: the results are incomplete", file=sys.stderr)
+        status = 1
     if not session.results:
-        print("The board printed no result.", file=sys.stderr)
+        print(f"The board printed no result. The log is {log_path}.", file=sys.stderr)
         return 2
     table = rows(session, expected)
     report = markdown(session, table, expected, arguments.boards)
-    arguments.output.mkdir(parents=True, exist_ok=True)
-    stem = f"{datetime.now():%Y%m%d-%H%M%S}-{session.board or 'board'}"
     (arguments.output / f"{stem}.md").write_text(report)
     write_csv(arguments.output / f"{stem}.csv", table, session)
-    (arguments.output / f"{stem}.log").write_text(text)
     print(report)
     print(f"wrote {arguments.output / stem}.md, .csv and .log", file=sys.stderr)
     failed = [row for row in table if row["checksum"] not in ("ok", "no-reference")]
-    return 1 if failed else 0
+    return 1 if failed else status
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -559,7 +621,7 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument(
         "--port",
         default=os.environ.get("PORT") or None,
-        help="serial port (default: the environment variable PORT, else the board that runs the benchmark)",
+        help="serial port (default: the environment variable PORT). Prefer --board: the port number changes after a flash",
     )
     run_parser.add_argument(
         "--board",

@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -31,12 +32,15 @@ def expected(benchmark):
     return json.loads(benchmark.EXPECTED.read_text())
 
 
-def board_log(benchmark, expected, *, damage=None, skip=None):
+def board_log(benchmark, expected, *, damage=None, skip=None, end=True):
     """The lines that the firmware prints, built from the expected checksums.
 
     `damage` is a part key whose first checksum is changed. `skip` is a part key that the board does not print.
+    The board prints each part twice: with the flash instruction cache off, then on.
     """
-    lines = ["benchmark version=1 board=0123456789abcdef clock_hz=64000000 runs=100 memory_bytes=40960"]
+    lines = [
+        "benchmark version=1 board=0123456789abcdef clock_hz=64000000 runs=100 memory_bytes=65536 cache_at_start=0"
+    ]
     for width in benchmark.WIDTHS:
         for name in benchmark.PARTS:
             key = benchmark.key(width, name)
@@ -46,19 +50,23 @@ def board_log(benchmark, expected, *, damage=None, skip=None):
             checksums = list(entry["fnv1a"])
             if key == damage:
                 checksums[0] = "deadbeef"
-            lines.append(
-                f"part width={width} name={name} tflite_bytes={entry['tflite_bytes']} input_bytes={entry['input_bytes']} "
-                f"output_bytes={entry['output_bytes']} graph_bytes=2000 context_bytes=9000 arena_used=11008 "
-                "arena_capacity=40960 operators=2"
-            )
-            lines.append(
-                f"time width={width} name={name} runs=100 cycles_min=64000 cycles_mean=64100.50 cycles_max=65000 "
-                "cycles_first=70000 us_min=1000.00 us_mean=1001.57 us_max=1015.62"
-            )
-            lines.append(f"output width={width} name={name} fnv1a={','.join(checksums)} stable=1 hex={entry['hex']}")
-            lines.append(f"operator width={width} name={name} index=0 kernel=cmsis-nn/conv2d_s8 cycles=60000")
-            lines.append(f"operator width={width} name={name} index=1 kernel=rust/reshape cycles=4000")
-    lines.append("end")
+            for cache, cycles in (("off", 128000), ("on", 64000)):
+                where = f"width={width} name={name} cache={cache}"
+                lines.append(
+                    f"part {where} tflite_bytes={entry['tflite_bytes']} input_bytes={entry['input_bytes']} "
+                    f"output_bytes={entry['output_bytes']} graph_bytes=2000 context_bytes=9000 arena_used=11008 "
+                    "arena_capacity=65536 operators=2"
+                )
+                lines.append(
+                    f"time {where} runs=100 cycles_min={cycles} cycles_mean={cycles}.50 cycles_max={cycles + 1000} "
+                    f"cycles_first={cycles + 6000} us_min={cycles / 64:.2f} us_mean={cycles / 64:.2f} "
+                    f"us_max={(cycles + 1000) / 64:.2f}"
+                )
+                lines.append(f"output {where} fnv1a={','.join(checksums)} stable=1 hex={entry['hex']}")
+                lines.append(f"operator {where} index=0 kernel=cmsis-nn/conv2d_s8 cycles=60000")
+                lines.append(f"operator {where} index=1 kernel=rust/reshape cycles=4000")
+    if end:
+        lines.append("end")
     return "\r\n".join(lines) + "\r\n"
 
 
@@ -98,26 +106,33 @@ def test_parse_a_complete_session(benchmark, expected):
     session = benchmark.parse_text(board_log(benchmark, expected))
     assert session.finished
     assert (session.board, session.runs, session.clock_hz) == ("0123456789abcdef", 100, 64_000_000)
-    assert len(session.results) == 6
-    result = session.results["width-2/audio_encoder"]
+    assert session.cache_at_start == "0"
+    assert len(session.results) == 12
+    result = session.results["width-2/audio_encoder/on"]
+    assert result.cache == "on"
     assert result.fields["arena_used"] == "11008"
-    assert result.fields["us_mean"] == "1001.57"
+    assert result.fields["us_mean"] == "1000.00"
+    assert session.results["width-2/audio_encoder/off"].fields["us_mean"] == "2000.00"
     assert result.operators == [(0, "cmsis-nn/conv2d_s8", 60000), (1, "rust/reshape", 4000)]
     assert benchmark.checksum_status(result, expected["parts"]["width-2/audio_encoder"]) == "ok"
 
 
 def test_parse_ignores_noise_and_reads_an_error_line(benchmark):
     session = benchmark.parse_text(
-        "\x00garbage\r\nerror width=2 name=audio_encoder message=the arena is too small: needs 41000 B\r\nend\r\n"
+        "\x00garbage\r\n"
+        "error width=2 name=audio_encoder cache=off message=the arena is too small: needs 41000 B\r\n"
+        "part width=2 name=head cache=maybe tflite_bytes=1\r\nend\r\n"
     )
-    assert session.results["width-2/audio_encoder"].error == "the arena is too small: needs 41000 B"
+    assert session.results["width-2/audio_encoder/off"].error == "the arena is too small: needs 41000 B"
+    # A line without a known cache state is ignored.
+    assert len(session.results) == 1
     assert session.finished
 
 
 def test_checksum_states(benchmark, expected):
     key = "width-1/head"
     reference = expected["parts"][key]
-    result = benchmark.Result(1, "head", {"fnv1a": ",".join(reference["fnv1a"]), "stable": "1"})
+    result = benchmark.Result(1, "head", "on", {"fnv1a": ",".join(reference["fnv1a"]), "stable": "1"})
     assert benchmark.checksum_status(result, reference) == "ok"
     assert benchmark.checksum_status(result, None) == "no-reference"
     result.fields["stable"] = "0"
@@ -143,16 +158,19 @@ def test_report_files_and_exit_code(benchmark, expected, tmp_path, capsys):
     assert benchmark.main(["run", "--input", str(log), "--output", str(output)]) == 0
     (report,) = output.glob("*.md")
     text = report.read_text()
-    assert "| 1 | `audio_encoder` |" in text
-    assert "| 2 | `head` |" in text
+    assert "| 1 | `audio_encoder` | off |" in text
+    assert "| 2 | `head` | on |" in text
+    assert "The cache was off at the start of the program." in text
     assert "All checksums equal the LiteRT reference" in text
     assert "## One tap on one board" in text
-    # Width 2, 3 boards: 3 x 1001.57 for the audio encoders and the same for the IMU encoders, plus the head.
-    assert "| 2 | 3005 | 3005 | 1002 | 7011 |" in text
+    # Width 2, 3 boards, cache on (1000 us): 3 audio encoders, 3 IMU encoders and the head. Cache off: 2000 us.
+    assert "| 2 | on | 3000 | 3000 | 1000 | 7000 |" in text
+    assert "| 2 | off | 6000 | 6000 | 2000 | 14000 |" in text
     (table,) = output.glob("*.csv")
     with table.open() as handle:
         rows = list(csv.DictReader(handle))
-    assert len(rows) == 6
+    assert len(rows) == 12
+    assert [row["cache"] for row in rows[:2]] == ["off", "on"]
     assert rows[0]["board"] == "0123456789abcdef"
     assert {row["checksum"] for row in rows} == {"ok"}
     assert len(list(output.glob("*.log"))) == 1
@@ -165,7 +183,7 @@ def test_a_wrong_checksum_fails_the_run(benchmark, expected, tmp_path):
     assert benchmark.main(["run", "--input", str(log), "--output", str(output)]) == 1
     text = next(output.glob("*.md")).read_text()
     assert "MISMATCH" in text
-    assert "width 2, `imu_encoder`: the checksums deadbeef" in text
+    assert "width 2, `imu_encoder`, cache on: the checksums deadbeef" in text
 
 
 def test_a_missing_part_fails_the_run(benchmark, expected, tmp_path):
@@ -173,7 +191,24 @@ def test_a_missing_part_fails_the_run(benchmark, expected, tmp_path):
     log.write_text(board_log(benchmark, expected, skip="width-1/head"))
     output = tmp_path / "report"
     assert benchmark.main(["run", "--input", str(log), "--output", str(output)]) == 1
-    assert "the board printed nothing" in next(output.glob("*.md")).read_text()
+    assert "width 1, `head`, cache off: the board printed nothing" in next(output.glob("*.md")).read_text()
+
+
+def test_a_missing_end_line_fails_the_run(benchmark, expected, tmp_path, capsys):
+    log = tmp_path / "board.log"
+    log.write_text(board_log(benchmark, expected, end=False))
+    output = tmp_path / "report"
+    assert benchmark.main(["run", "--input", str(log), "--output", str(output)]) == 1
+    assert "did not print the end line" in capsys.readouterr().err
+    assert len(list(output.glob("*.md"))) == 1
+
+
+def test_find_port_waits_for_a_port_that_appears(benchmark, tmp_path):
+    port = tmp_path / "ttyACM9"
+    threading.Timer(0.5, port.touch).start()
+    assert benchmark.find_port(10, str(port)) == str(port)
+    with pytest.raises(SystemExit, match="does not exist"):
+        benchmark.find_port(0.3, str(tmp_path / "missing"))
 
 
 def test_read_session_from_a_serial_port(benchmark, expected):
@@ -199,51 +234,101 @@ def test_read_session_from_a_serial_port(benchmark, expected):
         os.close(master)
         os.close(slave)
     assert session.finished
-    assert len(session.results) == 6
+    assert len(session.results) == 12
     assert "end" in text.splitlines()
+
+
+class FakePort:
+    """A port that sends `first` at once and `after_pulse` once DTR went low and high again."""
+
+    def __init__(self, first=b"", after_pulse=b""):
+        self.first = first
+        self.after_pulse = after_pulse
+        self.pulses = []
+        self.pending = first
+        self._dtr = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *arguments):
+        return False
+
+    def reset_input_buffer(self):
+        pass
+
+    @property
+    def dtr(self):
+        return self._dtr
+
+    @dtr.setter
+    def dtr(self, value):
+        self.pulses.append(value)
+        if value and self.pulses[-2:] == [False, True]:
+            self.pending = self.after_pulse
+
+    def read(self, size):
+        chunk, self.pending = self.pending[:size], self.pending[size:]
+        if not chunk:
+            time.sleep(0.05)
+        return chunk
+
+
+def install_fake_port(monkeypatch, **keywords):
+    serial = pytest.importorskip("serial")
+    port = FakePort(**keywords)
+    monkeypatch.setattr(serial, "Serial", lambda *arguments, **options: port)
+    return port
 
 
 def test_read_session_asks_for_a_new_pass_when_the_board_is_silent(benchmark, expected, monkeypatch):
     """Another program holds the port open, so DTR does not rise: the script pulses DTR and the pass starts."""
-    serial = pytest.importorskip("serial")
-    log = board_log(benchmark, expected).encode()
-
-    class Board:
-        """A port that stays silent until DTR goes low and high again."""
-
-        def __init__(self, *arguments, **keywords):
-            self.pulses = []
-            self.pending = b""
-            self._dtr = True
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *arguments):
-            return False
-
-        def reset_input_buffer(self):
-            pass
-
-        @property
-        def dtr(self):
-            return self._dtr
-
-        @dtr.setter
-        def dtr(self, value):
-            self.pulses.append(value)
-            if value and self.pulses[-2:] == [False, True]:
-                self.pending = log
-
-        def read(self, size):
-            chunk, self.pending = self.pending[:size], self.pending[size:]
-            if not chunk:
-                import time
-
-                time.sleep(0.05)
-            return chunk
-
-    monkeypatch.setattr(serial, "Serial", Board)
+    port = install_fake_port(monkeypatch, after_pulse=board_log(benchmark, expected).encode())
     session, _text = benchmark.read_session("fake", timeout=30, echo=False, silence=0.2)
+    assert port.pulses == [False, True]
     assert session.finished and session.board == "0123456789abcdef"
-    assert len(session.results) == 6
+    assert len(session.results) == 12
+
+
+def test_read_session_does_not_pulse_when_bytes_arrive(benchmark, monkeypatch):
+    """A slow start with some bytes is not silence: the script keeps reading until the timeout."""
+    port = install_fake_port(monkeypatch, first=b"benchmark version=1")
+    session, _text = benchmark.read_session("fake", timeout=1.5, echo=False, silence=0.2)
+    assert port.pulses == []
+    assert not session.finished
+
+
+def test_read_session_writes_the_log_while_reading_and_skips_unreadable_lines(
+    benchmark, expected, monkeypatch, tmp_path
+):
+    lines = "benchmark version=1 board=x clock_hz=abc\r\n" + board_log(benchmark, expected)
+    install_fake_port(monkeypatch, first=lines.encode())
+    log = tmp_path / "board.log"
+    with log.open("w") as handle:
+        session, _text = benchmark.read_session("fake", timeout=10, echo=False, attempts=1, log=handle)
+        # The file already holds every line, before it is closed.
+        assert "clock_hz=abc" in log.read_text()
+        assert log.read_text().splitlines()[-1] == "end"
+    assert session.finished
+    assert len(session.results) == 12
+
+
+def test_a_run_keeps_the_log_when_the_read_is_interrupted(benchmark, expected, monkeypatch, tmp_path):
+    install_fake_port(monkeypatch, first=board_log(benchmark, expected, end=False).encode())
+
+    original = benchmark.parse_line
+    count = {"lines": 0}
+
+    def parse_then_interrupt(session, line):
+        count["lines"] += 1
+        if count["lines"] > 5:
+            raise KeyboardInterrupt
+        original(session, line)
+
+    monkeypatch.setattr(benchmark, "parse_line", parse_then_interrupt)
+    monkeypatch.setattr(benchmark, "find_port", lambda *arguments: "fake")
+    output = tmp_path / "report"
+    with pytest.raises(KeyboardInterrupt):
+        benchmark.main(["run", "--output", str(output), "--expected", str(tmp_path / "none.json")])
+    (log,) = output.glob("*.log")
+    assert len(log.read_text().splitlines()) == 6

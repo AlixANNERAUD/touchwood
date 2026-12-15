@@ -4,6 +4,10 @@
 //! width 1 and at width 2, in `models/width-1` and `models/width-2`. On each serial connection
 //! (the host sets DTR), it runs every part on a fixed input and prints `key=value` lines:
 //!
+//! Each part runs twice, with the flash instruction cache off and then on (field `cache`). The cache
+//! (`NVMC.ICACHECNF.CACHEEN`) is off after a reset and nothing in the firmware enables it, unless the
+//! bootloader does: the line `benchmark` gives its state at the start (`cache_at_start`).
+//!
 //! - `part`: sizes of the model and of the memory that nanoglia needs;
 //! - `time`: CPU cycles and microseconds of one inference (minimum, mean, maximum);
 //! - `output`: a checksum (FNV-1a, 32 bits) and the first bytes of the int8 output;
@@ -33,8 +37,8 @@ use panic_halt as _;
 /// Clock of the CPU (the nRF52840 runs at a fixed 64 MHz), in hertz. The DWT cycle counter
 /// counts at this rate.
 const CLOCK_HZ: u32 = 64_000_000;
-/// Timed inferences of each part, on the first input. They follow the checksum inferences, which
-/// fill the flash cache. The cycles of the very first inference are reported as `cycles_first`.
+/// Timed inferences of each part in each cache state, on the first input. They follow the checksum
+/// inferences. The cycles of the very first inference are reported as `cycles_first`.
 const RUNS: u32 = 100;
 /// Inputs of each part for the checksums. `AMPLITUDES` gives the size of the noise of each one.
 const INPUTS: usize = 5;
@@ -87,8 +91,8 @@ static PARTS: [Part; 6] = [
 
 /// Working memory of nanoglia (graph and execution context of one part at a time). The largest
 /// part, the audio encoder at width 2, needs 30591 B on the PC. The line `part` gives the use on
-/// the board.
-const MEMORY_BYTES: usize = 40 * 1024;
+/// the board. The margin allows a larger model, for example a wider fit.
+const MEMORY_BYTES: usize = 64 * 1024;
 static mut MEMORY: [u8; MEMORY_BYTES] = [0; MEMORY_BYTES];
 
 /// Format and send one line; `?` on it ends the session when the host closes the port.
@@ -132,6 +136,8 @@ async fn main(spawner: Spawner) {
     let mut cp = cortex_m::Peripherals::take().unwrap();
     cp.DCB.enable_trace();
     cp.DWT.enable_cycle_counter();
+    // The instruction cache of the flash is part of what the benchmark compares: `measure` sets it.
+    let cache_at_start = cache_enabled();
     let (device, mut serial) = board::usb_serial(p.USBD, "touchwood benchmark");
     spawner.spawn(usb_task(device).unwrap());
 
@@ -145,22 +151,34 @@ async fn main(spawner: Spawner) {
         }
         board::handle_bootloader_touch(&serial);
         // Ends with Err when the host closes the port: wait for the next connection.
-        let _ = session(&mut serial).await;
+        let _ = session(&mut serial, cache_at_start).await;
     }
 }
 
 /// One measurement pass over the six parts, then wait until the host closes the port.
-async fn session(serial: &mut Serial) -> Result<(), EndpointError> {
+async fn session(serial: &mut Serial, cache_at_start: bool) -> Result<(), EndpointError> {
     // A first line break ends any bytes of an earlier session that the host still holds.
     say!(
         serial,
-        "\r\nbenchmark version=1 board={:016x} clock_hz={CLOCK_HZ} runs={RUNS} memory_bytes={MEMORY_BYTES}\r\n",
-        board::device_id()
+        "\r\nbenchmark version=1 board={:016x} clock_hz={CLOCK_HZ} runs={RUNS} memory_bytes={MEMORY_BYTES} \
+         cache_at_start={}\r\n",
+        board::device_id(),
+        u8::from(cache_at_start)
     )?;
     for part in &PARTS {
-        match measure(serial, part).await {
-            Ok(measurement) => report(serial, part, &measurement).await?,
-            Err(failure) => say!(serial, "error width={} name={} message={failure}\r\n", part.width, part.name)?,
+        for cache in [false, true] {
+            match measure(serial, part, cache).await {
+                Ok(measurement) => report(serial, part, cache, &measurement).await?,
+                // The host closed the port: stop at once.
+                Err(Failure::Disconnected) => return Err(EndpointError::Disabled),
+                Err(failure) => say!(
+                    serial,
+                    "error width={} name={} cache={} message={failure}\r\n",
+                    part.width,
+                    part.name,
+                    cache_name(cache)
+                )?,
+            }
         }
     }
     say!(serial, "end\r\n")?;
@@ -178,6 +196,8 @@ async fn session(serial: &mut Serial) -> Result<(), EndpointError> {
 enum Failure {
     Library(nanoglia::Error),
     Size(&'static str),
+    /// DTR dropped: the host closed the port.
+    Disconnected,
 }
 
 impl From<nanoglia::Error> for Failure {
@@ -191,6 +211,7 @@ impl fmt::Display for Failure {
         match self {
             Failure::Library(error) => write!(f, "{error}"),
             Failure::Size(text) => f.write_str(text),
+            Failure::Disconnected => f.write_str("the host closed the port"),
         }
     }
 }
@@ -218,13 +239,32 @@ struct Measurement {
     operator_cycles: [u32; MAX_OPERATORS],
 }
 
+/// Set the flash instruction cache (`NVMC.ICACHECNF.CACHEEN`).
+fn set_cache(enabled: bool) {
+    embassy_nrf::pac::NVMC.icachecnf().modify(|w| w.set_cacheen(enabled));
+}
+
+fn cache_enabled() -> bool {
+    embassy_nrf::pac::NVMC.icachecnf().read().cacheen()
+}
+
+fn cache_name(enabled: bool) -> &'static str {
+    if enabled {
+        "on"
+    } else {
+        "off"
+    }
+}
+
 /// Load one part into the arena, run it once on each of the `INPUTS` inputs for the checksums, then
-/// `RUNS` times on the first input and time each of these runs.
+/// `RUNS` times on the first input and time each of these runs. The flash instruction cache is
+/// `cache` during all the inferences.
 ///
-/// The arena is built again for each part, so the six parts share the same memory. The timed
-/// region holds `compute` only: the input copy and the checksum are outside. USB interrupts can
-/// still run inside the region and add cycles to the maximum.
-async fn measure(serial: &mut Serial, part: &Part) -> Result<Measurement, Failure> {
+/// The arena is built again for each call, so the parts share the same memory. The timed region
+/// holds `compute` only: the input copy and the checksum are outside. USB interrupts can still run
+/// inside the region and add cycles to the maximum. The function stops with `Disconnected` when the
+/// host lowers DTR.
+async fn measure(serial: &mut Serial, part: &Part, cache: bool) -> Result<Measurement, Failure> {
     // SAFETY: `session` is the only user of `MEMORY`, and it runs one `measure` at a time.
     let arena = Arena::new(unsafe { &mut *core::ptr::addr_of_mut!(MEMORY) });
     let model: &[u8] = &part.model.0;
@@ -265,9 +305,16 @@ async fn measure(serial: &mut Serial, part: &Part) -> Result<Measurement, Failur
         *kernel = graph.kernel_name(i).unwrap_or("?");
     }
 
+    // Set the cache state before the first inference. `cycles_first` is the first inference after the change.
+    set_cache(false);
+    set_cache(cache);
+
     // Checksum pass: one inference on each input. The first one also gives `cycles_first` and the
     // bytes of the output that the report prints.
     for k in 0..INPUTS {
+        if !serial.dtr() {
+            return Err(Failure::Disconnected);
+        }
         fill_input(input, part.seed, k, zero_point);
         // The memory plan reuses the input tensor: write it again before every run.
         ctx.input_mut(0)?.bytes_mut().copy_from_slice(input);
@@ -287,6 +334,9 @@ async fn measure(serial: &mut Serial, part: &Part) -> Result<Measurement, Failur
     // Timed pass: `RUNS` inferences on the first input, written again before each run.
     fill_input(input, part.seed, 0, zero_point);
     for _ in 0..RUNS {
+        if !serial.dtr() {
+            return Err(Failure::Disconnected);
+        }
         ctx.input_mut(0)?.bytes_mut().copy_from_slice(input);
         let start = DWT::cycle_count();
         ctx.compute()?;
@@ -308,11 +358,11 @@ async fn measure(serial: &mut Serial, part: &Part) -> Result<Measurement, Failur
     Ok(measurement)
 }
 
-async fn report(serial: &mut Serial, part: &Part, m: &Measurement) -> Result<(), EndpointError> {
-    let (width, name) = (part.width, part.name);
+async fn report(serial: &mut Serial, part: &Part, cache: bool, m: &Measurement) -> Result<(), EndpointError> {
+    let (width, name, cache) = (part.width, part.name, cache_name(cache));
     say!(
         serial,
-        "part width={width} name={name} tflite_bytes={} input_bytes={} output_bytes={} graph_bytes={} \
+        "part width={width} name={name} cache={cache} tflite_bytes={} input_bytes={} output_bytes={} graph_bytes={} \
          context_bytes={} arena_used={} arena_capacity={} operators={}\r\n",
         m.tflite_bytes,
         m.input_bytes,
@@ -326,7 +376,7 @@ async fn report(serial: &mut Serial, part: &Part, m: &Measurement) -> Result<(),
     let mean_cycles_x100 = m.cycles_total * 100 / u64::from(RUNS);
     say!(
         serial,
-        "time width={width} name={name} runs={RUNS} cycles_min={} cycles_mean={}.{:02} cycles_max={} cycles_first={} \
+        "time width={width} name={name} cache={cache} runs={RUNS} cycles_min={} cycles_mean={}.{:02} cycles_max={} cycles_first={} \
          us_min={} us_mean={} us_max={}\r\n",
         m.cycles_min,
         mean_cycles_x100 / 100,
@@ -340,7 +390,7 @@ async fn report(serial: &mut Serial, part: &Part, m: &Measurement) -> Result<(),
     let shown = m.output_bytes.min(MAX_OUTPUT);
     say!(
         serial,
-        "output width={width} name={name} fnv1a={:08x},{:08x},{:08x},{:08x},{:08x} stable={} hex={}\r\n",
+        "output width={width} name={name} cache={cache} fnv1a={:08x},{:08x},{:08x},{:08x},{:08x} stable={} hex={}\r\n",
         m.checksums[0],
         m.checksums[1],
         m.checksums[2],
@@ -352,7 +402,7 @@ async fn report(serial: &mut Serial, part: &Part, m: &Measurement) -> Result<(),
     for index in 0..m.operators.min(MAX_OPERATORS) {
         say!(
             serial,
-            "operator width={width} name={name} index={index} kernel={} cycles={}\r\n",
+            "operator width={width} name={name} cache={cache} index={index} kernel={} cycles={}\r\n",
             m.kernels[index],
             m.operator_cycles[index]
         )?;

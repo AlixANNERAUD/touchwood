@@ -78,7 +78,7 @@ dir = "{{config_root}}/host"
 run = "uv run python scripts/tp5_gesture.py"
 
 [tasks.benchmark]
-description = "Lab: flash the benchmark firmware, measure the int8 CNN parts at width 1 and 2 on the board, write the report to host/results/board-benchmark (with several boards: BOARD=<chip identifier> or PORT=<port>)"
+description = "Lab: flash the benchmark firmware, measure the int8 CNN parts at width 1 and 2 on the board, write the report to host/results/board-benchmark (with several boards: BOARD=<chip identifier>, recommended; PORT=<port> also works)"
 run = [
   "cd firmware && cargo run --release -p benchmark",
   "cd host && uv run python scripts/board_benchmark.py run",
