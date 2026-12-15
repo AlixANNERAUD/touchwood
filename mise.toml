@@ -83,3 +83,15 @@ run = [
   "cd firmware && cargo run --release -p benchmark",
   "cd host && uv run python scripts/board_benchmark.py run",
 ]
+
+[tasks.emulate]
+description = "Check the Cortex-M4F kernels and count instructions in Unicorn"
+env.UV_PROJECT_ENVIRONMENT = "{{env.HOME}}/.cache/touchwood-scratch/emulation-python"
+run = "uv run --locked --project firmware/emulation/tools python firmware/emulation/tools/run.py"
+
+[tasks.benchmark-direct]
+description = "Flash and measure the benchmark with the direct nine-tap convolution"
+run = [
+  "uv run --no-project --python 3.12 python firmware/emulation/tools/direct.py --flash",
+  "cd host && uv run python scripts/board_benchmark.py run --output results/board-benchmark/direct",
+]

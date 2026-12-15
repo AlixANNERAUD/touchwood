@@ -1,0 +1,33 @@
+[workspace]
+
+[package]
+name = "emulation"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "reference"
+path = "src/reference.rs"
+
+[target.'cfg(target_os = "none")'.dependencies]
+cortex-m = { version = "0.7", features = ["inline-asm", "critical-section-single-core"] }
+cortex-m-rt = "0.7"
+static_cell = "2"
+libm = "0.2"
+
+[dependencies]
+nanoglia = { version = "=0.3.0", default-features = false, features = [
+  "cmsis-nn", "kernels", "op-conv-2d", "op-depthwise-conv-2d", "op-average-pool-2d",
+  "op-reshape", "op-fully-connected", "op-softmax",
+] }
+
+# Match the firmware release profile. Keep the emulator linker script local.
+[profile.release]
+codegen-units = 1
+debug = true
+lto = true
+opt-level = "s"
+
+[profile.release.package.nanoglia-cmsis-nn-sys]
+opt-level = 2

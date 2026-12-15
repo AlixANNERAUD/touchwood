@@ -35,7 +35,20 @@ The firmware measures the three int8 parts of the PyTorch CNN on the board, at w
 
 The six models are in `benchmark/models/width-1` and `benchmark/models/width-2`. They come from one fit: the configuration `ABC-both-time-4x2-cnn` (boards A, B and C, microphone and IMU, time differences, 4 x 2 zones), seed 0, fold 0, at width 1 and at width 2. The float fits are on the cluster in `~/touchwood-int8/results/fits-width-{1,2}/ABC-both-time-4x2-cnn/seed0-fold0`. `host/scripts/export_torch_cnn.py` exported them to int8 with the LiteRT builtin kernels (see `host/README.md`). The size and the time of a part depend on the architecture, not on the values of the weights. The head of a fit with 4 boards (ABCD) has 199 inputs and is 10048 B, 1600 B more than here. The head is small against the encoders, so this changes the time very little.
 
-Size of the image (`cargo build --release -p benchmark`): 194576 B (190.0 KB) of flash, 69764 B (68.1 KB) of static RAM. The six models are 89152 B. A build of the whole workspace links more nanoglia operators (the features of all crates add up) and gives about 205 KB, so build this crate alone, as `mise run benchmark` does.
+Size of the image (`cargo build --release -p benchmark`): 194572 B (190.0 KB) of flash, 69764 B (68.1 KB) of static RAM. The six models are 89152 B. A build of the whole workspace links more nanoglia operators (the features of all crates add up) and gives about 205 KB, so build this crate alone, as `mise run benchmark` does.
+
+### Check the Arm kernels before the lab
+
+From the repository root, run the first command for nanoglia 0.3.0. The second tests the [direct nine-tap convolution](https://github.com/AlixANNERAUD/nanoglia/pull/123) at `26d7017`. Both use the firmware toolchain, `arm-none-eabi-objdump` and the locked Python environment in `emulation/tools`. The runner reads session `20261208_table1_s2` from `host/data/raw` here or in the main checkout. Use `--data` to select another raw data directory.
+
+```sh
+mise run emulate
+mise run emulate --direct
+```
+
+Unicorn runs the Cortex-M4F image with 1 MiB of flash and 256 KiB of RAM. It checks all 30 checksums, the stored self-test and eight labelled windows from board B against the PC references. For 16 more random inputs per part, it compares every output byte, including the first audio layer at both widths. The run fails on a mismatch or if no packed DSP instruction runs in CMSIS-NN.
+
+The first pass reports arena bytes and peak stack use. The second counts instructions for one `compute` call per part on input 0 and for each operator in a separate run. Stack use is the deepest word written in each pass without interrupts. **Instructions are not cycles.** The emulator cannot check flash wait states, cache effects, all alignment faults, sensors, USB or interrupt load.
 
 ### Lab procedure
 
@@ -44,6 +57,12 @@ Everything that needs the PC is done and committed: the models, and `benchmark/m
 ```sh
 mise run benchmark
 BOARD=13623e9c mise run benchmark
+```
+
+For the comparison, flash the direct convolution after the standard benchmark. This task uses a temporary copy of the firmware workspace and writes a separate report in `host/results/board-benchmark/direct`. It accepts the same `BOARD` setting. The direct build uses 768 B more flash and the same static RAM. The default firmware dependencies stay unchanged.
+
+```sh
+mise run benchmark-direct
 ```
 
 Use `BOARD` and not `PORT`. After the flash, the board reboots and gets a new port number, and `BOARD` finds the board again by its chip identifier. The list of the chip identifiers is the output of `(cd firmware && scripts/flash.sh --list)`. The script `scripts/flash.sh` works from the directory `firmware/` only. `PORT` is possible: the script waits until the port exists (within `--wait`, 20 s) before it opens it.
@@ -75,7 +94,7 @@ One line for each item, as `key=value` pairs separated by spaces:
 ### Method
 
 - One `compute` call is one inference. The DWT cycle counter times it. The copy of the input, the checksum and the serial output are outside the timed region.
-- Each part has 5 fixed inputs: noise around the zero point of the input tensor, with amplitudes 8, 16, 32, 64 and 128 (int8 steps). One noise amplitude leaves most encoder outputs at the minimum and would give a weak check. The generator is a xorshift32 (see `fill_input` in `benchmark/src/main.rs` and in `board_benchmark.py`). Both give the same bytes. `tests/test_board_benchmark.py` holds values of the Python generator that were checked against the Rust functions `fill_input` and `fnv1a`, compiled for the PC: they agreed on all 30 inputs (6 parts, 5 inputs). The test itself does not compile Rust code. It compares the Python generator with these stored values, so it does not detect a change of the Rust function alone.
+- Each part has 5 fixed inputs: noise around the zero point of the input tensor, with amplitudes 8, 16, 32, 64 and 128 (int8 steps). One noise amplitude leaves most encoder outputs at the minimum and would give a weak check. The generator is a xorshift32 (see `fill_input` in `benchmark/src/parts.rs` and in `board_benchmark.py`). Both give the same bytes. `tests/test_board_benchmark.py` holds values of the Python generator that were checked against the Rust functions `fill_input` and `fnv1a`, compiled for the PC: they agreed on all 30 inputs (6 parts, 5 inputs). The test itself does not compile Rust code. It compares the Python generator with these stored values, so it does not detect a change of the Rust function alone.
 - The firmware measures each part twice, first with the flash instruction cache off, then on. It sets the cache with `NVMC.ICACHECNF.CACHEEN`. The register is 0 after a reset, and no library code in this firmware sets it. `gesture/README.md` states that the Arduino bootloader leaves the cache on. The benchmark does not rely on this: it sets the state for each measurement and prints the state at the start (`cache_at_start`). The comparison also shows what the earlier `gesture` figure of 53.4 ms (cache state not recorded) would be in each state.
 - For each cache state, the checksum pass runs each input once. Then the first input runs 100 times: these runs give the minimum, mean and maximum. The cycles of the very first inference after the change of cache state are `cycles_first`. They are not part of the statistics, and the firmware does not prove that this inference starts with an empty cache.
 - The interrupts (USB, timer) stay on. An interrupt inside the timed region adds its cycles to that run, so the maximum can be higher than the minimum. Use the minimum for the cost of the kernels and the mean for the cost in service.
