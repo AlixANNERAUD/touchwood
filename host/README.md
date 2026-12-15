@@ -14,11 +14,13 @@ uv run pytest -q            # tests on simulated boards (no hardware)
 | `src/touchwood/protocol.py` | Decoder for the `acquisition` firmware frames (resynchronises on garbage) |
 | `src/touchwood/sync.py` | Board time synchronisation from USB start-of-frame packets and lower-envelope host-time alignment |
 | `src/touchwood/taps.py` | Energy-based tap onset detection, sample-level onset picking, windowing, and matching of the same taps seen by one to three boards |
+| `src/touchwood/live.py` | Live tap detection from the streams of the boards: stream buffers, detector with the 40 dB microphone gate, onset picker, windows, features, and the replay of recorded takes |
 | `src/touchwood/dataset.py` | Recordings and continuous-take labels → audio and IMU tap dataset, points → zones (`merge_points`), synthetic stand-in, and `prepare()` |
 | `scripts/label_sequence.py` | Assign labels and refined onsets to taps in a continuous take |
 | `scripts/gate_analysis.py` | Measure the false and missed taps of the energy detector and of microphone + IMU gates |
 | `src/touchwood/model.py` | Shared encoders + fusion head (small int8 operator set), branch dropout, export helpers |
 | `src/touchwood/export.py` | int8 TFLite conversion, operator set check against nanoglia, and a runner on the PC for int8 models |
+| `scripts/live_demo.py` | Live demonstration: trains the rf on session 2, adapts to a new mounting, and shows the zone of each tap in a window (see "Live demonstration") |
 | `scripts/record.py` | Guided recording from one to three boards at once: random order of points (`--points`) or zones (`--zones`), tap counting, quality checks, session log (`takes.csv`) |
 | `scripts/sync_check.py` | Prints the fit residuals of the synchronisation of a take and the time difference of each tap between two boards (validation procedure in the docstring) |
 | `scripts/board_layout.py` | Geometric score and search of the board positions under the table |
@@ -34,7 +36,7 @@ uv run pytest -q            # tests on simulated boards (no hardware)
 | `results/` | Model sweep results of each recording session, with the figures |
 | `RESULTS.md` | Measured results of all experiments on sessions 1 and 2: models, CNN, double tap, position of the errors, dead band, rejection and transfer on another session |
 | `scripts/tflite_ops.py` | List the operators and shapes of `.tflite` files |
-| `tests/` | `pytest` tests of the decoder and of the synchronisation, on simulated boards |
+| `tests/` | `pytest` tests of the decoder and of the synchronisation, on simulated boards. `tests/test_live.py` also replays session 2 (see "Live demonstration") |
 | `notebooks/01_feasibility.ipynb` | Week-1 go / no-go: tap segmentation, plots, k-nearest neighbours (k-NN) / random forest per zone |
 | `notebooks/02_training.ipynb` | Joint training of the fusion model, ablations, frozen versus unfrozen calibration, int8 export of the three parts |
 
@@ -98,6 +100,76 @@ Check the guided pair count. Only complete pairs from `tap_pair` contribute
 to double-tap accuracy.
 If the guided count is zero, only labelled passes can supply pairs.
 `session_three.csv` gives the counts and accuracies for each seed.
+
+## Live demonstration
+
+`scripts/live_demo.py` shows the zone of each tap on the 4 x 2 grid in a window, with the boards at their positions, and a log in the terminal. The boards run the `acquisition` firmware. The program reads their serial ports, detects each tap, computes the features and classifies the zone with a random forest (rf). Measurements are in `RESULTS.md`, section "Live demonstration".
+
+How it works:
+
+- The rf is the rf of the sweep. It trains on the knuckle taps of session 2 (`20261208_table1_s2`, 1665 taps with boards A, B and C) with both sensors, the time differences and 4 x 2 zones. The features use the mean and the standard deviation of session 2 (the method `standardise` of `scripts/session_transfer.py`).
+- A new mounting is a new domain. The program standardises the features of each tap with the statistics of the taps before it, so that the model does not depend on the gain of the new boards. The first taps give the first statistics. Then every tap updates the statistics, with no confidence gate (see "Online update of the statistics" in `RESULTS.md`).
+- `--calibration K` starts the statistics from 8 K taps that the operator makes on known zones. `--refit` also adds these taps to the training taps with weight 10 and fits the models again.
+- The model file holds one rf for each subset of two or more boards. A board that drops does not stop the demonstration: the model of the remaining boards classifies the taps.
+- The window shows the single-tap zone at once. If a second tap comes less than 0.6 s after it, the window shows the double-tap zone (the mean of the two class probabilities). The shade of each zone follows its probability. The log gives the confidence and the latency of each tap.
+
+### Before the session (no boards needed)
+
+Run these commands from `host/`. The model file is `data/live/model_ABC.joblib` (about 36 MB, ignored by git).
+
+```sh
+uv sync --extra cpu
+uv run python scripts/live_demo.py --train --data data/raw --boards ABC          # about 2 min with the hyperparameter selection
+uv run python scripts/live_demo.py --train --data data/raw --boards ABCD         # model for four boards, several minutes
+uv run python scripts/live_demo.py --boards ABC --replay data/raw/20261208_table1_s2/*sequence_pass7*.npz    # rehearsal
+```
+
+`--train` needs session 2 in `data/raw`. `--no-selection` skips the selection of the hyperparameters and trains in about 30 s. `--minimum-boards 3` trains only the model of all boards.
+
+The replay feeds the recorded take to the same code as the serial ports, at real-time speed. It opens the window, and it prints the accuracy against the labels at the end. Add `--replay-start S` and `--replay-seconds S` to play a part of the take, `--replay-fast` to play it without waiting, and `--no-display` for the terminal only. The takes of a pass visit the table row by row, so the statistics of the first taps come from one part of the table and the accuracy is low at the start. Use the guided takes (`*_p??_??_*.npz`, random order) with `--warmup-taps 64` for a closer test. To test on takes that the model has not seen, train with `--exclude-take sequence_pass7` (a regular expression on the take label) and replay these takes.
+
+### At the table
+
+1. Fix the boards under the table as in `DATASET.md`, section 2: A (30, 70), B (140, 60), C (50, 10) and D (110, 10), the same orientation, rigid fixing, cables taped. Plug all boards into the same USB bus (same hub, or all into ports of the computer). Close every other program that uses the ports (`record.py`, a notebook).
+2. List the ports: `ls -l /dev/serial/by-id/`. Each board has one name that ends with its chip identifier. The boards are borrowed and can change between sessions, so find which board is at which position: run `uv run python scripts/identify_boards.py`, tap hard three times right above one board, and read the chip identifier of the loudest board. Repeat for each board. Put a sticker with the letter on each board.
+3. Set the port variables:
+
+   ```sh
+   ID=/dev/serial/by-id/usb-touchwood_touchwood_acquisition
+   PORTS=A=${ID}_<chip of A>-if00,B=${ID}_<chip of B>-if00,C=${ID}_<chip of C>-if00
+   ```
+
+4. Start the demonstration with the calibration:
+
+   ```sh
+   uv run python scripts/live_demo.py --boards ABC --calibration 8 --refit --ports $PORTS --csv data/live/session.csv
+   ```
+
+   Use `--boards ABCD` with the four ports and the model of four boards. The program prints the info frame of each board. Check that each board shows `imu_fs` greater than 0 (a board without IMU gives no usable tap). The first 2 s of a stream are for the start of the detector. Do not tap during this time.
+5. Calibration. The window shows a blue dashed border on one zone and the line "Calibration n / 64". Tap near the centre of that zone with a knuckle, and move your knuckle a few centimetres between two taps. If one board did not hear the tap, the program says so and waits for the tap again. Type `u` and Enter in the terminal to remove the last calibration tap. After the 64th tap, the program fits the models again (about 40 s with three boards, about 2 min with four) and starts the demonstration.
+6. Demonstration. Tap one zone, or double tap it. Tap on the zone, not close to a border between two zones: the system finds the tap within about 10 cm, and a tap that is 5 cm from a border often goes to the other zone (see "Dead band between the zones" in `RESULTS.md`). Tap in many places: the statistics follow the taps. If you tap only in one zone for a long time, the statistics follow this zone and the accuracy decreases. Without `--calibration`, the first 8 taps (`--warmup-taps`) are not classified: spread them over all zones.
+7. Stop with `q` and Enter, with Ctrl-C, or by closing the window.
+
+Terminal commands: `q` stop, `u` remove the last calibration tap, `r` restart the statistics (the next 8 taps are not classified), `s` print the counters of the detector and the state of the boards.
+
+The log shows, for each tap, the zone, the confidence, the boards that the model used, and the latency in three parts: the wait for the data that the windows need (the IMU window is 100 ms long, so the wait is about 110 ms), the processing of the detector, and the classification. `--csv` writes the same values to a file. Keep the log and the file of the session.
+
+### When a board drops
+
+- The disc of the board in the window turns red and the log says `board C: lost`. After 1 s without data, the detector leaves the board out. The model of the remaining boards classifies the next taps, and the log shows which boards it used. Two boards give about 2 points less than three (see "Board count with the dead band" in `RESULTS.md`). The statistics of the remaining boards continue.
+- The program opens the port of a lost board again every 3 s. When the board is back, the log says `board C: back`. The board starts a new stream and takes part again after 2 s.
+- If the board does not come back, check its cable and the hub, unplug it and plug it in again. The port name does not change (`/dev/serial/by-id/`). If a board restarts by itself, it also comes back.
+- With fewer than two boards, the window shows no result. Check the cables. If the program stops, start it again. The calibration is lost: calibrate again.
+- `ignored: heard by ...` in the log means that a tap lacked the features of two boards. Check the fixing of the board that does not hear.
+- `warning: no shared clock from the sync frames` means that the boards are not on the same USB bus, or that the firmware is old. The time differences then use the host arrival time and the accuracy is much lower. Follow "Check the synchronisation" in `DATASET.md`.
+- If the window freezes, the terminal log still works. Close the window and start again with `--no-display`.
+
+### Limits
+
+- The classifier is the rf. The CNN needs the training on the cluster and is not part of the demonstration.
+- A tap that is less than 0.25 s after another tap is lost (the refractory period of the detector). Objects that are put down on the table can give false taps (18 in 60 s in the take `noise_objects` of session 2). Speech gives none.
+- The program reads the boards through `BoardReader` of `scripts/record.py`. A slow laptop can lose audio blocks: the program then empties the buffers of the board (log line `gap in the block numbers`).
+- No real board ran this program when it was written. The serial reading, the loss of a board and the window were tested with simulated boards and with replays of session 2 only.
 
 ## Compare and export the tap CNN
 

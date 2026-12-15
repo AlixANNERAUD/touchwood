@@ -583,6 +583,58 @@ Experiment `scripts/gate_analysis.py`: the energy detector of the recordings (`d
 
 Limits: the labeller accepts a tap only at microphone levels of at least 25 to 40 dB. A weak tap, and a strong tap on the shared clock (session 2), also need an IMU level of at least 12 dB on one board. A real tap below these levels has no label, so the missed taps of these gates are biased low. The microphone reference is the median of the whole take, which a device cannot compute while it records.
 
+## Live demonstration
+
+`scripts/live_demo.py` and `src/touchwood/live.py` run the detection, the features and the classification on the stream of the boards (procedure in `README.md`). The measurements below use a replay of recorded takes of session 2 through the same code, with boards A, B and C. No real board ran the program.
+
+Differences to the offline pipeline:
+
+- The detector is the energy detector of "Tap detection", with the 40 dB microphone gate. The gate applies before the refractory period of 0.25 s, and the median floors come from the last 10 s instead of the whole take. The offline measurement applies the gate after the refractory period.
+- The onset of each board is the sample-level pick of `taps.pick_onset`, in a window of 6 ms around the centre of the event on the shared clock, as `scripts/label_sequence.py` does. The centre comes from the live detection, not from the labeller.
+- The clocks are fitted on the newest 12 s of each board. The offline loader fits the whole take.
+
+Live path against offline path on the same takes (the whole of pass 3 and of pass 5, boards ABC). The offline taps are the labelled taps that `load_recordings` returns. Each live tap belongs to the labelled tap with the nearest onset on board A, if it is less than 30 ms away:
+
+| Measure | Pass 3 | Pass 5 |
+|---|---|---|
+| Labelled taps found by the live path | 252 of 256 (98.4 %) | 251 of 253 (99.2 %) |
+| Live taps without a label | 6 | 3 |
+| Onsets identical to 0.01 sample (A / B / C) | 85.3 / 92.1 / 91.7 % | 87.3 / 92.0 / 92.4 % |
+| Onsets within 1 sample, 0.0625 ms (A / B / C) | 96.8 / 99.2 / 98.4 % | 98.4 / 98.8 / 98.4 % |
+| Microphone features identical | 96.8 % | 95.9 % |
+| IMU features identical (756 and 753 windows) | 95.2 % | 95.0 % |
+| Time differences, median error (B-A / C-A) | 0.4 / 0.3 us | 0.2 / 0.2 us |
+| Time differences, 95th percentile of the error | 26 / 19 us | 29 / 25 us |
+| Time differences, largest error | 4.4 / 0.7 ms | 10.1 / 1.8 ms |
+
+- When the rounded onset is the same, the window, the microphone features and the IMU window are the same to the last bit (`tests/test_live.py`). Features differ only when the onset moves by one sample or more.
+- The largest onset differences are 60 to 240 samples (4 to 15 ms). They come from taps where the centre of the live event is not the centre of the labeller and the picker finds another crossing. They are 1 to 2 % of the taps.
+- The live taps without a label are real impacts that the labeller leaves out: the setup taps before the tapping period and the slips of the operator.
+- All live taps used the shared clock (`sync_frames`) and the three boards.
+
+Accuracy of the replay against the accuracy of the offline taps. The model is the rf of session 2 without pass 3 (`--no-selection`, boards ABC). Both start from the statistics of 64 taps of pass 5 (8 in each zone, random order) and continue with the running statistics. The offline reference runs the same classifier code on the offline features of the same 116 labelled taps (20 s to 120 s of pass 3):
+
+| Path | Single | Double |
+|---|---|---|
+| Offline taps | 62.4 % | not measured |
+| Replay | 63.8 % (116 taps) | 64.9 % |
+
+- The replay finds 99.1 % of the labelled taps of this part. The difference to the offline path is +1.4 points, within the noise of 116 taps.
+- The accuracy is low for both paths. The takes of a pass visit the table row by row, so the running statistics follow the row of the table (see "Online update of the statistics"). This is not the order of a demonstration.
+- Guided takes in random order of the points, with the model that was trained without them (`--exclude-take '^p\d+_\d+$'`, `--no-selection`), statistics from the first 64 taps (`--warmup-taps 64`): 76.4 % single-tap accuracy on 165 taps. The engine starts again at each take and needs 2 s of audio, so it uses the part of each take after this time. These takes are about 1 s apart, so they give almost no double tap.
+- With boards ABCD the replay of 60 s of pass 7 runs without error. The model of this check was trained on pass 7 and its accuracy is not a result.
+
+Latency of a tap, from the host arrival of the block that holds the onset to the end of the classification:
+
+| Replay | Median | 95th percentile | Largest |
+|---|---|---|---|
+| Without wait (`--replay-fast`), 109 taps | 131 ms | 135 ms | 143 ms |
+| Real-time speed, 43 taps | 150 ms | 169 ms | 184 ms |
+
+The wait for the data of the windows is 112 ms (median). The IMU window needs 100 samples after the onset. The processing of the detector is 3 to 4 ms and the classification is 15 ms (rf with 200 trees on one thread). The replay of a take with three boards runs at 0.08 times real time on one thread of the development machine.
+
+Noise takes of session 2: the silence takes and the speech take give no tap. The take with objects that are put down and moved gives 18 taps in 60 s.
+
 ## Conclusions
 
 - Use the 4 x 2 grid with double taps, three boards and time differences. Two boards (for example AB) are possible, with about 2 points less.
