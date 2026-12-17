@@ -1,0 +1,107 @@
+
+benchmark version=1 board=0bacce901d24d6ec clock_hz=64000000 runs=100 memory_bytes=65536 cache_at_start=1
+part width=1 name=audio_encoder cache=off tflite_bytes=20528 input_bytes=800 output_bytes=32 graph_bytes=3488 context_bytes=12928 arena_used=16424 arena_capacity=65536 operators=10
+time width=1 name=audio_encoder cache=off runs=100 cycles_min=5642750 cycles_mean=5642750.00 cycles_max=5642750 cycles_first=5642756 us_min=88167.96 us_mean=88167.96 us_max=88167.96
+output width=1 name=audio_encoder cache=off fnv1a=bd6c5392,42fc604f,6cd4b16d,f9b0a9eb,22f43a02 stable=1 hex=88808e808080808080808d808080808080808087808180808080808084808280
+operator width=1 name=audio_encoder cache=off index=0 kernel=cmsis-nn/depthwise_conv2d_s8 cycles=955508
+operator width=1 name=audio_encoder cache=off index=1 kernel=cmsis-nn/conv2d_s8 cycles=2356180
+operator width=1 name=audio_encoder cache=off index=2 kernel=cmsis-nn/depthwise_conv2d_s8 cycles=929673
+operator width=1 name=audio_encoder cache=off index=3 kernel=cmsis-nn/average_pool2d_s8 cycles=167486
+operator width=1 name=audio_encoder cache=off index=4 kernel=cmsis-nn/conv2d_s8 cycles=457649
+operator width=1 name=audio_encoder cache=off index=5 kernel=cmsis-nn/depthwise_conv2d_s8 cycles=445001
+operator width=1 name=audio_encoder cache=off index=6 kernel=cmsis-nn/average_pool2d_s8 cycles=80836
+operator width=1 name=audio_encoder cache=off index=7 kernel=cmsis-nn/conv2d_s8 cycles=224641
+operator width=1 name=audio_encoder cache=off index=8 kernel=cmsis-nn/average_pool2d_s8 cycles=24543
+operator width=1 name=audio_encoder cache=off index=9 kernel=rust/reshape cycles=988
+part width=1 name=audio_encoder cache=on tflite_bytes=20528 input_bytes=800 output_bytes=32 graph_bytes=3488 context_bytes=12928 arena_used=16424 arena_capacity=65536 operators=10
+time width=1 name=audio_encoder cache=on runs=100 cycles_min=4589992 cycles_mean=4589992.00 cycles_max=4589992 cycles_first=4590000 us_min=71718.62 us_mean=71718.62 us_max=71718.62
+output width=1 name=audio_encoder cache=on fnv1a=bd6c5392,42fc604f,6cd4b16d,f9b0a9eb,22f43a02 stable=1 hex=88808e808080808080808d808080808080808087808180808080808084808280
+operator width=1 name=audio_encoder cache=on index=0 kernel=cmsis-nn/depthwise_conv2d_s8 cycles=783977
+operator width=1 name=audio_encoder cache=on index=1 kernel=cmsis-nn/conv2d_s8 cycles=1908708
+operator width=1 name=audio_encoder cache=on index=2 kernel=cmsis-nn/depthwise_conv2d_s8 cycles=772571
+operator width=1 name=audio_encoder cache=on index=3 kernel=cmsis-nn/average_pool2d_s8 cycles=118736
+operator width=1 name=audio_encoder cache=on index=4 kernel=cmsis-nn/conv2d_s8 cycles=376410
+operator width=1 name=audio_encoder cache=on index=5 kernel=cmsis-nn/depthwise_conv2d_s8 cycles=370949
+operator width=1 name=audio_encoder cache=on index=6 kernel=cmsis-nn/average_pool2d_s8 cycles=57536
+operator width=1 name=audio_encoder cache=on index=7 kernel=cmsis-nn/conv2d_s8 cycles=184202
+operator width=1 name=audio_encoder cache=on index=8 kernel=cmsis-nn/average_pool2d_s8 cycles=15490
+operator width=1 name=audio_encoder cache=on index=9 kernel=rust/reshape cycles=778
+part width=1 name=imu_encoder cache=off tflite_bytes=6360 input_bytes=600 output_bytes=16 graph_bytes=1056 context_bytes=2592 arena_used=3656 arena_capacity=65536 operators=4
+time width=1 name=imu_encoder cache=off runs=100 cycles_min=695999 cycles_mean=695999.00 cycles_max=695999 cycles_first=696005 us_min=10874.98 us_mean=10874.98 us_max=10874.98
+output width=1 name=imu_encoder cache=off fnv1a=45f9fbc1,1f9dd2a6,04837fef,261d5976,fdf3ef29 stable=1 hex=8080e9f89f808078cd8274807f8080c2
+operator width=1 name=imu_encoder cache=off index=0 kernel=cmsis-nn/conv2d_s8 cycles=370459
+operator width=1 name=imu_encoder cache=off index=1 kernel=cmsis-nn/conv2d_s8 cycles=311248
+operator width=1 name=imu_encoder cache=off index=2 kernel=cmsis-nn/average_pool2d_s8 cycles=13182
+operator width=1 name=imu_encoder cache=off index=3 kernel=rust/reshape cycles=959
+part width=1 name=imu_encoder cache=on tflite_bytes=6360 input_bytes=600 output_bytes=16 graph_bytes=1056 context_bytes=2592 arena_used=3656 arena_capacity=65536 operators=4
+time width=1 name=imu_encoder cache=on runs=100 cycles_min=571609 cycles_mean=571611.97 cycles_max=571612 cycles_first=571620 us_min=8931.39 us_mean=8931.43 us_max=8931.43
+output width=1 name=imu_encoder cache=on fnv1a=45f9fbc1,1f9dd2a6,04837fef,261d5976,fdf3ef29 stable=1 hex=8080e9f89f808078cd8274807f8080c2
+operator width=1 name=imu_encoder cache=on index=0 kernel=cmsis-nn/conv2d_s8 cycles=309946
+operator width=1 name=imu_encoder cache=on index=1 kernel=cmsis-nn/conv2d_s8 cycles=251999
+operator width=1 name=imu_encoder cache=on index=2 kernel=cmsis-nn/average_pool2d_s8 cycles=8521
+operator width=1 name=imu_encoder cache=on index=3 kernel=rust/reshape cycles=760
+part width=1 name=head cache=off tflite_bytes=8448 input_bytes=149 output_bytes=8 graph_bytes=1008 context_bytes=192 arena_used=1208 arena_capacity=65536 operators=3
+time width=1 name=head cache=off runs=100 cycles_min=36277 cycles_mean=36277.00 cycles_max=36277 cycles_first=36283 us_min=566.82 us_mean=566.82 us_max=566.82
+output width=1 name=head cache=off fnv1a=ff1c8562,663eac77,9346288a,9055da15,d22cdbd5 stable=1 hex=848382818de7fc85
+operator width=1 name=head cache=off index=0 kernel=cmsis-nn/fully_connected_s8 cycles=26046
+operator width=1 name=head cache=off index=1 kernel=cmsis-nn/fully_connected_s8 cycles=3622
+operator width=1 name=head cache=off index=2 kernel=cmsis-nn/softmax_s8 cycles=6476
+part width=1 name=head cache=on tflite_bytes=8448 input_bytes=149 output_bytes=8 graph_bytes=1008 context_bytes=192 arena_used=1208 arena_capacity=65536 operators=3
+time width=1 name=head cache=on runs=100 cycles_min=31000 cycles_mean=31000.00 cycles_max=31000 cycles_first=31008 us_min=484.37 us_mean=484.37 us_max=484.37
+output width=1 name=head cache=on fnv1a=ff1c8562,663eac77,9346288a,9055da15,d22cdbd5 stable=1 hex=848382818de7fc85
+operator width=1 name=head cache=on index=0 kernel=cmsis-nn/fully_connected_s8 cycles=21849
+operator width=1 name=head cache=on index=1 kernel=cmsis-nn/fully_connected_s8 cycles=3069
+operator width=1 name=head cache=on index=2 kernel=cmsis-nn/softmax_s8 cycles=5736
+part width=2 name=audio_encoder cache=off tflite_bytes=36800 input_bytes=800 output_bytes=32 graph_bytes=4640 context_bytes=25856 arena_used=30504 arena_capacity=65536 operators=10
+time width=2 name=audio_encoder cache=off runs=100 cycles_min=14670722 cycles_mean=14670722.00 cycles_max=14670722 cycles_first=14670728 us_min=229230.03 us_mean=229230.03 us_max=229230.03
+output width=2 name=audio_encoder cache=off fnv1a=955cf6f6,a8ec521c,ba1f5771,f4907468,43e7b538 stable=1 hex=85838180808480858080818a8080808080808780808080828081808080808080
+operator width=2 name=audio_encoder cache=off index=0 kernel=cmsis-nn/depthwise_conv2d_s8 cycles=1844132
+operator width=2 name=audio_encoder cache=off index=1 kernel=cmsis-nn/conv2d_s8 cycles=7916504
+operator width=2 name=audio_encoder cache=off index=2 kernel=cmsis-nn/depthwise_conv2d_s8 cycles=1746825
+operator width=2 name=audio_encoder cache=off index=3 kernel=cmsis-nn/average_pool2d_s8 cycles=321086
+operator width=2 name=audio_encoder cache=off index=4 kernel=cmsis-nn/conv2d_s8 cycles=1466369
+operator width=2 name=audio_encoder cache=off index=5 kernel=cmsis-nn/depthwise_conv2d_s8 cycles=835081
+operator width=2 name=audio_encoder cache=off index=6 kernel=cmsis-nn/average_pool2d_s8 cycles=154436
+operator width=2 name=audio_encoder cache=off index=7 kernel=cmsis-nn/conv2d_s8 cycles=360513
+operator width=2 name=audio_encoder cache=off index=8 kernel=cmsis-nn/average_pool2d_s8 cycles=24543
+operator width=2 name=audio_encoder cache=off index=9 kernel=rust/reshape cycles=988
+part width=2 name=audio_encoder cache=on tflite_bytes=36800 input_bytes=800 output_bytes=32 graph_bytes=4640 context_bytes=25856 arena_used=30504 arena_capacity=65536 operators=10
+time width=2 name=audio_encoder cache=on runs=100 cycles_min=11870546 cycles_mean=11870546.00 cycles_max=11870546 cycles_first=11870554 us_min=185477.28 us_mean=185477.28 us_max=185477.28
+output width=2 name=audio_encoder cache=on fnv1a=955cf6f6,a8ec521c,ba1f5771,f4907468,43e7b538 stable=1 hex=85838180808480858080818a8080808080808780808080828081808080808080
+operator width=2 name=audio_encoder cache=on index=0 kernel=cmsis-nn/depthwise_conv2d_s8 cycles=1511033
+operator width=2 name=audio_encoder cache=on index=1 kernel=cmsis-nn/conv2d_s8 cycles=6360846
+operator width=2 name=audio_encoder cache=on index=2 kernel=cmsis-nn/depthwise_conv2d_s8 cycles=1451483
+operator width=2 name=audio_encoder cache=on index=3 kernel=cmsis-nn/average_pool2d_s8 cycles=226448
+operator width=2 name=audio_encoder cache=on index=4 kernel=cmsis-nn/conv2d_s8 cycles=1203626
+operator width=2 name=audio_encoder cache=on index=5 kernel=cmsis-nn/depthwise_conv2d_s8 cycles=696261
+operator width=2 name=audio_encoder cache=on index=6 kernel=cmsis-nn/average_pool2d_s8 cycles=109248
+operator width=2 name=audio_encoder cache=on index=7 kernel=cmsis-nn/conv2d_s8 cycles=294698
+operator width=2 name=audio_encoder cache=on index=8 kernel=cmsis-nn/average_pool2d_s8 cycles=15490
+operator width=2 name=audio_encoder cache=on index=9 kernel=rust/reshape cycles=778
+part width=2 name=imu_encoder cache=off tflite_bytes=8568 input_bytes=600 output_bytes=16 graph_bytes=1184 context_bytes=4448 arena_used=5640 arena_capacity=65536 operators=4
+time width=2 name=imu_encoder cache=off runs=100 cycles_min=1180316 cycles_mean=1180316.00 cycles_max=1180316 cycles_first=1180322 us_min=18442.43 us_mean=18442.43 us_max=18442.43
+output width=2 name=imu_encoder cache=off fnv1a=aa9e87f2,335d6325,76d8e5e8,cff54bd3,420fca12 stable=1 hex=78a380c711f50a8080cb808080a0fe80
+operator width=2 name=imu_encoder cache=off index=0 kernel=cmsis-nn/conv2d_s8 cycles=632827
+operator width=2 name=imu_encoder cache=off index=1 kernel=cmsis-nn/conv2d_s8 cycles=533198
+operator width=2 name=imu_encoder cache=off index=2 kernel=cmsis-nn/average_pool2d_s8 cycles=13181
+operator width=2 name=imu_encoder cache=off index=3 kernel=rust/reshape cycles=959
+part width=2 name=imu_encoder cache=on tflite_bytes=8568 input_bytes=600 output_bytes=16 graph_bytes=1184 context_bytes=4448 arena_used=5640 arena_capacity=65536 operators=4
+time width=2 name=imu_encoder cache=on runs=100 cycles_min=966699 cycles_mean=966701.97 cycles_max=966702 cycles_first=966710 us_min=15104.67 us_mean=15104.71 us_max=15104.71
+output width=2 name=imu_encoder cache=on fnv1a=aa9e87f2,335d6325,76d8e5e8,cff54bd3,420fca12 stable=1 hex=78a380c711f50a8080cb808080a0fe80
+operator width=2 name=imu_encoder cache=on index=0 kernel=cmsis-nn/conv2d_s8 cycles=530122
+operator width=2 name=imu_encoder cache=on index=1 kernel=cmsis-nn/conv2d_s8 cycles=426914
+operator width=2 name=imu_encoder cache=on index=2 kernel=cmsis-nn/average_pool2d_s8 cycles=8520
+operator width=2 name=imu_encoder cache=on index=3 kernel=rust/reshape cycles=760
+part width=2 name=head cache=off tflite_bytes=8448 input_bytes=149 output_bytes=8 graph_bytes=1008 context_bytes=192 arena_used=1208 arena_capacity=65536 operators=3
+time width=2 name=head cache=off runs=100 cycles_min=36221 cycles_mean=36221.00 cycles_max=36221 cycles_first=36227 us_min=565.95 us_mean=565.95 us_max=565.95
+output width=2 name=head cache=off fnv1a=686e9639,dec93904,30e9d969,e3172979,9346288a stable=1 hex=ae978d90a6ce9793
+operator width=2 name=head cache=off index=0 kernel=cmsis-nn/fully_connected_s8 cycles=26046
+operator width=2 name=head cache=off index=1 kernel=cmsis-nn/fully_connected_s8 cycles=3622
+operator width=2 name=head cache=off index=2 kernel=cmsis-nn/softmax_s8 cycles=6420
+part width=2 name=head cache=on tflite_bytes=8448 input_bytes=149 output_bytes=8 graph_bytes=1008 context_bytes=192 arena_used=1208 arena_capacity=65536 operators=3
+time width=2 name=head cache=on runs=100 cycles_min=30937 cycles_mean=30937.00 cycles_max=30937 cycles_first=30945 us_min=483.39 us_mean=483.39 us_max=483.39
+output width=2 name=head cache=on fnv1a=686e9639,dec93904,30e9d969,e3172979,9346288a stable=1 hex=ae978d90a6ce9793
+operator width=2 name=head cache=on index=0 kernel=cmsis-nn/fully_connected_s8 cycles=21849
+operator width=2 name=head cache=on index=1 kernel=cmsis-nn/fully_connected_s8 cycles=3069
+operator width=2 name=head cache=on index=2 kernel=cmsis-nn/softmax_s8 cycles=5673
+end
