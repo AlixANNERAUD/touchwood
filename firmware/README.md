@@ -39,7 +39,7 @@ Size of the image (`cargo build --release -p benchmark`): 194572 B (190.0 KB) of
 
 ### Check the Arm kernels before the lab
 
-From the repository root, run the first command for nanoglia 0.3.0. The second tests the [direct nine-tap convolution](https://github.com/AlixANNERAUD/nanoglia/pull/123) at `26d7017`. Both use the firmware toolchain, `arm-none-eabi-objdump` and the locked Python environment in `emulation/tools`. The runner reads session `20261208_table1_s2` from `host/data/raw` here or in the main checkout. Use `--data` to select another raw data directory.
+From the repository root, run the first command for nanoglia 0.3.0. The second tests the [direct nine-tap convolution](https://github.com/AlixANNERAUD/nanoglia/pull/123) at `26d7017`. That pull request is closed without a merge; the branch `speed-up-nine-tap-depthwise` and the commit stay available. Both use the firmware toolchain, `arm-none-eabi-objdump` and the locked Python environment in `emulation/tools`. The runner reads session `20261208_table1_s2` from `host/data/raw` here or in the main checkout. This session is not in the repository: copy it from the cluster backup before the first run. Use `--data` to select another raw data directory.
 
 ```sh
 mise run emulate
@@ -59,7 +59,7 @@ mise run benchmark
 BOARD=13623e9c mise run benchmark
 ```
 
-For the comparison, flash the direct convolution after the standard benchmark. This task uses a temporary copy of the firmware workspace and writes a separate report in `host/results/board-benchmark/direct`. It accepts the same `BOARD` setting. The direct build uses 768 B more flash and the same static RAM. The default firmware dependencies stay unchanged.
+For the comparison, flash the direct convolution after the standard benchmark. This task uses a temporary copy of the firmware workspace and writes a separate report in `host/results/board-benchmark/direct`. It accepts the same `BOARD` setting. The direct build uses 768 B more flash and the same static RAM. The default firmware dependencies stay unchanged. The first run needs network access: it downloads Python 3.12 if it is missing and the nanoglia commit `26d7017`.
 
 ```sh
 mise run benchmark-direct
