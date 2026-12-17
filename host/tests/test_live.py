@@ -406,6 +406,17 @@ def test_the_calibration_asks_each_zone_the_same_number_of_times_in_random_order
     assert len(calibration.entries) == 0
 
 
+def test_the_sequential_calibration_asks_zone_after_zone(demonstration):
+    calibration = demonstration.Calibration(4, sequential=True)
+    assert calibration.targets == [zone for zone in range(8) for _ in range(4)]
+    assert demonstration.parse_arguments(
+        ["--ports", "A=x", "--calibration", "4", "--sequential-calibration"]
+    ).sequential_calibration
+    with pytest.raises(SystemExit):
+        demonstration.parse_arguments(["--ports", "A=x", "--sequential-calibration"])
+    assert not demonstration.parse_arguments(["--ports", "A=x"]).sequential_calibration
+
+
 def test_the_calibration_gives_the_first_statistics_and_may_fit_again_with_weight_10(demonstration, monkeypatch):
     model = small_model(demonstration)
     classifier = demonstration.Classifier(model, warmup=8)

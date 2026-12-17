@@ -492,11 +492,20 @@ class Classifier:
 
 
 class Calibration:
-    """The prompts of the calibration: each zone `shots` times, in random order."""
+    """The prompts of the calibration: each zone `shots` times, in random order, or zone after zone.
 
-    def __init__(self, shots: int, rng: random.Random | None = None):
+    With `sequential`, the operator taps zone 0 `shots` times, then zone 1, and so on.
+    The calibration statistics come from all the calibration taps at the end, so the order does not change them.
+    The fit after the calibration (`refit`) reads the taps in their order, so its random forests can differ.
+    An early end (`finish`) with `sequential` keeps only the first zones: the statistics then miss the other zones.
+    """
+
+    def __init__(self, shots: int, rng: random.Random | None = None, sequential: bool = False):
         rng = rng or random.Random()
-        self.targets = [zone for _ in range(shots) for zone in rng.sample(range(N_ZONES), N_ZONES)]
+        if sequential:
+            self.targets = [zone for zone in range(N_ZONES) for _ in range(shots)]
+        else:
+            self.targets = [zone for _ in range(shots) for zone in rng.sample(range(N_ZONES), N_ZONES)]
         self.entries: list[tuple[int, dict[str, np.ndarray]]] = []
 
     @property
@@ -1382,6 +1391,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--ports", type=parse_ports, help="board=port pairs: A=/dev/serial/by-id/...,B=...")
     parser.add_argument(
+        "--sequential-calibration",
+        action="store_true",
+        help="ask the calibration taps zone after zone (zone 0 K times, then zone 1, ...) instead of in random order",
+    )
+    parser.add_argument(
         "--calibration",
         type=int,
         nargs="?",
@@ -1417,6 +1431,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("give --train, --replay or --ports")
     if args.calibration and args.replay is not None:
         parser.error("--calibration needs an operator: it does not work with --replay")
+    if args.sequential_calibration and not args.calibration:
+        parser.error("--sequential-calibration needs --calibration")
     return args
 
 
@@ -1451,7 +1467,11 @@ def main(argv: list[str] | None = None) -> int:
         source.open_all()
     engine = live.LiveEngine(boards)
     classifier = Classifier(model, args.warmup_taps, running=args.running_statistics)
-    calibration = Calibration(args.calibration, random.Random(args.seed)) if args.calibration else None
+    calibration = (
+        Calibration(args.calibration, random.Random(args.seed), sequential=args.sequential_calibration)
+        if args.calibration
+        else None
+    )
     session = Session(classifier, calibration, args.refit)
     display = None if args.no_display else Display(boards)
     try:
