@@ -138,7 +138,7 @@ The 4 points around each board are 7 cm from it. Their taps can be very loud: `r
 **Synchronisation.** The time difference of arrival (TDOA) between boards needs clocks aligned to tens of microseconds. USB data arrives with a jitter of about one millisecond, so the firmware does not use the arrival time. All devices on one USB bus receive the same start-of-frame (SOF) packet every millisecond, with the same 11-bit frame number. A hardware timer in each board records when each SOF packet and each audio block end happen, and the firmware sends both times in a sync frame (`sync_*` fields of the `.npz` files). `touchwood/sync.py` fits the clock of each board with them and gives the time of any sample on the shared clock of the host, in milliseconds. It needs no extra hardware. Rules and limits:
 
 - Plug all the boards into the **same USB bus**: the bus that `lsusb -t` shows under one root hub. Two buses have two frame counters. On a host with an EHCI controller, the full-speed devices on its root ports go to companion controllers, and each companion controller has its own frame counter: check in `lsusb -t` that all the boards are under the same one. With a hub, plug all the boards into the same hub, or all into ports of the computer. A hub can add a delay and a jitter. They should be the same for the boards on that hub, and different from a board on another port. This was not measured (a hub with one transaction translator per port can have one delay per port): check it with the procedure below.
-- The USB start-of-frame sync is merged but not yet validated on hardware. Session 1 has no sync data and uses host arrival time, with about 0.1 ms accuracy.
+- Session 2 used the USB start-of-frame sync on four boards. The check below, with taps between two boards side by side, has no recorded result. Session 1 has no sync data and uses host arrival time, with about 0.1 ms accuracy.
 - Precision: the timer step is 62.5 ns. The jitter of the SOF packets of the host controller sets the rest. The fit uses 62.5 sync frames per second, so a take of 30 seconds averages about 1900 of them. `record.py` prints a warning if the spread of the SOF times is above 50 us, if the fit rejects more than 2 % of the sync frames, or if a microphone overrun lost audio blocks. `load_recordings` sets `t_<board>` to NaN for a take whose fit is not reliable or whose boards are not aligned. The unit tests recover the time difference to 5 us on simulated boards.
 - `load_recordings` returns `t_<board>`, the time of each tap on the shared clock, in milliseconds (origin different for each take: use differences between boards). In a guided take and in a labelled take, `taps.pick_onset` gives each onset a sub-sample resolution. A guided tap where the picker fails is an exception (§4.1). In the other takes, the onset detector works in blocks of 2 ms, so `t_<board>` has that resolution. `scripts/sync_check.py` refines a difference by cross-correlation of the waveforms.
 
@@ -479,8 +479,8 @@ identifiers, board mounting, anything unusual), then copy to the cluster, as for
 Compare the file count on the cluster with `ls data/raw/$SESSION | wc -l` on the laptop:
 
 ```sh
-rsync -a data/raw/$SESSION/ aanne001@arctic.criann.fr:~/touchwood/host/data/raw/$SESSION/
-ssh aanne001@arctic.criann.fr "ls ~/touchwood/host/data/raw/$SESSION | wc -l"
+rsync -a data/raw/$SESSION/ USER@arctic.criann.fr:~/touchwood/host/data/raw/$SESSION/
+ssh USER@arctic.criann.fr "ls ~/touchwood/host/data/raw/$SESSION | wc -l"
 ```
 
 **Known pitfalls (from §3.1, §5, §8 and the session 2 notes).**
@@ -543,7 +543,7 @@ ssh aanne001@arctic.criann.fr "ls ~/touchwood/host/data/raw/$SESSION | wc -l"
 
 ## 6. Storage and backup
 
-- `data/raw/` is **git-ignored**: recordings never go into the repository.
+- `data/raw/` is **git-ignored**: new recordings do not go into the repository. Session 1 (`20261201_table1_s1`, 20 MB) is the exception: it is in the repository as a sample.
 - After each session, copy the session folder to a shared drive (a Nextcloud folder, for example). Each teammate can then point `host/data/raw` to it, or synchronise it. Recordings are small: about 2 MB per minute and per board.
 - A session folder is **append-only**. Do not edit an old session. Record a new one instead.
 
@@ -551,7 +551,7 @@ ssh aanne001@arctic.criann.fr "ls ~/touchwood/host/data/raw/$SESSION | wc -l"
 
 ## 7. Known limitations
 
-- **Time difference between boards is as precise as the SOF synchronisation allows (see §2), not more.** Each tap window starts 5 ms before the onset of *its own board*, so the windows do not carry the time difference. In labelled and guided takes, this onset is the sample-level pick. On session 2, the pick is about 0.45 ms later on average than the 2 ms frame onset of the guided detector. A board at run time that triggers on frames does not place the window at the same sample. The time difference is available as `t_<board>` in `load_recordings` (resolution: see §2), and refined by `scripts/sync_check.py`. Takes recorded before the sync frame existed have no shared time. The synchronisation was validated on simulated boards only, until `sync_check.py` runs on real boards: see the check in §2.
+- **Time difference between boards is as precise as the SOF synchronisation allows (see §2), not more.** Each tap window starts 5 ms before the onset of *its own board*, so the windows do not carry the time difference. In labelled and guided takes, this onset is the sample-level pick. On session 2, the pick is about 0.45 ms later on average than the 2 ms frame onset of the guided detector. A board at run time that triggers on frames does not place the window at the same sample. The time difference is available as `t_<board>` in `load_recordings` (resolution: see §2), and refined by `scripts/sync_check.py`. Takes recorded before the sync frame existed have no shared time. Session 2 used the synchronisation on real boards, but the check of §2 with two boards side by side has no recorded result.
 - **IMU on Rev1 boards only** (see §1). The audio/IMU alignment through the board timestamps is not verified with a sharp event yet.
 - `load_recordings` keeps a tap only if every loaded board heard it. A tap that one loaded board missed is dropped from that load.
 - Onset detection uses an energy threshold (`touchwood/taps.py`). Very soft taps may be missed. That is acceptable: the board will not see them either.

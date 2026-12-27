@@ -275,7 +275,7 @@ The job skips every unit that has a valid result file. A file that is partial or
 Copy the result folder to your computer, then merge it:
 
 ```sh
-rsync -a aanne001@arctic.criann.fr:sweep/run1/ results/run1/
+rsync -a USER@arctic.criann.fr:sweep/run1/ results/run1/
 cd host
 uv run python scripts/summarise_sweep.py results/run1
 ```
