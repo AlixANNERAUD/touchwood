@@ -18,7 +18,7 @@ Course project for *IA embarquée* (Embedded AI), 2026-2027. Team of 2.
 
 - **Measured on a board:** the acquisition firmware (two recorded sessions), the TP 5 gesture model and the time of each CNN part.
 - **Tested only on the PC with recorded taps:** the single-board and two-board inference firmware and the live demonstration. The accuracy of the complete system on new taps is not measured.
-- **Not implemented:** the radio link between the boards. The laptop copies the messages from one board to the other over USB. Distillation, pruning and quantization-aware training are planned and not implemented ([§4](#4-course-techniques-we-apply)).
+- **Not implemented:** the radio link between the boards. The laptop copies the messages from one board to the other over USB. Distillation, pruning, weight clustering and quantization-aware training are planned and not implemented ([§4](#4-course-techniques-we-apply)).
 
 ---
 
@@ -207,7 +207,8 @@ The measured steps, for three boards (A, B and C) with the microphone and the IM
 | Structured pruning | Planned: the first two convolutions of the audio encoder |
 | Quantization-aware training | Planned as a short control. Post-training quantization loses 0.3 points or less, so the possible gain is small |
 | Energy per inference | Planned. It needs a board and a current measurement |
-| Unstructured pruning, low-rank factorisation (SVD, singular value decomposition), weight clustering | Not planned: no gain in time or accuracy is expected, and the model already fits |
+| Magnitude pruning and weight clustering | Planned for the comparison table: accuracy and compressed size. No gain in time is expected |
+| Low-rank factorisation (SVD, singular value decomposition) | Not planned: the dense layers take less than 1 % of the time |
 | Comparison with TensorFlow Lite Micro, a Raspberry Pi and a Jetson | Not done |
 
 [`memo/techniques.md`](memo/techniques.md) gives the reasons for each decision.
@@ -231,11 +232,12 @@ The measured steps, for three boards (A, B and C) with the microphone and the IM
 | Width and int8 quantization | Done |
 | 1. Distil a 4-board teacher into the single-board model. Compare with the same model without a teacher, on the same folds | Not started. Needs the recordings of session 2 |
 | 2. Prune channels of the first two audio convolutions. Compare with a model of the same cost trained from the start | Not started. Needs session 2, then a board for the time |
-| 3. Quantization-aware training, compared with post-training quantization | Not started. Low priority |
-| 4. Measure the energy of an inference and of the continuous capture | Not started. Needs a board and a current measurement |
+| 3. Magnitude pruning and weight clustering: accuracy and compressed size | Not started. Needs session 2 |
+| 4. Quantization-aware training, compared with post-training quantization | Not started. Low priority |
+| 5. Measure the energy of an inference and of the continuous capture | Not started. Needs a board and a current measurement |
 | Demonstration on the Raspberry Pi | Not started |
 | Robustness: moved objects, another person | Not started |
-| Memo and presentation | The reasons for the choice of techniques are written ([`memo/techniques.md`](memo/techniques.md)). The rest is not started |
+| Report (5 pages at most), presentation (15 minutes with a demonstration) and optional video | Due on 7 January 2027, 16:00. The reasons for the choice of techniques are written ([`memo/techniques.md`](memo/techniques.md)). The rest is not started |
 
 ---
 

@@ -1,6 +1,6 @@
 # Choice of the compression techniques
 
-This text is material for the memo and the presentation. It explains why the project applies, plans or leaves out each technique of the course. The measurements come from [`host/RESULTS.md`](../host/RESULTS.md) and from the [board report](../host/results/board-benchmark/20261215-171755-0bacce901d24d6ec.md). Update the table when an experiment gives a result.
+This text is material for the memo and the presentation. It explains why the project applies, plans or leaves out each technique of the course. The report has 5 pages at most, and its template asks for the methods that the project used. Thus put only the short reasons in the report, and keep the rest for the presentation and the questions. The measurements come from [`host/RESULTS.md`](../host/RESULTS.md) and from the [board report](../host/results/board-benchmark/20261215-171755-0bacce901d24d6ec.md). Update the table when an experiment gives a result.
 
 "Band" means the double taps that are 10 cm or more from the borders between zones. All accuracies are for the grid of 8 zones.
 
@@ -15,9 +15,9 @@ This text is material for the memo and the presentation. It explains why the pro
 | Structured pruning | Planned, second | Two convolutions take 59 % of the time of the audio encoder |
 | Quantization-aware training | Planned, short control | It can recover 0.3 points on average, not more |
 | Energy per inference | Planned, needs a board | It is the main cost of a battery device, and it is not measured |
-| Unstructured pruning | Not planned | The dense kernels also compute the zeros |
+| Magnitude pruning (unstructured) | Planned for the comparison table | Expected effect: a smaller compressed file, and the same time, because the dense kernels also compute the zeros |
 | Low-rank factorisation (SVD, singular value decomposition) | Not planned | The dense layers take less than 1 % of the time |
-| Weight clustering | Not planned | It decreases the size of the file, and flash is not a limit |
+| Weight clustering (weight sharing) | Planned for the comparison table | Expected effect: a smaller compressed file only, and flash is not a limit |
 
 ## The starting point: the model already fits
 
@@ -29,7 +29,7 @@ Thus a technique is useful here only if it improves one of these three points:
 2. the time of an inference, about 81 ms for each tap at width 1;
 3. the energy.
 
-A smaller file alone gives nothing to this project.
+A smaller file alone gives nothing to the deployed system. The report still compares the size of the compressed files, because this is the effect that magnitude pruning and weight clustering are made for.
 
 ## Applied
 
@@ -57,13 +57,13 @@ A smaller file alone gives nothing to this project.
 
 **Energy.** It needs a board and a current measurement. The time of an inference does not give the energy, because the microphone and the IMU (inertial measurement unit) run continuously.
 
+**Magnitude pruning.** It sets single weights to zero. The CMSIS-NN kernels of the firmware are dense: they multiply the zeros too, so the time does not change. The file becomes smaller only after a compression, and flash is not a limit. The experiment gives the accuracy and the compressed size for several sparsities, and checks on a board that the time does not change.
+
+**Weight clustering.** The weights share a few values, so the file compresses better. The firmware must then decompress the weights to RAM before an inference. RAM is less available than flash, and the time does not decrease. The experiment gives the accuracy and the compressed size for several numbers of clusters.
+
 ## Not planned
 
-**Unstructured pruning.** It sets single weights to zero. The CMSIS-NN kernels of the firmware are dense: they multiply the zeros too, so the time does not change. The file becomes smaller only after a compression, and flash is not a limit.
-
 **Low-rank factorisation.** It splits a large matrix into two small ones. The dense layers are in the head, which takes 0.5 ms of about 81 ms. The convolutions already use a factorised form in the depthwise-separable blocks. The second convolution is not separable, but structured pruning acts on the same operations.
-
-**Weight clustering.** The weights share a few values, so the file compresses better. The firmware must then decompress the weights to RAM before an inference. RAM is less available than flash, and the time does not decrease.
 
 ## What these techniques do not solve
 
