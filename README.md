@@ -18,7 +18,7 @@ Course project for *IA embarquée* (Embedded AI), 2026-2027. Team of 2.
 
 - **Measured on a board:** the acquisition firmware (two recorded sessions), the TP 5 gesture model and the time of each CNN part.
 - **Tested only on the PC with recorded taps:** the single-board and two-board inference firmware and the live demonstration. The accuracy of the complete system on new taps is not measured.
-- **Not implemented:** the radio link between the boards. The laptop copies the messages from one board to the other over USB. Distillation, pruning, weight clustering and quantization-aware training are not implemented either ([§4](#4-course-techniques-we-apply)).
+- **Not implemented:** the radio link between the boards. The laptop copies the messages from one board to the other over USB. Distillation, pruning and quantization-aware training are planned and not implemented ([§4](#4-course-techniques-we-apply)).
 
 ---
 
@@ -203,11 +203,14 @@ The measured steps, for three boards (A, B and C) with the microphone and the IM
 | Ablation by board (all 15 subsets) and by sensor (microphone, IMU, both) | Done |
 | Split computing: the secondary board sends a 64-byte message with its embeddings to the main board | Implemented over USB, tested on the PC with recorded taps |
 | Fusion of raw signals or of probabilities, comparison of the radio cost | Not done |
-| Knowledge distillation | Not done |
-| Pruning, low-rank factorisation (SVD, singular value decomposition), weight clustering | Not done |
-| Quantization-aware training | Not done. Post-training quantization loses 0.3 points or less, so the possible gain is small |
-| Energy per inference | Not measured |
+| Knowledge distillation | Planned: a teacher with 4 boards, a student with 1 board |
+| Structured pruning | Planned: the first two convolutions of the audio encoder |
+| Quantization-aware training | Planned as a short control. Post-training quantization loses 0.3 points or less, so the possible gain is small |
+| Energy per inference | Planned. It needs a board and a current measurement |
+| Unstructured pruning, low-rank factorisation (SVD, singular value decomposition), weight clustering | Not planned: no gain in time or accuracy is expected, and the model already fits |
 | Comparison with TensorFlow Lite Micro, a Raspberry Pi and a Jetson | Not done |
+
+[`memo/techniques.md`](memo/techniques.md) gives the reasons for each decision.
 
 ---
 
@@ -225,10 +228,14 @@ The measured steps, for three boards (A, B and C) with the microphone and the IM
 | Live demonstration on the laptop | Written and tested on recorded takes. Not tested on boards |
 | Session 3: new mounting, calibration, live demonstration | Procedure in [`LAB_SESSION.md`](LAB_SESSION.md). No result in the repository |
 | Radio link between the boards | Not started |
-| Compression techniques of [§4](#4-course-techniques-we-apply) | Not started, except the width and the int8 quantization |
+| Width and int8 quantization | Done |
+| 1. Distil a 4-board teacher into the single-board model. Compare with the same model without a teacher, on the same folds | Not started. Needs the recordings of session 2 |
+| 2. Prune channels of the first two audio convolutions. Compare with a model of the same cost trained from the start | Not started. Needs session 2, then a board for the time |
+| 3. Quantization-aware training, compared with post-training quantization | Not started. Low priority |
+| 4. Measure the energy of an inference and of the continuous capture | Not started. Needs a board and a current measurement |
 | Demonstration on the Raspberry Pi | Not started |
 | Robustness: moved objects, another person | Not started |
-| Report and presentation | Not in the repository |
+| Memo and presentation | The reasons for the choice of techniques are written ([`memo/techniques.md`](memo/techniques.md)). The rest is not started |
 
 ---
 
@@ -308,6 +315,7 @@ firmware/                Rust, runs on the Nano 33 BLE Sense (Cargo workspace)
   benchmark/             time and memory of the CNN parts on the board
   emulation/             the same kernels in a Cortex-M4F emulator (separate workspace)
   scripts/flash.sh       cargo runner: objcopy + 1200 baud touch + bossac
+memo/                    material for the memo and the presentation
 host/                    Python, runs on the PC (uv project)
   RESULTS.md             all measured results
   DATASET.md             recording procedure
