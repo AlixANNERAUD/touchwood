@@ -26,6 +26,15 @@ Augmentation = Callable[[np.ndarray, np.random.Generator], Inputs]
 ZoneMap = np.ndarray | Mapping[int, int]
 
 
+@dataclass
+class Distillation:
+    """Teacher logits of the fit taps, in the order of the fit rows, and the weight of the teacher in the loss."""
+
+    logits: np.ndarray
+    temperature: float = 4.0
+    weight: float = 0.5
+
+
 def _scaled(channels: int, width: float) -> int:
     return max(4, round(channels * width))
 
@@ -53,8 +62,9 @@ class SignalEncoder(nn.Sequential):
         return super().forward(signal.permute(0, 3, 1, 2))
 
 
-def audio_encoder(width: float) -> SignalEncoder:
-    first, second = _scaled(16, width), _scaled(32, width)
+def audio_encoder(width: float, channels: tuple[int, int] | None = None) -> SignalEncoder:
+    """Give `channels` to set the output channels of the first two convolutions instead of the width."""
+    first, second = channels or (_scaled(16, width), _scaled(32, width))
     return SignalEncoder(
         _convolution(1, first, 9, stride=2),
         _convolution(first, second, 5, stride=2),
@@ -100,10 +110,22 @@ class TouchwoodCNN(nn.Module):
         n_time: int = 0,
         n_handcrafted: int = 0,
         branch_dropout: float = 0.15,
+        audio_channels: tuple[int, int] | None = None,
     ):
         super().__init__()
         if not boards or len(set(boards)) != len(boards) or sensors not in ("microphone", "imu", "both"):
             raise ValueError("select distinct boards and a supported sensor choice")
+        # The arguments that build the same architecture again.
+        self.construction = {
+            "boards": boards,
+            "sensors": sensors,
+            "n_classes": n_classes,
+            "width": width,
+            "n_time": n_time,
+            "n_handcrafted": n_handcrafted,
+        }
+        if audio_channels is not None:
+            self.construction["audio_channels"] = audio_channels
         self.boards = boards
         self.sensors = sensors
         self.width = width
@@ -111,7 +133,7 @@ class TouchwoodCNN(nn.Module):
         self.extra_inputs = tuple(name for name, count in (("time", n_time), ("handcrafted", n_handcrafted)) if count)
         self.encoders = nn.ModuleDict()
         if sensors in ("microphone", "both"):
-            self.encoders["audio"] = audio_encoder(width)
+            self.encoders["audio"] = audio_encoder(width, audio_channels)
         if sensors in ("imu", "both"):
             self.encoders["imu"] = imu_encoder(width)
         dimensions = {"audio": AUDIO_EMBEDDING + 1, "imu": IMU_EMBEDDING}
@@ -185,9 +207,32 @@ def tensor_inputs(inputs: Inputs) -> dict[str, Tensor]:
     return {name: torch.as_tensor(values, dtype=torch.float32) for name, values in inputs.items()}
 
 
-def _loss(outputs: dict[str, Tensor], targets: Tensor, loss_function: Callable[[Tensor, Tensor], Tensor]) -> Tensor:
-    return loss_function(outputs["zone"], targets) + AUXILIARY_LOSS_WEIGHT * sum(
+def _loss(
+    outputs: dict[str, Tensor],
+    targets: Tensor,
+    loss_function: Callable[[Tensor, Tensor], Tensor],
+    zone_loss: Tensor | None = None,
+) -> Tensor:
+    """Add the losses of the auxiliary classifiers to `zone_loss`, by default the same loss on the zone output."""
+    if zone_loss is None:
+        zone_loss = loss_function(outputs["zone"], targets)
+    return zone_loss + AUXILIARY_LOSS_WEIGHT * sum(
         loss_function(logits, targets) for name, logits in outputs.items() if name != "zone"
+    )
+
+
+def distillation_loss(logits: Tensor, targets: Tensor, teacher_logits: Tensor, distillation: Distillation) -> Tensor:
+    """Combine the loss on the labels with the divergence from the softened teacher probabilities."""
+    temperature = distillation.temperature
+    divergence = F.kl_div(
+        (logits / temperature).log_softmax(dim=1),
+        (teacher_logits / temperature).log_softmax(dim=1),
+        reduction="batchmean",
+        log_target=True,
+    )
+    # The square of the temperature keeps the size of the gradients when the temperature changes.
+    return (1 - distillation.weight) * F.cross_entropy(logits, targets) + (
+        distillation.weight * temperature**2 * divergence
     )
 
 
@@ -252,6 +297,10 @@ def fit_cnn(
     patience: int = CNN_PATIENCE,
     threads: int = 1,
     reduce_on_zone_accuracy: bool = False,
+    audio_channels: tuple[int, int] | None = None,
+    initial: TouchwoodCNN | None = None,
+    constrain: Callable[[TouchwoodCNN], None] | None = None,
+    distillation: Distillation | None = None,
 ) -> TrainingResult:
     """Train on one CPU worker. Restore the first epoch with the best zone accuracy.
 
@@ -263,6 +312,11 @@ def fit_cnn(
     The learning rate follows validation loss by default. For point targets, use
     `reduce_on_zone_accuracy` to follow validation zone accuracy instead.
     Calling `torch.set_num_threads` changes the thread count for the whole process.
+
+    `initial` starts the training from a copy of a trained model, with its architecture. `constrain`
+    changes the weights in place before the first step and after each step, so each epoch that the
+    training can restore meets the constraint. `distillation` adds the teacher to the loss of the zone
+    output. The auxiliary classifiers learn from the labels only.
     """
     fit_rows, validation_rows = np.asarray(fit_rows), np.asarray(validation_rows)
     fit_targets, validation_zones = np.asarray(fit_targets), np.asarray(validation_zones)
@@ -285,14 +339,27 @@ def fit_cnn(
     shuffle_rng = np.random.default_rng(shuffle_seed)
     augmentation_rng = np.random.default_rng(augmentation_seed)
     tensors = tensor_inputs(inputs)
-    model = TouchwoodCNN(
-        boards,
-        sensors,
-        len(class_ids),
-        width=width,
-        n_time=tensors["time"].shape[1] if "time" in tensors else 0,
-        n_handcrafted=tensors["handcrafted"].shape[1] if "handcrafted" in tensors else 0,
-    )
+    if initial is None:
+        model = TouchwoodCNN(
+            boards,
+            sensors,
+            len(class_ids),
+            width=width,
+            n_time=tensors["time"].shape[1] if "time" in tensors else 0,
+            n_handcrafted=tensors["handcrafted"].shape[1] if "handcrafted" in tensors else 0,
+            audio_channels=audio_channels,
+        )
+    else:
+        if (initial.boards, initial.sensors, initial.head[-1].out_features) != (boards, sensors, len(class_ids)):
+            raise ValueError("the initial model needs the same boards, sensors and classes")
+        model = deepcopy(initial)
+    if constrain is not None:
+        constrain(model)
+    teacher_logits = None
+    if distillation is not None:
+        teacher_logits = torch.as_tensor(distillation.logits, dtype=torch.float32)
+        if teacher_logits.shape != (len(fit_rows), len(class_ids)):
+            raise ValueError("supply one teacher logit for each fit row and class")
     optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate, eps=1e-7)
     scheduler = _validation_scheduler(optimizer, patience, mode="max" if reduce_on_zone_accuracy else "min")
     targets = torch.as_tensor(targets, dtype=torch.long)
@@ -311,8 +378,16 @@ def fit_cnn(
                 else tensor_inputs(augment(rows, augmentation_rng))
             )
             optimizer.zero_grad(set_to_none=True)
-            _loss(model(batch), targets[selected], F.cross_entropy).backward()
+            outputs = model(batch)
+            zone_loss = None
+            if teacher_logits is not None:
+                zone_loss = distillation_loss(
+                    outputs["zone"], targets[selected], teacher_logits[selected], distillation
+                )
+            _loss(outputs, targets[selected], F.cross_entropy, zone_loss).backward()
             optimizer.step()
+            if constrain is not None:
+                constrain(model)
 
         model.eval()
         validation_total = 0.0

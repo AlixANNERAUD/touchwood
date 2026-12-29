@@ -460,6 +460,16 @@ From another clone, set its path: `sbatch --export=ALL,TOUCHWOOD_ROOT=<clone> cl
 
 The command with `--boards ABC,ABCD --models rf,cnn` makes 660 units. On 2026-12-10 (job 3464956), they took 30 hours on one thread and 23 minutes on 192 workers, with the data load and the report. The longest unit, a `cnn` unit with 9 fits, took 19 minutes. The peak resident memory of the job was 91 GiB. The output folder was 262 MiB.
 
+## Compression experiment
+
+`cluster/compression.slurm` trains, exports and reports the variants of `scripts/compression.py` in one job (see [`host/README.md`](../README.md#compression-experiment)). It needs session 2 in `data/raw` and the environment of `firmware-export/`. Its limit of 3 hours is the maximum of the partition `ar_fin`.
+
+```sh
+cd ~/touchwood/host
+~/.local/bin/uv sync --project firmware-export --group export
+sbatch cluster/compression.slurm ~/compression/run1
+```
+
 ## Limitations
 
 - The IMU windows must have 100 samples for the CNN. The loader gives the length. The CNN crops or pads other lengths. The handcrafted features assume the nominal rate of 952 Hz (`IMU_RATE_HZ` in `src/touchwood/features.py`).

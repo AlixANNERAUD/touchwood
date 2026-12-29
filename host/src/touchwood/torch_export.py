@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from collections import defaultdict
 from pathlib import Path
@@ -12,6 +13,9 @@ from torch import nn
 
 from .export import TFLiteModel, check_nanoglia, ops
 from .torch_cnn import Inputs, TouchwoodCNN, TrainingResult, tensor_inputs
+
+# See `fill_empty_channels`.
+EMPTY_CHANNEL_WEIGHT = 1e-5
 
 
 def builtin_interpreter(model_content: bytes):
@@ -24,14 +28,18 @@ def builtin_interpreter(model_content: bytes):
     )
 
 
-def _export_part(part: nn.Module, samples: np.ndarray) -> bytes:
+def _float_part(part: nn.Module, samples: np.ndarray) -> bytes:
     import litert_torch
+
+    with torch.no_grad():
+        return litert_torch.convert(part, (torch.from_numpy(samples[:1]),)).model_content()
+
+
+def _export_part(part: nn.Module, samples: np.ndarray) -> bytes:
     from ai_edge_quantizer import calibrator, quantizer, recipe, recipe_manager
     from ai_edge_quantizer.utils import qsv_utils
 
-    with torch.no_grad():
-        sample = torch.from_numpy(samples[:1])
-        float_model = litert_torch.convert(part, (sample,)).model_content()
+    float_model = _float_part(part, samples)
     ((signature, details),) = builtin_interpreter(float_model).get_signature_list().items()
     (input_name,) = details["inputs"]
     converter = quantizer.Quantizer(float_model)
@@ -54,6 +62,27 @@ def _export_part(part: nn.Module, samples: np.ndarray) -> bytes:
     if any(np.issubdtype(tensor["dtype"], np.floating) for tensor in interpreter.get_tensor_details()):
         raise ValueError("the export contains floating-point tensors")
     return converted
+
+
+def fill_empty_channels(model: TouchwoodCNN) -> TouchwoodCNN:
+    """Return a copy of the model where each output channel has a weight that is not zero.
+
+    Pruning can set all the weights of a channel to zero. The quantiser then gives the channel a weight
+    scale near 1e-11. The scale of the bias is the product of the scales of the input and of the weights, so
+    the 32-bit bias saturates and the channel loses its constant output. One small weight gives a usable
+    scale and has a negligible effect on the output. A model without an empty channel does not change.
+
+    Limit: the largest bias of a filled channel is about 170 times the scale of its input. A larger bias still
+    saturates. The rule does not look at the batch normalisation that the converter merges into the layer.
+    """
+    model = copy.deepcopy(model)
+    with torch.no_grad():
+        for layer in model.modules():
+            if isinstance(layer, nn.Conv2d | nn.Linear):
+                empty = layer.weight.abs().flatten(1).amax(dim=1) < EMPTY_CHANNEL_WEIGHT
+                first_weight = (empty, *[0] * (layer.weight.ndim - 1))
+                layer.weight[first_weight] = EMPTY_CHANNEL_WEIGHT
+    return model
 
 
 def _encoder_samples(model: TouchwoodCNN, inputs: Inputs, sensor: str) -> np.ndarray:
@@ -91,7 +120,7 @@ def export_int8(model: TouchwoodCNN, calibration: Inputs, *, calibration_taps: i
     The head sees the quantised encoder outputs, as it does in the firmware.
     """
     calibration = _calibration_subset(calibration, calibration_taps)
-    model.eval()
+    model = fill_empty_channels(model).eval()
     encoded = {
         f"{sensor}_encoder": _export_part(part, _encoder_samples(model, calibration, sensor))
         for sensor, part in model.encoders.items()
@@ -162,16 +191,8 @@ def save_export_inputs(
     operators = _keras_operators(model, calibration) if reference_operators else None
 
     directory.mkdir(parents=True, exist_ok=True)
-    construction = {
-        "boards": model.boards,
-        "sensors": model.sensors,
-        "n_classes": model.head[-1].out_features,
-        "width": model.width,
-        "n_time": inputs["time"].shape[1] if "time" in inputs else 0,
-        "n_handcrafted": inputs["handcrafted"].shape[1] if "handcrafted" in inputs else 0,
-    }
     torch.save(
-        {"construction": construction, "weights": model.state_dict(), "class_to_zone": result.class_to_zone},
+        {"construction": model.construction, "weights": model.state_dict(), "class_to_zone": result.class_to_zone},
         directory / "fit.pt",
     )
     np.savez(directory / "calibration.npz", **calibration)
@@ -205,6 +226,23 @@ def quantise_saved_fit(
         float_scores = (model(tensor_inputs(inputs))["zone"].softmax(dim=1) @ class_to_zone).numpy()
     int8_scores = predict_int8(model, parts, inputs) @ class_to_zone.numpy()
     return parts, operators, float_scores, int8_scores
+
+
+def float_parts_of_saved_fit(directory: Path) -> dict[str, bytes]:
+    """Convert a saved fit to float `.tflite` parts, to compare their size with the int8 parts."""
+    fit = torch.load(directory / "fit.pt", weights_only=True, map_location="cpu")
+    model = TouchwoodCNN(**fit["construction"]).eval()
+    model.load_state_dict(fit["weights"])
+    with np.load(directory / "calibration.npz") as calibration:
+        inputs = {name: values[:1] for name, values in calibration.items()}
+    with torch.inference_mode():
+        fused = model.fuse(tensor_inputs(inputs))[0].numpy()
+    parts = {
+        f"{sensor}_encoder": _float_part(part, _encoder_samples(model, inputs, sensor))
+        for sensor, part in model.encoders.items()
+    }
+    parts["head"] = _float_part(nn.Sequential(model.head, nn.Softmax(dim=-1)).eval(), fused)
+    return parts
 
 
 def export_saved_fit(directory: Path, output: Path, *, calibration_taps: int = 500) -> dict:

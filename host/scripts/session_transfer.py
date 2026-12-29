@@ -100,6 +100,10 @@ the source domain only, grouped by tap point. `cnn` has one width and one learni
 the sweep. The in-session reference is the cross-validation of the sweep, grouped by tap point, on the
 target domain alone.
 
+With `--cnn-second-training`, each `cnn` trains again from its best epoch, on the same taps, with a lower
+learning rate (`S.CNN_FINE_TUNING_LEARNING_RATE`). This applies to the source models, to the calibration with
+weights and to the in-session reference. Use a separate `--output` for each setting.
+
 One task is one board set, direction, method, model and draw, or one reference fold. Each task writes one
 JSON file under `<output>/units/`, with the class scores of every scored tap. The file `taps-<boards>.json`
 gives the metadata of the rows of these scores. Run the same command again to continue after a stop. The
@@ -160,7 +164,8 @@ ONLINE_METHODS = {
     "confident": "confident",
     "confident_weighted": "confident, weighted",
 }
-OLDER_DEFAULTS = {"time_difference_normalisation": "none"}  # options that older `setup.json` files lack
+# Options that older `setup.json` files lack.
+OLDER_DEFAULTS = {"time_difference_normalisation": "none", "cnn_second_training": False}
 RUNNING_FIRST = 8  # the running statistics are scored after this many taps
 METRICS = ("single", "double", "band_single", "band_double")
 METRIC_TITLES = {
@@ -932,6 +937,7 @@ class Settings:
     cnn_learning_rate: float = 0.01
     online_taps: tuple[int, ...] = ()  # empty: no online adaptation
     online_thresholds: tuple[float, ...] = ONLINE_THRESHOLDS
+    cnn_second_training: bool = False
 
 
 def fit_sklearn(
@@ -964,7 +970,8 @@ def fit_cnn(
     """Fit the `cnn` of the sweep on `train`, with a part of `train` as validation set.
 
     Each calibration row joins the training rows `weight` times. The calibration rows are never in the
-    validation set.
+    validation set. With `cnn_second_training`, the fit continues on the same rows from the best epoch, with
+    a new optimiser and a lower learning rate (`S.CNN_FINE_TUNING_LEARNING_RATE`).
     """
     from touchwood import torch_cnn
 
@@ -974,21 +981,32 @@ def fit_cnn(
         if weight != int(weight):
             raise ValueError(f"cnn repeats the calibration taps: the weight {weight:g} is not an integer")
         fit_rows = np.concatenate([fit_rows, np.repeat(calibration, int(weight))])
-    return torch_cnn.fit_cnn(
-        inputs,
-        fit_rows,
-        validation_rows,
-        experiment.y[fit_rows],
-        experiment.y[validation_rows],
-        np.arange(ZONES[0] * ZONES[1]),
-        boards=experiment.boards,
-        sensors="both",
-        seed=seed,
-        width=settings.cnn_width,
-        learning_rate=settings.cnn_learning_rate,
-        n_zones=ZONES[0] * ZONES[1],
-        epochs=settings.plan.cnn_epochs,
-    )
+
+    def train_once(learning_rate: float, epochs: int, initial=None):
+        return torch_cnn.fit_cnn(
+            inputs,
+            fit_rows,
+            validation_rows,
+            experiment.y[fit_rows],
+            experiment.y[validation_rows],
+            np.arange(ZONES[0] * ZONES[1]),
+            boards=experiment.boards,
+            sensors="both",
+            seed=seed,
+            width=settings.cnn_width,
+            learning_rate=learning_rate,
+            n_zones=ZONES[0] * ZONES[1],
+            epochs=epochs,
+            initial=initial,
+        )
+
+    epochs = settings.plan.cnn_epochs
+    result = train_once(settings.cnn_learning_rate, epochs)
+    if settings.cnn_second_training:
+        result = train_once(
+            S.CNN_FINE_TUNING_LEARNING_RATE, min(epochs, S.CNN_FINE_TUNING_EPOCHS), initial=result.model
+        )
+    return result
 
 
 def predict(fitted, inputs, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -1527,6 +1545,11 @@ def report_introduction(setup: dict, models: list[str]) -> list[str]:
             f" `cnn`: width {setup['cnn_width']:g}, learning rate {setup['cnn_learning_rate']:g}, "
             f"at most {setup['cnn_epochs']} epochs."
         )
+        if setup.get("cnn_second_training"):
+            cnn += (
+                f" Second training from the best epoch: learning rate {S.CNN_FINE_TUNING_LEARNING_RATE:g}, "
+                f"at most {S.CNN_FINE_TUNING_EPOCHS} epochs."
+            )
     return lines + [
         (
             f"Data: `{setup['data']}`. Microphone and IMU, time differences, 4 x 2 zones (chance level 12.5 %), "
@@ -1926,6 +1949,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--cnn-learning-rate", type=float, default=0.01, help="learning rate of the cnn")
     parser.add_argument("--cnn-epochs", type=int, help="most epochs of the cnn (default 100, quick 30)")
     parser.add_argument(
+        "--cnn-second-training",
+        action="store_true",
+        help="train each cnn again from its best epoch with a lower learning rate. Use another --output",
+    )
+    parser.add_argument(
         "--time-difference-normalisation",
         choices=TIME_DIFFERENCE_NORMALISATIONS,
         default="none",
@@ -2015,6 +2043,7 @@ def check_setup(output: Path, setup: dict) -> None:
             "cnn_width",
             "cnn_learning_rate",
             "cnn_epochs",
+            "cnn_second_training",
             "exclude_guided",
             "time_difference_normalisation",
             "online_taps",
@@ -2105,6 +2134,7 @@ def main(argv: list[str] | None = None) -> int:
         "cnn_width": arguments.cnn_width,
         "cnn_learning_rate": arguments.cnn_learning_rate,
         "cnn_epochs": arguments.cnn_epochs,
+        "cnn_second_training": arguments.cnn_second_training,
         "exclude_guided": arguments.exclude_guided,
         "time_difference_normalisation": arguments.time_difference_normalisation,
         "inner_folds": plan.inner_folds,
@@ -2147,6 +2177,7 @@ def main(argv: list[str] | None = None) -> int:
         arguments.cnn_learning_rate,
         arguments.online_taps if arguments.online else (),
         arguments.online_thresholds,
+        arguments.cnn_second_training,
     )
     failed = run_tasks(tasks, arguments.workers, (experiments, settings, output))
     seconds = [u["seconds"] for u in read_units(output)]
