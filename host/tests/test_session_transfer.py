@@ -576,6 +576,46 @@ def test_a_small_cnn_run_calibrates_with_weights_and_the_head(transfer, tmp_path
     assert [len(u["causal"]) for u in sorted(units, key=lambda u: u["transform"])] == [0, 2]
 
 
+def test_the_second_training_starts_from_the_first_fit_and_keeps_its_taps(transfer, monkeypatch):
+    torch_cnn = pytest.importorskip("touchwood.torch_cnn", exc_type=ImportError)
+    experiment = transfer.build_experiment(cnn_dataset(transfer), with_windows=True)
+    source, target = experiment.domains["session1"], experiment.domains["session2"]
+    inputs = transfer.model_inputs(experiment, "cnn", "none", source, target)
+    calls, original = [], torch_cnn.fit_cnn
+
+    def recorded(*positional, **options):
+        result = original(*positional, **options)
+        calls.append((positional, options, result))
+        return result
+
+    monkeypatch.setattr(torch_cnn, "fit_cnn", recorded)
+    once = transfer.Settings(S.Plan(cnn_epochs=2), (), ())
+    transfer.fit_cnn(experiment, once, inputs, source, 0)
+    assert len(calls) == 1
+    calls.clear()
+
+    twice = transfer.Settings(S.Plan(cnn_epochs=2), (), (), cnn_second_training=True)
+    calibration = target[:3]
+    result = transfer.fit_cnn(experiment, twice, inputs, source, 0, calibration, 2.0)
+    (first_rows, first, first_result), (second_rows, second, second_result) = calls
+    assert result is second_result
+    assert first["initial"] is None and second["initial"] is first_result.model
+    assert (first["learning_rate"], second["learning_rate"]) == (0.01, S.CNN_FINE_TUNING_LEARNING_RATE)
+    assert first["epochs"] == second["epochs"] == 2
+    # The fit rows (with the calibration taps) and the validation rows are the same, and hold no other target tap.
+    np.testing.assert_array_equal(first_rows[1], second_rows[1])
+    np.testing.assert_array_equal(first_rows[2], second_rows[2])
+    used = np.union1d(second_rows[1], second_rows[2])
+    np.testing.assert_array_equal(np.intersect1d(used, target), np.sort(calibration))
+
+
+def test_check_setup_stops_on_the_second_training_of_an_older_run(transfer, tmp_path):
+    transfer.check_setup(tmp_path, small_setup())
+    transfer.check_setup(tmp_path, small_setup(cnn_second_training=False))
+    with pytest.raises(ValueError, match="cnn_second_training"):
+        transfer.check_setup(tmp_path, small_setup(cnn_second_training=True))
+
+
 def test_report_only_without_setup_returns_error(transfer, tmp_path, capsys):
     assert transfer.main(["--report-only", "--output", str(tmp_path / "missing")]) == 2
     assert "cannot write the report" in capsys.readouterr().err

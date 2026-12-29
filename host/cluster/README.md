@@ -462,7 +462,7 @@ The command with `--boards ABC,ABCD --models rf,cnn` makes 660 units. On 2026-12
 
 ## Compression experiment
 
-`cluster/compression.slurm` trains, exports and reports the variants of `scripts/compression.py` in one job (see [`host/README.md`](../README.md#compression-experiment)). It needs session 2 in `data/raw` and the environment of `firmware-export/`. It has not run yet, so its limit of 4 hours is an estimate.
+`cluster/compression.slurm` trains, exports and reports the variants of `scripts/compression.py` in one job (see [`host/README.md`](../README.md#compression-experiment)). It needs session 2 in `data/raw` and the environment of `firmware-export/`. Its limit of 3 hours is the maximum of the partition `ar_fin`.
 
 ```sh
 cd ~/touchwood/host
