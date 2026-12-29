@@ -10,7 +10,7 @@ Rust firmware for the Arduino Nano 33 BLE Sense (nRF52840). No Arduino IDE (inte
 | `gesture` | bin | TP 5 (practical work session 5 of the course): IMU gestures (idle, side, forward, up_down) with nanoglia, see [`gesture/README.md`](gesture/README.md) |
 | `benchmark` | bin | Time and memory of the three int8 parts of the tap CNN (audio encoder, IMU encoder, head) at width 1 and width 2, see [benchmark](#benchmark-time-and-memory-of-the-cnn-parts) |
 
-**Status:** everything builds. `acquisition` is tested on a Rev1 board: audio streams in real time with no dropped blocks, and taps are visible. `gesture` runs on a Rev1 board and matches the TensorFlow Lite outputs exactly (see [`gesture/README.md`](gesture/README.md#on-the-board)). `inference` builds, and its pipeline is tested on the PC with recorded taps. `inference` and `benchmark` are not tested on a board yet.
+**Status:** everything builds. `acquisition` is tested on a Rev1 board: audio streams in real time with no dropped blocks, and taps are visible. `gesture` runs on a Rev1 board and matches the TensorFlow Lite outputs exactly (see [`gesture/README.md`](gesture/README.md#on-the-board)). `benchmark` ran on one board on 15 December 2026, and its outputs on the fixed inputs equal the LiteRT reference (see [benchmark](#benchmark-time-and-memory-of-the-cnn-parts)). `inference` builds, and its pipeline is tested on the PC with recorded taps. It is not tested on a board yet.
 
 Size at the latest build (release; flash is text + data, static RAM is data + bss, 1 KB = 1024 bytes):
 
@@ -23,7 +23,7 @@ Size at the latest build (release; flash is text + data, static RAM is data + bs
 | `gesture` | ~211 KB (80 KB of it is the model) | ~26 KB (18 KB of it is the nanoglia arena) |
 | `benchmark` | ~190 KB (87 KB of it are the six models) | ~68 KB (64 KB of it is the nanoglia arena) |
 
-The application has 960 KB of flash and 256 KB of RAM available. All four crates fit in these limits. The sizes are those of `cargo build --release -p <crate>`. A build of the whole workspace (`cargo build --release`) links the nanoglia features of all crates into each binary: `inference` and `benchmark` are then about 15 KB larger. Build each crate alone.
+The application has 960 KB of flash and 256 KB of RAM available. All the binaries fit in these limits. The sizes are those of `cargo build --release -p <crate>`. A build of the whole workspace (`cargo build --release`) links the nanoglia features of all crates into each binary: `inference` and `benchmark` are then about 15 KB larger. Build each crate alone.
 
 ## benchmark: time and memory of the CNN parts
 
@@ -122,7 +122,7 @@ To use other models, export a fit with `scripts/export_torch_cnn.py`, copy the t
 
 ### Limits
 
-- The firmware is not tested on a board yet. The PC checks cover the models, the checksums, the stored values of the input generator and the script (parsing, report, log writing, a serial port simulated with a pseudo-terminal and with a fake port object).
+- The reports of 15 December 2026 come from one board, `0bacce901d24d6ec` ([standard kernels](../host/results/board-benchmark/20261215-171755-0bacce901d24d6ec.md), [direct convolution](../host/results/board-benchmark/direct/20261215-172537-0bacce901d24d6ec.md)). The PC checks cover the models, the checksums, the stored values of the input generator and the script (parsing, report, log writing, a serial port simulated with a pseudo-terminal and with a fake port object).
 - If the host closes the port during a pass (DTR drops), the firmware stops the pass at its next check of DTR, before an inference, and waits for the next connection.
 - If a part does not load, the firmware prints `error width=... message=...` for that part and goes on. The most likely cause is an operator that is not enabled (see the `op-*` features in `benchmark/Cargo.toml`) or an arena that is too small.
 - The time is for the CMSIS-NN kernels at `-O2` with the model in flash. The first convolution of the audio encoder has 1 input channel: `gesture/README.md` shows that such a convolution costs about 34 cycles for each multiply-accumulate on this board, against about 4.4 with 16 input channels.
@@ -379,7 +379,7 @@ PORT=/dev/serial/by-id/usb-touchwood_touchwood_inference_CHIP_B-if00 mise run mo
 
 ### Limits
 
-- Not tested on a board. The inference time is not measured: `mise run benchmark` measures the same encoder shapes. From the cycle counts of the TP 5 model (about 4.4 cycles per multiply-accumulate operation for a convolution with 16 input channels, about 34 for 1 input channel), the estimate is 100 to 150 ms.
+- Not tested on a board. The inference time of this firmware is not measured. The benchmark measured the same encoder shapes with the flash cache on: 71.7 ms for the microphone encoder and 8.9 ms for the IMU encoder. The expected time is about 81 ms, plus the computation of the inputs.
 - An inference that takes more than about 0.5 s fills the microphone channel. The firmware then loses blocks, counts them in `lost_audio`, and drops the pending tap.
 - The count of the PDM buffers that the capture task read too late comes from the timestamps of the blocks, not from a hardware counter as in `acquisition`.
 - The detector needs a tap 40 dB above the noise floor. In a loud room the floor rises and weak taps are lost.
@@ -512,7 +512,7 @@ If the pair does not work, flash the single-board firmware on the board at B (th
 
 ### Limits
 
-- Not tested on a board. The time of the encoders and of the head is not measured.
+- Not tested on a board. The benchmark measured the same encoder shapes: 71.7 ms and 8.9 ms with the flash cache on. The time of the complete firmware is not measured.
 - The hardware times of the SOF packets were tested on boards only in `acquisition`. `sync.rs` reads the frame number with a margin of 10 us that nobody measured.
 - The two boards must be on the same USB bus. Two buses have two frame counters, and the time differences are then wrong without any error message: the taps do not match, or `dt` is wrong.
 - The shared time is modulo 2048 ms. The match uses a wait of 1 s, so a message that the relay delivers more than 1 s late is not matched.
