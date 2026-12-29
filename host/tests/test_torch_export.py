@@ -68,6 +68,26 @@ def test_split_int8_round_trip(boards, sensors, head_width, monkeypatch):
     np.testing.assert_array_equal(scores[decisive].argmax(axis=1), float_scores[decisive].argmax(axis=1))
 
 
+def test_the_export_keeps_the_output_of_an_empty_channel():
+    torch.set_num_threads(1)
+    torch.manual_seed(46)
+    model = TouchwoodCNN(("A",), "imu", 3, width=0.25).eval()
+    with torch.no_grad():
+        # Without weights, the first hidden unit of the head gives a constant from its bias.
+        model.head[1].weight[0] = 0
+        model.head[1].bias[0] = 2.0
+        # The scores then depend on this constant more than on the other units.
+        model.head[3].weight *= 0.01
+        model.head[3].weight[:, 0] = torch.tensor([1.0, -1.0, 0.0])
+    # An untrained encoder has a very small output. Larger windows give the head a realistic input scale.
+    inputs = {name: 50 * values for name, values in window_inputs(("A",), "imu", taps=12).items()}
+    with torch.inference_mode():
+        expected = model(tensor_inputs(inputs))["zone"].softmax(dim=1).numpy()
+    scores = torch_export.predict_int8(model, torch_export.export_int8(model, inputs), inputs)
+    np.testing.assert_allclose(scores, expected, atol=0.04)
+    assert (model.head[1].weight[0] == 0).all()
+
+
 def test_calibration_subset_is_deterministic_and_keeps_inputs_aligned():
     calibration = {"one": np.arange(600), "two": np.arange(600) + 10}
     subset = torch_export._calibration_subset(calibration, 500)

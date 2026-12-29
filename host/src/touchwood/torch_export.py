@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from collections import defaultdict
 from pathlib import Path
@@ -12,6 +13,9 @@ from torch import nn
 
 from .export import TFLiteModel, check_nanoglia, ops
 from .torch_cnn import Inputs, TouchwoodCNN, TrainingResult, tensor_inputs
+
+# See `fill_empty_channels`.
+EMPTY_CHANNEL_WEIGHT = 1e-5
 
 
 def builtin_interpreter(model_content: bytes):
@@ -60,6 +64,27 @@ def _export_part(part: nn.Module, samples: np.ndarray) -> bytes:
     return converted
 
 
+def fill_empty_channels(model: TouchwoodCNN) -> TouchwoodCNN:
+    """Return a copy of the model where each output channel has a weight that is not zero.
+
+    Pruning can set all the weights of a channel to zero. The quantiser then gives the channel a weight
+    scale near 1e-11. The scale of the bias is the product of the scales of the input and of the weights, so
+    the 32-bit bias saturates and the channel loses its constant output. One small weight gives a usable
+    scale and has a negligible effect on the output. A model without an empty channel does not change.
+
+    Limit: the largest bias of a filled channel is about 170 times the scale of its input. A larger bias still
+    saturates. The rule does not look at the batch normalisation that the converter merges into the layer.
+    """
+    model = copy.deepcopy(model)
+    with torch.no_grad():
+        for layer in model.modules():
+            if isinstance(layer, nn.Conv2d | nn.Linear):
+                empty = layer.weight.abs().flatten(1).amax(dim=1) < EMPTY_CHANNEL_WEIGHT
+                first_weight = (empty, *[0] * (layer.weight.ndim - 1))
+                layer.weight[first_weight] = EMPTY_CHANNEL_WEIGHT
+    return model
+
+
 def _encoder_samples(model: TouchwoodCNN, inputs: Inputs, sensor: str) -> np.ndarray:
     return np.concatenate([inputs[f"{sensor}_{board}"] for board in model.boards])
 
@@ -95,7 +120,7 @@ def export_int8(model: TouchwoodCNN, calibration: Inputs, *, calibration_taps: i
     The head sees the quantised encoder outputs, as it does in the firmware.
     """
     calibration = _calibration_subset(calibration, calibration_taps)
-    model.eval()
+    model = fill_empty_channels(model).eval()
     encoded = {
         f"{sensor}_encoder": _export_part(part, _encoder_samples(model, calibration, sensor))
         for sensor, part in model.encoders.items()

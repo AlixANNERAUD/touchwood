@@ -127,6 +127,23 @@ def test_channel_removal_keeps_the_output_when_the_removed_channels_are_dead(mod
         compression.remove_audio_channels(model, (17, 24))
 
 
+def test_fill_empty_channels_changes_only_the_empty_channels(model):
+    from touchwood.torch_export import EMPTY_CHANNEL_WEIGHT, fill_empty_channels
+
+    unchanged = fill_empty_channels(model).state_dict()
+    assert all(torch.equal(value, unchanged[name]) for name, value in model.state_dict().items())
+    convolution = model.encoders["audio"][1][0]
+    with torch.no_grad():
+        convolution.weight[[2, 5]] = 0
+    filled = fill_empty_channels(model.eval())
+    weight = filled.encoders["audio"][1][0].weight
+    assert (weight[[2, 5]].flatten(1).abs().amax(dim=1) == EMPTY_CHANNEL_WEIGHT).all()
+    assert (convolution.weight[[2, 5]] == 0).all()
+    inputs = tensor_inputs(window_inputs(("A", "B"), "both", taps=3, time=True))
+    with torch.inference_mode():
+        torch.testing.assert_close(filled(inputs)["zone"], model(inputs)["zone"], atol=1e-3, rtol=1e-3)
+
+
 def test_distillation_loss_is_the_label_loss_when_the_teacher_agrees_or_has_no_weight():
     logits, targets = torch.randn(5, 4), torch.tensor([0, 1, 2, 3, 0])
     labels = torch.nn.functional.cross_entropy(logits, targets)
