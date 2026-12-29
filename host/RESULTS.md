@@ -85,7 +85,7 @@ Train on knuckle taps, test on taps with a screwdriver handle (`run2-condition`)
 
 ### Learning curve
 
-Session 1 only (256 taps, 3 boards): see `results/20261201_table1_s1/README.md`. At 4 x 2, the best rf goes from 62.6 % with 52 training taps to 85.5 % with 205 training taps, The gain decreases at each step (+17.9, +3.0 and +2.0 points), so the curve flattens. Session 2 adds more taps for each point. The learning curve was not measured on the two sessions together.
+Session 1 only (256 taps, 3 boards): see `results/20261201_table1_s1/README.md`. At 4 x 2, the best rf goes from 62.6 % with 52 training taps to 85.5 % with 205 training taps. The gain decreases at each step (+17.9, +3.0 and +2.0 points), so the curve flattens. Session 2 adds more taps for each point. The learning curve was not measured on the two sessions together.
 
 ## CNN
 
@@ -157,10 +157,10 @@ Measured on one fit with the nanoglia parity check (`scripts/nanoglia_parity.py`
 | `head` | 10048 B | 1295 B | 2695 of 2696, maximum difference 1 step |
 
 - The three parts together are 55416 B of flash.
-- The firmware reserves 8 KiB for the graph and one execution context. The audio encoder needs about 30 KB, so the reservation must grow before the CNN can run on the board.
+- The audio encoder at width 2 needs about 30 KB. The firmware runs width 1 and reserves 32 KB for the three parts.
 - The reference is the LiteRT interpreter with its builtin kernels (`BUILTIN_WITHOUT_DEFAULT_DELEGATES`). By default, the LiteRT interpreter applies the XNNPACK delegate, which requantises with one rounding instead of two. Against XNNPACK, nanoglia differs by 1 step on 2.6 % of the audio encoder outputs and 1.6 % of the IMU encoder outputs.
 - In the head, the second `FULLY_CONNECTED` differs by 1 step on 1 of 2696 values, near a rounding tie. No zone changes.
-- The zone prediction of nanoglia agrees with the builtin kernels on 337 of 337 taps, and with XNNPACK on 336. Against the float model, nanoglia and the builtin kernels agree on 325 taps, XNNPACK on 324. The int8 quantisation changes the zone of 12 to 13 taps (about 4 %). The runtime difference changes 1 more tap at most. The accuracy of the int8 model on the board is not measured yet.
+- The zone prediction of nanoglia agrees with the builtin kernels on 337 of 337 taps, and with XNNPACK on 336. Against the float model, nanoglia and the builtin kernels agree on 325 taps, XNNPACK on 324. The int8 quantisation changes the zone of 12 to 13 taps (about 4 %). The runtime difference changes 1 more tap at most. The board gives the exact outputs of the builtin kernels on the fixed inputs of the benchmark (see "Time on the board"). The accuracy on new taps on the board is not measured yet.
 
 #### Accuracy of the int8 model
 
@@ -182,6 +182,26 @@ Size of width 1, measured on `ABCD-both-time-4x2-cnn`, seed 0, fold 0:
 | `head` | 10048 B | 1295 B |
 
 The three parts together are 36936 B of flash. On this fit, nanoglia agrees with the builtin kernels of LiteRT on 337 of 337 zones and with XNNPACK on 331. The encoders are bit-exact with the builtin kernels. At width 1, one depthwise convolution of the audio encoder amplifies a 1-step difference at its input to 26 steps, so the rounding of XNNPACK changes more zones than at width 2. The 6 taps change zone but not the accuracy: nanoglia, the builtin kernels and XNNPACK agree with the float model on 311 taps each, and give 251 correct zones (float model: 257).
+
+### Time on the board
+
+`mise run benchmark` on board `0bacce901d24d6ec` (64 MHz), 15 December 2026, nanoglia 0.3.0. The models come from one fit of `ABC-both-time-4x2-cnn`. Mean of 100 inferences for each part, in milliseconds. The outputs on the 5 fixed inputs of each part equal those of the LiteRT builtin kernels.
+
+| Width | Part | Flash cache off | Flash cache on | Arena on the board |
+|---|---|---:|---:|---:|
+| 1 | `audio_encoder` | 88.2 | 71.7 | 16424 B |
+| 1 | `imu_encoder` | 10.9 | 8.9 | 3656 B |
+| 1 | `head` | 0.6 | 0.5 | 1208 B |
+| 2 | `audio_encoder` | 229.2 | 185.5 | 30504 B |
+| 2 | `imu_encoder` | 18.4 | 15.1 | 5640 B |
+| 2 | `head` | 0.6 | 0.5 | 1208 B |
+
+- When each board runs its own encoders, a board needs 80.7 ms at width 1 and 200.6 ms at width 2, with the cache on.
+- The cache decreases the time of the encoders by 18 to 19 %. `inference` turns it on at the start.
+- The second convolution takes 42 % of the audio encoder at width 1 and 54 % at width 2.
+- A direct kernel for the first convolution decreases the audio encoder to 67.4 ms at width 1 and 177.7 ms at width 2. nanoglia does not include this kernel.
+
+The reports are in [`results/board-benchmark`](results/board-benchmark/). The energy is not measured.
 
 ### Variants
 
@@ -694,7 +714,7 @@ One cross-validation of 5 folds grouped by tap point, seed 0, with the folds of 
 | 1 | 74.3 | 79.0 | 87.5 | 89.9 |
 | 2 | 74.0 | 77.4 | 88.7 | 93.2 |
 
-These values agree with the single-board values of the sweep (see "Board count with the dead band"). The firmware uses width 1: the audio encoder at width 2 needs about 3.6 times the operations, and the inference time on the board is not measured yet. One seed does not show a clear difference between the widths.
+These values agree with the single-board values of the sweep (see "Board count with the dead band"). The firmware uses width 1: the audio encoder at width 2 needs about 3.6 times the operations and 2.6 times the time on the board (see "Time on the board"). One seed does not show a clear difference between the widths.
 
 The final fit uses all 1665 taps: 1370 to fit and 295 to stop the training. It has no held-out tap. Its int8 export agrees with the float model on 1617 of the 1665 training taps.
 
@@ -815,5 +835,5 @@ Limits: one seed. No replay of another session: session 1 has no sync frames, so
 - A model that estimates the position, to reject taps in the dead band on the device.
 - A tap detector that ignores the low-frequency ringing, or applies the gate before the refractory period, to recover the missed taps.
 - The two-board firmware on two boards: the shared clock from the hardware times, the relay, and the accuracy on new taps. Then a radio link between the boards in place of the relay on the laptop.
-- The single-board firmware on a board: the inference time, the arena use, the outputs of the Arm kernels against the PC, and the accuracy on new taps.
+- The single-board firmware on a board: the time of the complete pipeline, and the accuracy on new taps.
 - In the firmware: the rejection of taps in the dead band or with low confidence, and the fusion of several boards.
