@@ -9,7 +9,7 @@ This text is material for the memo and the presentation. It explains why the pro
 | Technique | Decision | Main reason |
 |---|---|---|
 | Small architecture with depthwise-separable convolutions | Applied | The model fits from the start |
-| Smaller width | Applied: width 1 | 2.6 times faster than width 2 for the audio encoder, for 0.3 points |
+| Smaller width | Applied: width 1 | 2.6 times faster than width 2 for the audio encoder. It costs 1.9 points with three boards (0.7 points in the band) |
 | int8 post-training quantization | Applied | Mean loss of 0.3 points or less, and integer kernels on the board |
 | Knowledge distillation | Planned, first | One board is about 10 points below four boards in the band |
 | Structured pruning | Planned, second | Two convolutions take 59 % of the time of the audio encoder |
@@ -35,7 +35,7 @@ A smaller file alone gives nothing to the deployed system. The report still comp
 
 **Small architecture.** The encoders are 1D convolutional networks with depthwise-separable blocks. The single-board model has 8 904 weights and biases.
 
-**Smaller width.** The width multiplies the number of channels. Over 6 configurations with 3 or 4 boards, width 1 gives 84.3 % and width 2 gives 84.6 % with double taps. The audio encoder takes 71.7 ms at width 1 and 185.5 ms at width 2. Width 0.5 loses 1.6 points, and 1.4 points in the band. A width above 2 gives no gain.
+**Smaller width.** The width multiplies the number of channels. Over 6 configurations with 3 or 4 boards, width 1 gives 84.3 % and width 2 gives 84.6 % with double taps. With three boards, the loss is larger. Over the 4 sets of three boards and 10 seeds, width 1 gives 82.8 % and width 2 gives 84.7 %. The difference is 1.9 ± 0.5 points, and 0.7 ± 0.3 points in the band (mean and standard error). The audio encoder takes 71.7 ms at width 1 and 185.5 ms at width 2. Width 0.5 loses 1.6 points, and 1.4 points in the band. A width above 2 gives no gain.
 
 **int8 post-training quantization.** The mean loss is 0.3 points or less, and the largest loss of one configuration is 1.0 point. On the board, the outputs equal the LiteRT reference for 5 fixed inputs of each part.
 
