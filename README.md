@@ -18,7 +18,7 @@ Course project for *IA embarquée* (Embedded AI), 2026-2027. Team of 2.
 
 - **Measured on a board:** the acquisition firmware (two recorded sessions), the TP 5 gesture model and the time of each CNN part.
 - **Tested only on the PC with recorded taps:** the single-board and two-board inference firmware and the live demonstration. The accuracy of the complete system on new taps is not measured.
-- **Not implemented:** the radio link between the boards. The laptop copies the messages from one board to the other over USB. Distillation, pruning, weight clustering and quantization-aware training are planned and not implemented ([§4](#4-course-techniques-we-apply)).
+- **Not implemented:** the radio link between the boards. The laptop copies the messages from one board to the other over USB. Distillation, pruning and weight clustering are tested on the PC, but the firmware does not use them ([§4](#4-course-techniques-we-apply)). Quantization-aware training is not implemented.
 
 ---
 
@@ -157,7 +157,7 @@ flowchart LR
 - **Downsampling in the depthwise blocks** is an `AveragePooling2D((1, 2))` after a stride-1 depthwise conv, because TensorFlow cannot train a `DepthwiseConv2D` with unequal strides like `(1, 2)` on CPU.
 - **Per-board normalisation:** each board normalises its window by its own peak, so it can run its encoder alone. The peak is kept as a `loge` feature, so the head still sees the energy ratio between boards.
 - **Training strategy** (`host/notebooks/02_training.ipynb`): **joint end-to-end training**, plus auxiliary per-branch classifiers and *branch dropout* (randomly zeroing a whole modality or board) against modality competition. This also makes the head robust to a missing board. We freeze the encoders only for few-shot calibration on a new session, for fair comparisons of fusion strategies and for part-by-part compression. On synthetic data, calibrating with 5 taps per zone: frozen encoders reach 99.9 %, versus 96.5 % with everything unfrozen, because the unfrozen model overfits.
-- **Teacher** (planned, not implemented; trained on a PC, a personal computer, or on a Jetson): the same structure, 4-8× wider and deeper, with residual connections. It could take a spectrogram as input and early-fuse the raw data of both boards. The student would then learn from it by distillation.
+- **Teacher** (first design, not implemented; the tested teacher is the CNN with 4 boards and width 2, see [§4](#4-course-techniques-we-apply); trained on a PC, a personal computer, or on a Jetson): the same structure, 4-8× wider and deeper, with residual connections. It could take a spectrogram as input and early-fuse the raw data of both boards. The student would then learn from it by distillation.
 - **Calibration variant** (planned, not implemented): the same extractors, with an embedding normalised in the L2 norm and nearest-prototype classification instead of the last Dense layer.
 - **Ablations:** raw waveform versus log-mel input, one versus two boards, with versus without IMU.
 - Since the student is already small, we also optimise for **latency and energy**, not only size. A higher PDM (pulse-density modulation) sample rate and longer windows would also make the model bigger (the nRF52840 PDM goes above 16 kHz; to be checked).
@@ -203,11 +203,12 @@ The measured steps, for three boards (A, B and C) with the microphone and the IM
 | Ablation by board (all 15 subsets) and by sensor (microphone, IMU, both) | Done |
 | Split computing: the secondary board sends a 64-byte message with its embeddings to the main board | Implemented over USB, tested on the PC with recorded taps |
 | Fusion of raw signals or of probabilities, comparison of the radio cost | Not done |
-| Knowledge distillation | Planned: a teacher with 4 boards, a student with 1 board |
-| Structured pruning | Planned: the first two convolutions of the audio encoder |
+| Knowledge distillation | Tested with a teacher with 4 boards and a student with 1 board: no clear gain ([report](host/results/compression/report.md)) |
+| Structured pruning | Tested on the first two convolutions of the audio encoder: worse than the same small model trained from the start with the same training |
 | Quantization-aware training | Planned as a short control. Post-training quantization loses 0.3 points or less, so the possible gain is small |
 | Energy per inference | Planned. It needs a board and a current measurement |
-| Magnitude pruning and weight clustering | Planned for the comparison table: accuracy and compressed size. No gain in time is expected |
+| Magnitude pruning and weight clustering | Tested: a smaller compressed file, and no gain in accuracy against a control with the same training |
+| Second training of the same model, with a lower learning rate | Tested: 82.0 to 86.4 % on the whole table in session 2 (int8, 3 seeds). On another day, it helps in both directions only with calibration taps in the training. The firmware does not use it |
 | Low-rank factorisation (SVD, singular value decomposition) | Not planned: the dense layers take less than 1 % of the time |
 | Comparison with TensorFlow Lite Micro, a Raspberry Pi and a Jetson | Not done |
 
@@ -230,9 +231,9 @@ The measured steps, for three boards (A, B and C) with the microphone and the IM
 | Session 3: new mounting, calibration, live demonstration | Procedure in [`LAB_SESSION.md`](LAB_SESSION.md). No result in the repository |
 | Radio link between the boards | Not started |
 | Width and int8 quantization | Done |
-| 1. Distil a 4-board teacher into the single-board model. Compare with the same model without a teacher, on the same folds | Not started. Needs the recordings of session 2 |
-| 2. Prune channels of the first two audio convolutions. Compare with a model of the same cost trained from the start | Not started. Needs session 2, then a board for the time |
-| 3. Magnitude pruning and weight clustering: accuracy and compressed size | Not started. Needs session 2 |
+| 1. Distil a 4-board teacher into the single-board model. Compare with the same model without a teacher, on the same folds | Done: no clear gain |
+| 2. Prune channels of the first two audio convolutions. Compare with a model of the same cost trained from the start | Accuracy done: no gain. The time needs a board |
+| 3. Magnitude pruning and weight clustering: accuracy and compressed size | Done |
 | 4. Quantization-aware training, compared with post-training quantization | Not started. Low priority |
 | 5. Measure the energy of an inference and of the continuous capture | Not started. Needs a board and a current measurement |
 | Demonstration on the Raspberry Pi | Not started |
