@@ -202,6 +202,7 @@ def test_experiment_runs_every_variant_and_reports_the_paired_gain(script, tmp_p
     monkeypatch.setattr(
         training.recordings, "load_recordings", lambda data, session: ({"condition": ["knuckle"]}, dataset.labels)
     )
+    assert len(script.variants()) == 18  # the number of fits in host/README.md
     # One small variant of each technique keeps the test short.
     for name, value in (("SPARSITIES", (0.5,)), ("CLUSTERS", (8,)), ("AUDIO_CHANNELS", ((8, 16),))):
         monkeypatch.setattr(script, name, value)
@@ -222,7 +223,10 @@ def test_experiment_runs_every_variant_and_reports_the_paired_gain(script, tmp_p
 
     summary = script.summarise(tmp_path)
     assert summary["distilled"]["control"] == "single"
-    assert summary["channels-8-16"]["control"] == "scratch-8-16"
+    assert summary["channels-8-16"]["control"] == "retrained-8-16"
+    assert summary["retrained-8-16"]["control"] == "scratch-8-16"
+    assert summary["pruned-0.5"]["control"] == summary["clustered-8"]["control"] == "finetuned"
+    assert summary["finetuned"]["control"] == "reference"
     expected = results["pruned-0.5"]["single"] - results["reference"]["single"]
     assert summary["pruned-0.5"]["float"]["single"] - summary["reference"]["float"]["single"] == pytest.approx(expected)
     assert "not exported" in script.report_text(summary)

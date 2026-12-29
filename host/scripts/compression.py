@@ -14,10 +14,12 @@ point. All the variants of a seed and a fold use the same training, validation a
 | Variant | Model |
 |---|---|
 | `reference` | CNN of the boards A, B and C, width 1 |
+| `finetuned` | `reference` trained again without a constraint: control of the pruning and of the clustering |
 | `pruned-<s>` | `reference` with the share `s` of the weights of each layer at zero, trained again |
 | `clustered-<k>` | `reference` with `k` values for each layer, trained again |
 | `channels-<a>-<b>` | `reference` with `a` and `b` channels in the first two audio convolutions, trained again |
-| `scratch-<a>-<b>` | the shape of `channels-<a>-<b>`, trained from the start: control of the channel removal |
+| `scratch-<a>-<b>` | the shape of `channels-<a>-<b>`, trained from the start |
+| `retrained-<a>-<b>` | `scratch-<a>-<b>` trained again, as `finetuned`: control of the channel removal |
 | `teacher` | CNN of the boards A, B, C and D, width 2 |
 | `single` | CNN of the board B, width 1: control of the distillation |
 | `distilled` | `single` with the labels and the probabilities of `teacher` |
@@ -25,10 +27,12 @@ point. All the variants of a seed and a fold use the same training, validation a
 The options of the techniques are constants of this file, chosen before the first run. The report shows
 all the variants. To choose a variant from its test accuracy gives an optimistic value.
 
-`train` writes one folder for each variant, seed and fold, in the layout of `--save-fits`, with
-`result.json`. `export` adds `int8.json`: the int8 accuracy, the size of the `.tflite` files and of their zip
-archive, and the share of zeros. `reference` also gets the size of its float `.tflite` files. Both commands skip
-the finished folders. `report` writes `report.md` and `report.json`.
+`train` writes one folder for each variant, seed and fold, in the layout of `--save-fits`, with `result.json`.
+`export` adds `int8.json`: the int8 accuracy, the size of the `.tflite` files and of their zip archive, and
+the share of zeros. `reference` also gets the size of its float `.tflite` files. Both commands skip the
+finished folders. They do not compare the options or the version of the code of these folders: use a new
+output folder after a change, or delete the `int8.json` files after a change of the export. `report` writes
+`report.md` and `report.json`.
 """
 
 import os
@@ -54,9 +58,6 @@ CLUSTERS = (8, 16, 32)
 AUDIO_CHANNELS = ((12, 24), (8, 16))
 LEARNING_RATE = 0.01
 TEACHER_WIDTH = 2.0
-# A tenth of the first learning rate: the compressed model starts from trained weights.
-FINE_TUNING_LEARNING_RATE = 0.001
-FINE_TUNING_EPOCHS = 50
 ACCURACIES = ("single", "double", "band_single", "band_double")
 
 _EXPERIMENTS: dict = {}
@@ -81,10 +82,12 @@ def variants() -> list[str]:
     channels = [f"{first}-{second}" for first, second in AUDIO_CHANNELS]
     return [
         "reference",
+        "finetuned",
         *(f"pruned-{sparsity:g}" for sparsity in SPARSITIES),
         *(f"clustered-{clusters}" for clusters in CLUSTERS),
         *(f"channels-{name}" for name in channels),
         *(f"scratch-{name}" for name in channels),
+        *(f"retrained-{name}" for name in channels),
         "teacher",
         "single",
         "distilled",
@@ -133,9 +136,9 @@ class Unit:
             boards=tuple(boards),
             sensors="both",
             seed=self.seed,
-            learning_rate=FINE_TUNING_LEARNING_RATE if fine_tuning else LEARNING_RATE,
+            learning_rate=S.CNN_FINE_TUNING_LEARNING_RATE if fine_tuning else LEARNING_RATE,
             n_zones=zones,
-            epochs=self.epochs or (FINE_TUNING_EPOCHS if fine_tuning else CNN_EPOCHS),
+            epochs=self.epochs or (S.CNN_FINE_TUNING_EPOCHS if fine_tuning else CNN_EPOCHS),
             **options,
         )
 
@@ -167,8 +170,14 @@ class Unit:
             with torch.inference_mode():
                 logits = teacher.model.eval()(tensors)["zone"].numpy()
             return self.fit(SINGLE_BOARD, distillation=Distillation(logits))
+        if name == "retrained":
+            return self.fit(
+                STUDENT_BOARDS, fine_tuning=True, initial=self.fitted(variant.replace("retrained", "scratch")).model
+            )
         source = self.fitted("reference").model
-        if name == "pruned":
+        if name == "finetuned":
+            constraint = None
+        elif name == "pruned":
             constraint = compression.MagnitudePruning(source, float(values[0]))
         elif name == "clustered":
             constraint = compression.WeightClustering(source, int(values[0]))
@@ -235,7 +244,8 @@ def train_unit(task: tuple) -> str:
         lines.append(
             f"seed {seed} fold {fold} {name}: double {summary['double']:.1f} band {summary['band_double']:.1f}"
         )
-        if name not in ("reference", "teacher"):
+        # Other variants start from these fits.
+        if name not in ("reference", "teacher") and not name.startswith("scratch"):
             del unit.fits[name]
     return "\n".join(lines) or f"seed {seed} fold {fold}: already done"
 
@@ -311,7 +321,13 @@ def summarise(output: Path) -> dict[str, dict]:
         complete = all(exported)
         control = {"distilled": "single", "single": None, "teacher": None, "reference": None}.get(variant, "reference")
         if variant.startswith("channels"):
-            control = variant.replace("channels", "scratch")
+            # `channels` has a second training, so its control has one too.
+            control = variant.replace("channels", "retrained")
+        elif variant.startswith("retrained"):
+            control = variant.replace("retrained", "scratch")
+        elif variant.startswith(("pruned", "clustered")):
+            # These variants train longer than `reference`. `finetuned` has the same training without the constraint.
+            control = "finetuned"
         row = {
             "units": len(units),
             "boards": next(iter(units.values()))["boards"],

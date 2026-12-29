@@ -18,7 +18,7 @@
 # One worker for each seed and fold: 3 seeds and 5 folds.
 #SBATCH --cpus-per-task=15
 #SBATCH --mem-per-cpu=3500M
-#SBATCH --time=04:00:00
+#SBATCH --time=03:00:00
 #SBATCH --output=%x-%j.log
 
 set -euo pipefail

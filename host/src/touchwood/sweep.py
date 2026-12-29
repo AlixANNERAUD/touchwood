@@ -83,6 +83,9 @@ RESULT_SCHEMA = 1
 CNN_BATCH_SIZE = 16
 CNN_PATIENCE = 15
 CNN_EPOCHS = 100
+# The second training of the CNN starts from trained weights: a tenth of the first learning rate.
+CNN_FINE_TUNING_LEARNING_RATE = 0.001
+CNN_FINE_TUNING_EPOCHS = 50
 # One fold of up to this many folds is the validation set that stops the CNN early: about 17 percent of the fit
 # taps when every zone has 6 taps or more. With fewer taps per zone there are fewer folds, so the share is larger.
 CNN_VALIDATION_FOLDS = 6
