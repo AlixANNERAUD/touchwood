@@ -544,6 +544,28 @@ Option `--online` of `scripts/session_transfer.py`. The statistics start from th
 - The CNN is overconfident: its median highest probability is 0.96, and its lowest is 0.33. At the threshold 0.5, the gate accepts almost every tap and has almost no effect. Higher thresholds reject more taps. At 0.7 the double-tap accuracy changes by less than 1 point, and at 0.9 by -2.1 to +1.2 points.
 - Thus the device must update the statistics with every tap, without a confidence gate. A short calibration with taps spread over the zones gives a good start.
 
+#### Second training
+
+Option `--cnn-second-training` of `scripts/session_transfer.py`: each CNN trains again from its best epoch, on the same taps, with the learning rate 0.001 and at most 50 epochs. Boards ABC, double taps, 10 draws, the same draws with and without the option (cluster job 3538338 on 2026-12-29). Each value is the accuracy without / with the second training. The gain is the mean and the standard error of the paired differences.
+
+| Direction | Method | All taps | Gain | Outside the band | Gain |
+|---|---|---|---|---|---|
+| Session 2 to session 1 | none | 63.7 / 60.2 | -3.4 +/- 2.7 | 73.5 / 68.3 | -5.2 +/- 3.5 |
+| Session 2 to session 1 | standardisation per domain | 77.5 / 78.6 | +1.1 +/- 1.0 | 93.5 / 95.0 | +1.5 +/- 1.7 |
+| Session 2 to session 1 | standardisation and 8 calibration taps per zone, weight 10 | 84.5 / 88.1 | +3.6 +/- 1.3 | 99.3 / 100.0 | +0.7 +/- 0.7 |
+| Session 2 to session 1 | standardisation and 8 calibration taps per zone, weight 1 | 81.2 / 88.6 | +7.3 +/- 1.3 | 95.3 / 99.3 | +4.0 +/- 1.0 |
+| Session 2 to session 1 | standardisation and 8 calibration taps per zone, head | 85.8 / 85.8 | 0.0 +/- 0.8 | 98.4 / 98.3 | 0.0 +/- 0.5 |
+| Session 1 to session 2 | none | 47.2 / 58.4 | +11.2 +/- 3.7 | 56.0 / 68.0 | +12.0 +/- 5.1 |
+| Session 1 to session 2 | standardisation per domain | 55.5 / 57.6 | +2.2 +/- 1.0 | 64.2 / 66.3 | +2.0 +/- 1.1 |
+| Session 1 to session 2 | standardisation and 8 calibration taps per zone, weight 10 | 74.7 / 76.4 | +1.7 +/- 0.9 | 85.8 / 87.8 | +2.0 +/- 1.4 |
+| Session 1 to session 2 | standardisation and 8 calibration taps per zone, weight 1 | 75.1 / 78.7 | +3.6 +/- 1.8 | 85.2 / 90.7 | +5.4 +/- 1.6 |
+| Session 1 to session 2 | standardisation and 8 calibration taps per zone, head | 72.6 / 73.3 | +0.7 +/- 0.5 | 86.8 / 87.5 | +0.7 +/- 0.8 |
+
+- With calibration taps in the training, the second training helps on all taps in both directions. Outside the band, the gain with the weight 10 is not clear. With the calibration of the head only, it gives no clear gain.
+- Without adaptation, it helps from session 1 to session 2 only. The loss in the other direction is within 2 standard errors. The second training does not replace the calibration.
+- Cross-validation inside one session (3 seeds, 5 folds): +2.0 +/- 0.7 points on session 2 (84.9 to 86.9), and -5.7 +/- 4.1 on session 1, which has only 256 taps. The compression experiment gives +4.7 points on session 2 (see [`results/compression/report.md`](results/compression/report.md)). It standardises each IMU axis and the log-energy with the training taps. The cross-validation here uses the inputs of the sweep, with one scale for all the IMU axes. The size of the gain thus depends on the setup.
+- The draws share the same test taps, so the standard errors are optimistic.
+
 ## Rejection on another session
 
 Does confidence rejection work when the model runs on another recording session? Experiment: boards ABC, both sensors, with time differences, 4 x 2, knuckle taps, 3 seeds, `cnn` with width 1 and learning rate 0.01 (sweeps `run13-test-s1`, `run13-test-s2`, `run13-within-s1` and `run13-within-s2`). The threshold on the pair confidence comes from the out-of-fold scores of the cross-validation of the training session alone. It rejects a target share of the pairs there. The same threshold then applies to the held-out session. Analysis: `scripts/rejection_transfer.py`, with all numbers and the figure in `results/rejection-transfer`.

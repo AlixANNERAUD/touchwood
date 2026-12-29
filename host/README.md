@@ -342,7 +342,7 @@ PYTHONPATH=src uv run --project firmware-export --group test pytest tests/test_t
 
 ## Compression experiment
 
-`scripts/compression.py` compares magnitude pruning, weight clustering, removal of audio channels and distillation on the CNN of the boards A, B and C, and of the board B for the distillation. The start of the script gives the variants and the options. No result is available yet: the experiment needs session 2 and has not run.
+`scripts/compression.py` compares magnitude pruning, weight clustering, removal of audio channels and distillation on the CNN of the boards A, B and C, and of the board B for the distillation. The start of the script gives the variants and the options. The results on session 2 are in [`results/compression/report.md`](results/compression/report.md). The second training alone raises the accuracy. Thus compare the pruned and clustered variants with `finetuned`, and the `channels` variants with `retrained`.
 
 ```sh
 uv run --extra cpu python scripts/compression.py train --output ~/.cache/touchwood-scratch/compression --workers 5
@@ -351,7 +351,7 @@ PYTHONPATH=src uv run --project firmware-export --group export python scripts/co
 uv run python scripts/compression.py report --output ~/.cache/touchwood-scratch/compression
 ```
 
-- `train` makes 14 fits for each of the 3 seeds and 5 folds. To check the installation first, add `--seeds 0 --folds 2 --epochs 1` and another output folder.
+- `train` makes 18 fits for each of the 3 seeds and 5 folds. To check the installation first, add `--seeds 0 --folds 2 --epochs 1` and another output folder.
 - The export tools do not support Linux on Arm. Copy the output folder to an x86-64 computer, or run the three steps on the cluster with `cluster/compression.slurm`.
 - `report` writes `report.md`: the accuracy, the size of the `.tflite` files and of their zip archive, the share of zeros, and the paired difference to a control.
 - The time does not come from this experiment. Pruning and clustering keep the shapes of the layers. Removal of channels changes them, so measure its time with `mise run benchmark`.
