@@ -24,14 +24,18 @@ def builtin_interpreter(model_content: bytes):
     )
 
 
-def _export_part(part: nn.Module, samples: np.ndarray) -> bytes:
+def _float_part(part: nn.Module, samples: np.ndarray) -> bytes:
     import litert_torch
+
+    with torch.no_grad():
+        return litert_torch.convert(part, (torch.from_numpy(samples[:1]),)).model_content()
+
+
+def _export_part(part: nn.Module, samples: np.ndarray) -> bytes:
     from ai_edge_quantizer import calibrator, quantizer, recipe, recipe_manager
     from ai_edge_quantizer.utils import qsv_utils
 
-    with torch.no_grad():
-        sample = torch.from_numpy(samples[:1])
-        float_model = litert_torch.convert(part, (sample,)).model_content()
+    float_model = _float_part(part, samples)
     ((signature, details),) = builtin_interpreter(float_model).get_signature_list().items()
     (input_name,) = details["inputs"]
     converter = quantizer.Quantizer(float_model)
@@ -162,16 +166,8 @@ def save_export_inputs(
     operators = _keras_operators(model, calibration) if reference_operators else None
 
     directory.mkdir(parents=True, exist_ok=True)
-    construction = {
-        "boards": model.boards,
-        "sensors": model.sensors,
-        "n_classes": model.head[-1].out_features,
-        "width": model.width,
-        "n_time": inputs["time"].shape[1] if "time" in inputs else 0,
-        "n_handcrafted": inputs["handcrafted"].shape[1] if "handcrafted" in inputs else 0,
-    }
     torch.save(
-        {"construction": construction, "weights": model.state_dict(), "class_to_zone": result.class_to_zone},
+        {"construction": model.construction, "weights": model.state_dict(), "class_to_zone": result.class_to_zone},
         directory / "fit.pt",
     )
     np.savez(directory / "calibration.npz", **calibration)
@@ -205,6 +201,23 @@ def quantise_saved_fit(
         float_scores = (model(tensor_inputs(inputs))["zone"].softmax(dim=1) @ class_to_zone).numpy()
     int8_scores = predict_int8(model, parts, inputs) @ class_to_zone.numpy()
     return parts, operators, float_scores, int8_scores
+
+
+def float_parts_of_saved_fit(directory: Path) -> dict[str, bytes]:
+    """Convert a saved fit to float `.tflite` parts, to compare their size with the int8 parts."""
+    fit = torch.load(directory / "fit.pt", weights_only=True, map_location="cpu")
+    model = TouchwoodCNN(**fit["construction"]).eval()
+    model.load_state_dict(fit["weights"])
+    with np.load(directory / "calibration.npz") as calibration:
+        inputs = {name: values[:1] for name, values in calibration.items()}
+    with torch.inference_mode():
+        fused = model.fuse(tensor_inputs(inputs))[0].numpy()
+    parts = {
+        f"{sensor}_encoder": _float_part(part, _encoder_samples(model, inputs, sensor))
+        for sensor, part in model.encoders.items()
+    }
+    parts["head"] = _float_part(nn.Sequential(model.head, nn.Softmax(dim=-1)).eval(), fused)
+    return parts
 
 
 def export_saved_fit(directory: Path, output: Path, *, calibration_taps: int = 500) -> dict:
